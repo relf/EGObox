@@ -448,6 +448,7 @@ name = "egobox"
 version = "1.2.0"
 dependencies = [
  "egobox-doe",
+ "egobox-egmdo",
  "egobox-ego",
  "egobox-gp",
  "egobox-gpx",
