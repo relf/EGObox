@@ -38,7 +38,7 @@ pub(crate) struct ConfigurationSearch {
     /// the other columns: its best training point, or a sampled point
     pub anchor: Array1<f64>,
     /// Starting points of the local search, within the configuration
-    pub multistarter: Box<dyn MultiStarter>,
+    pub multistarter: Box<dyn MultiStarter + Send>,
 }
 
 /// Internal columns of each variable: (first column, number of columns)
@@ -216,7 +216,7 @@ pub(crate) fn local_configuration_search(
     ds: &DesignSpace,
     x: &Array1<f64>,
     x_folded: ArrayView1<f64>,
-    multistarter: Box<dyn MultiStarter>,
+    multistarter: Box<dyn MultiStarter + Send>,
 ) -> ConfigurationSearch {
     ConfigurationSearch {
         active: active_columns(ds, x_folded),

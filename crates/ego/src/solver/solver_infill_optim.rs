@@ -23,6 +23,10 @@ const MIN_PROBA_OF_VIABILITY: f64 = 0.25;
 /// Number of bisection iterations to repair an infill point violating function constraints
 const FCSTR_REPAIR_ITERS: usize = 30;
 
+/// Result of a configuration search: (criterion value, point found, anchor of
+/// its configuration)
+type SearchResult = (f64, Array1<f64>, Array1<f64>);
+
 /// Zero the components of `grad`, a gradient with respect to the `active`
 /// internal columns, along the `excluded` internal columns: excluded variables
 /// of a hierarchical design space are fixed at their default value
@@ -177,23 +181,31 @@ where
             "Optimize infill criterion in {} configuration(s)...",
             searches.len()
         );
-        // (value, point, anchor of its configuration)
-        let mut best: Option<(f64, Array1<f64>, Array1<f64>)> = None;
-        for mut search in searches {
-            let mut infill_data = infill_optpb.infill_data.clone();
-            infill_data.xbest = search.anchor.to_vec();
-            if let Some((value, x_active)) = self.optimize_in_group(
-                &infill_optpb,
-                &search.active,
-                &infill_data,
-                search.multistarter.as_mut(),
-            ) && best.as_ref().is_none_or(|b| value < b.0)
-            {
-                let mut x = search.anchor.to_vec();
-                coego::set_active_x(&mut x, &search.active, &x_active.to_vec());
-                best = Some((value, Array1::from(x), search.anchor));
-            }
-        }
+        // Searches are independent (own anchor, data and seeded multistarter):
+        // run in parallel, their starts being parallel too, then the best one is
+        // picked in their order, so that results don't depend on scheduling.
+        let results: Vec<Option<SearchResult>> = searches
+            .into_par_iter()
+            .map(|mut search| {
+                let mut infill_data = infill_optpb.infill_data.clone();
+                infill_data.xbest = search.anchor.to_vec();
+                self.optimize_in_group(
+                    &infill_optpb,
+                    &search.active,
+                    &infill_data,
+                    search.multistarter.as_mut(),
+                )
+                .map(|(value, x_active)| {
+                    let mut x = search.anchor.to_vec();
+                    coego::set_active_x(&mut x, &search.active, &x_active.to_vec());
+                    (value, Array1::from(x), search.anchor)
+                })
+            })
+            .collect();
+        let best = results
+            .into_iter()
+            .flatten()
+            .reduce(|best, r| if r.0 < best.0 { r } else { best });
         let (value, x, x_ref) = best.unwrap_or_else(|| {
             (
                 current_best.1[0],
