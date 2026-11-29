@@ -1089,9 +1089,9 @@ impl EgorConfig {
             }
         }
 
-        // When both CoEGO and KPLS are enabled, KPLS takes priority for GP training
-        // (full theta optimization in reduced PLS space) while CoEGO is used for
-        // infill criterion optimization (partial x-space search).
+        // CoEGO groups and the configurations of a hierarchical design space both
+        // drive the infill optimization, and are exclusive (see the optional PR 11
+        // of the hierarchical roadmap for combining them)
         if config.activity_strategy.is_cooperative() && config.design_space.is_some() {
             return Err(crate::EgoError::InvalidConfigError(
                 "EgorConfig invalid: CoEGO (activity strategy) is not supported with a hierarchical design space"
@@ -1099,6 +1099,9 @@ impl EgorConfig {
             ));
         }
 
+        // When both CoEGO and KPLS are enabled, KPLS takes priority for GP training
+        // (full theta optimization in reduced PLS space) while CoEGO is used for
+        // infill criterion optimization (partial x-space search).
         if config.activity_strategy.is_cooperative() && config.gp.kpls_dim.is_some() {
             log::info!(
                 "CoEGO and KPLS both enabled: KPLS will be used for GP training, \

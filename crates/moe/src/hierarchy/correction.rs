@@ -568,4 +568,38 @@ pub(in crate::hierarchy) mod tests {
             "constraints":[{"var1":0,"values1":[2.0],"var2":1,"values2":[0.0]}]}"#;
         assert!(serde_json::from_str::<DesignSpace>(bad_value).is_err());
     }
+
+    #[test]
+    fn test_mlp_meta_configurations() {
+        // Meta variables: optimizer and layers. ASGD with 1 to 3 layers,
+        // Adam with 1 or 2 layers.
+        let ds = mlp();
+        let configurations = ds.meta_configurations(100).unwrap();
+        let mut metas: Vec<(f64, f64)> = configurations.iter().map(|c| (c[2], c[9])).collect();
+        metas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            metas,
+            vec![(ASGD, 1.), (ASGD, 2.), (ASGD, 3.), (ADAM, 1.), (ADAM, 2.)]
+        );
+        // Configuration points are valid, and give the inclusion of the others
+        for c in &configurations {
+            let x = c.clone().insert_axis(ndarray::Axis(0));
+            let (xcorr, included) = ds.correct_get_included(&x).unwrap();
+            assert_eq!(xcorr, x);
+            // decay included with ASGD only, units_3 with 3 layers only
+            assert_eq!(included[[0, 3]], c[2] == ASGD);
+            assert_eq!(included[[0, 12]], c[9] == 3.);
+        }
+        assert!(ds.meta_configurations(4).is_none());
+    }
+
+    #[test]
+    fn test_meta_configurations_without_hierarchy() {
+        // No meta variable: one configuration, every variable at its default
+        let ds = DesignSpace::new(&[XType::Float(1., 2.), XType::Int(3, 5)]);
+        assert_eq!(
+            ds.meta_configurations(10).unwrap(),
+            vec![ndarray::array![1., 3.]]
+        );
+    }
 }
