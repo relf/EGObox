@@ -11,6 +11,7 @@ mod sparse_gp_mix;
 mod surrogate_api;
 mod trego_config;
 
+pub(crate) mod design_space;
 pub(crate) mod domain;
 pub(crate) mod errors;
 pub(crate) mod interrupt_flag;
@@ -65,6 +66,7 @@ fn egobox(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<InfillOptimizer>()?;
     m.add_class::<XType>()?;
     m.add_class::<XSpec>()?;
+    m.add_class::<design_space::DesignSpace>()?;
     m.add_class::<OptimResult>()?;
     m.add_class::<EgorOptim>()?;
     m.add_class::<ParetoResult>()?;

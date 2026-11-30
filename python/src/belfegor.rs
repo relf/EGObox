@@ -24,7 +24,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+/// xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
 ///     Specifications of the nx components of the input x (eg. len(xspecs) == nx),
 ///     see Egor for details.
 /// n_obj : int >= 1
@@ -122,7 +122,7 @@ impl Belfegor {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python,
-        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64]", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         xspecs: Py<PyAny>,
         n_obj: usize,
         #[gen_stub(override_type(type_repr = "MooConfig | builtins.dict[builtins.str, typing.Any] | None", imports = ("typing", "builtins")))]

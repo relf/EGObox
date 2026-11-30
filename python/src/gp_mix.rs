@@ -20,8 +20,11 @@ use crate::types::*;
 use crate::{domain::parse, gp_config::GpConfig, gp_config::seeded_rng};
 
 use egobox_ego::{EGO_GP_OPTIM_MAX_EVAL, EGO_GP_OPTIM_N_START};
-use egobox_moe::{GpSurrogate, MixintGpMixture, NbClusters, ThetaTuning};
-use linfa::{Dataset, traits::Fit};
+use egobox_moe::{
+    GpMixtureParams, GpType, HierarchicalGpMixture, HierarchicalGpMixtureParams, MixintGpMixture,
+    MixtureGpSurrogate, NbClusters, ThetaTuning,
+};
+use linfa::{Dataset, ParamGuard, traits::Fit};
 use numpy::{PyArray1, PyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -31,7 +34,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or None
+/// xspecs : list of XSpec, list of [lower, upper], DesignSpace or None
 ///     Specifications of the nx components of the input x (eg. len(xspecs) == nx),
 ///     with XSpec(xtype=FLOAT|INT|ORD|ENUM, xlimits=[<f(xtype)>] or tags=[strings]).
 ///     Depending on the x type we get the following for xlimits:
@@ -46,6 +49,11 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 ///     When None, inputs are expected to be floats and no input space restriction is applied
 ///     (ie. xlimits is [-inf, inf] for all components).
+///
+///     With a hierarchical DesignSpace, points are corrected (see `DesignSpace.correct()`)
+///     and the mixture uses the algebraic kernel of hierarchical spaces, with one theta per
+///     variable: it requires the squared exponential correlation only, one cluster and no
+///     kpls_dim (ValueError is raised at fit otherwise).
 /// regr_spec : int
 ///     RegressionSpec flags, an int in [1, 7]. Specification of regression models used in mixture.
 ///     Can be RegressionSpec.CONSTANT (1), RegressionSpec.LINEAR (2), RegressionSpec.QUADRATIC (4) or
@@ -107,6 +115,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 pub(crate) struct GpMix {
     gp_config: GpConfig,
     xtypes: Option<Vec<egobox_moe::XType>>,
+    design_space: Option<egobox_moe::DesignSpace>,
     seed: Option<u64>,
 }
 
@@ -132,7 +141,7 @@ impl GpMix {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python,
-        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | None", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace | None", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         xspecs: Option<Py<PyAny>>,
         regr_spec: u8,
         corr_spec: u8,
@@ -149,10 +158,13 @@ impl GpMix {
         verbose: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         init_logger(py, verbose);
-        let xtypes = xspecs
-            .as_ref()
-            .map(|xspecs| parse(py, xspecs.clone_ref(py)))
-            .transpose()?;
+        let (xtypes, design_space) = match xspecs.as_ref() {
+            Some(xspecs) => {
+                let (xtypes, design_space) = parse(py, xspecs.clone_ref(py))?;
+                (Some(xtypes), design_space)
+            }
+            None => (None, None),
+        };
         Ok(GpMix {
             gp_config: GpConfig::from_values(
                 regr_spec,
@@ -167,6 +179,7 @@ impl GpMix {
                 theta_optimizer,
             ),
             xtypes,
+            design_space,
             seed,
         })
     }
@@ -238,6 +251,20 @@ impl GpMix {
             vec![theta_tuning; 1] // used as default theta tuning for all experts
         };
 
+        if let Some(option) = self.design_space.as_ref().and_then(|_| {
+            egobox_moe::algebraic_kernel_unsupported_option(
+                self.gp_config.correlation_spec(),
+                &n_clusters,
+                self.gp_config.kpls_dim,
+                &GpType::FullGp,
+            )
+        }) {
+            return Err(PyValueError::new_err(format!(
+                "with a hierarchical DesignSpace, the GP mixture requires the squared \
+                 exponential correlation only, one cluster and no kpls_dim, got {option}"
+            )));
+        }
+
         // xt has one column per variable, enum variables given by their category index
         let mut params = MixintGpMixture::params(self.xtypes.as_deref());
         params.work_in_folded_space(true);
@@ -246,8 +273,26 @@ impl GpMix {
         let cancellation = sigint.as_ref().map(SigintGuard::cancellation);
         let flag = interrupt.as_ref().map(|flag| flag.get());
         let cancellation = interruption(cancellation, flag);
-        let moe = py.detach(|| {
-            params
+        let moe = py.detach(|| match &self.design_space {
+            // Hierarchical design space: the algebraic kernel
+            Some(ds) => {
+                let gpmix = GpMixtureParams::new_with_rng(GpType::FullGp, rng)
+                    .cancellation(cancellation)
+                    .n_clusters(n_clusters)
+                    .recombination(recomb)
+                    .regression_spec(self.gp_config.regression_spec())
+                    .correlation_spec(self.gp_config.correlation_spec())
+                    .theta_tunings(&theta_tunings)
+                    .n_start(n_start)
+                    .max_eval(self.gp_config.theta_max_eval)
+                    .theta_optimizer(self.gp_config.theta_optimizer.into());
+                HierarchicalGpMixtureParams::new(ds, &gpmix)
+                    .work_in_folded_space(true)
+                    .check()
+                    .and_then(|params| params.train(dataset.records(), dataset.targets()))
+                    .map(GpxModel::Hierarchical)
+            }
+            None => params
                 .cancellation(cancellation)
                 .n_clusters(n_clusters)
                 .recombination(recomb)
@@ -260,6 +305,7 @@ impl GpMix {
                 .theta_optimizer(self.gp_config.theta_optimizer.into())
                 .with_rng(rng)
                 .fit(&dataset)
+                .map(GpxModel::Mixint),
         });
         drop(sigint);
 
@@ -267,10 +313,27 @@ impl GpMix {
     }
 }
 
+/// The model of a `Gpx`: a mixed-integer mixture, or a mixture on a hierarchical
+/// design space
+#[derive(Clone)]
+pub(crate) enum GpxModel {
+    Mixint(MixintGpMixture),
+    Hierarchical(HierarchicalGpMixture),
+}
+
+impl GpxModel {
+    fn surrogate(&self) -> &dyn MixtureGpSurrogate {
+        match self {
+            GpxModel::Mixint(moe) => moe,
+            GpxModel::Hierarchical(moe) => moe,
+        }
+    }
+}
+
 /// A trained Gaussian processes mixture
 #[gen_stub_pyclass]
 #[pyclass(module = "egobox")]
-pub(crate) struct Gpx(MixintGpMixture);
+pub(crate) struct Gpx(GpxModel);
 
 #[gen_stub_pymethods]
 #[pymethods]
@@ -297,7 +360,7 @@ impl Gpx {
     #[allow(clippy::too_many_arguments)]
     fn builder(
         py: Python,
-        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | None", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace | None", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         xspecs: Option<Py<PyAny>>,
         regr_spec: u8,
         corr_spec: u8,
@@ -333,12 +396,16 @@ impl Gpx {
 
     /// Returns the String representation from serde json serializer
     fn __repr__(&self) -> PyResult<String> {
-        serde_json::to_string(&self.0).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        match &self.0 {
+            GpxModel::Mixint(moe) => serde_json::to_string(moe),
+            GpxModel::Hierarchical(moe) => serde_json::to_string(moe),
+        }
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// Returns a String informal representation
     fn __str__(&self) -> String {
-        self.0.to_string()
+        self.0.surrogate().to_string()
     }
 
     /// Save Gaussian processes mixture in a file.
@@ -361,7 +428,7 @@ impl Gpx {
     ///     when the model can not be saved
     ///
     fn save(&self, filename: String) -> PyResult<bool> {
-        surrogate_api::save(&self.0, &filename)
+        surrogate_api::save(self.0.surrogate(), &filename)
     }
 
     /// Load Gaussian processes mixture from file.
@@ -383,9 +450,13 @@ impl Gpx {
     ///
     #[staticmethod]
     fn load(filename: String) -> PyResult<Gpx> {
-        let gpx = MixintGpMixture::load(&filename, gp_file_format(&filename))
-            .map_err(|e| moe_file_err(e, &filename))?;
-        Ok(Gpx(*gpx))
+        match MixintGpMixture::load(&filename, gp_file_format(&filename)) {
+            Ok(moe) => Ok(Gpx(GpxModel::Mixint(*moe))),
+            // a model of a hierarchical design space, otherwise the first error
+            Err(err) => HierarchicalGpMixture::load(&filename, gp_file_format(&filename))
+                .map(|moe| Gpx(GpxModel::Hierarchical(*moe)))
+                .map_err(|_| moe_file_err(err, &filename)),
+        }
     }
 
     /// Predict output values at nsamples points.
@@ -412,7 +483,7 @@ impl Gpx {
         x: PyReadonlyArrayDyn<f64>,
         return_std: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        surrogate_api::predict(&self.0, py, x, return_std)
+        surrogate_api::predict(self.0.surrogate(), py, x, return_std)
     }
 
     /// Predict variances at nsamples points.
@@ -432,7 +503,7 @@ impl Gpx {
         py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        surrogate_api::predict_var(&self.0, py, x)
+        surrogate_api::predict_var(self.0.surrogate(), py, x)
     }
 
     /// Predict surrogate output derivatives at nsamples points.
@@ -454,7 +525,7 @@ impl Gpx {
         py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        surrogate_api::predict_gradients(&self.0, py, x)
+        surrogate_api::predict_gradients(self.0.surrogate(), py, x)
     }
 
     /// Predict variance derivatives at nsamples points.
@@ -476,7 +547,7 @@ impl Gpx {
         py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        surrogate_api::predict_var_gradients(&self.0, py, x)
+        surrogate_api::predict_var_gradients(self.0.surrogate(), py, x)
     }
 
     /// Sample gaussian process trajectories.
@@ -499,7 +570,7 @@ impl Gpx {
         x: PyReadonlyArrayDyn<f64>,
         n_traj: usize,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        surrogate_api::sample(&self.0, py, x, n_traj)
+        surrogate_api::sample(self.0.surrogate(), py, x, n_traj)
     }
 
     /// Get the input and output dimensions of the surrogate
@@ -510,19 +581,19 @@ impl Gpx {
     ///     the couple (nx, ny)
     ///
     fn dims(&self) -> (usize, usize) {
-        self.0.dims()
+        self.0.surrogate().dims()
     }
 
     /// Number of input components
     #[getter]
     fn nx(&self) -> usize {
-        self.0.dims().0
+        self.0.surrogate().dims().0
     }
 
     /// Number of output components
     #[getter]
     fn ny(&self) -> usize {
-        self.0.dims().1
+        self.0.surrogate().dims().1
     }
 
     /// Update the mixture of experts with new data points.
@@ -554,7 +625,7 @@ impl Gpx {
         x_new: PyReadonlyArrayDyn<f64>,
         y_new: PyReadonlyArrayDyn<f64>,
     ) -> PyResult<Gpx> {
-        let x_arr = input_x(x_new.as_array(), self.0.dims().0)?;
+        let x_arr = input_x(x_new.as_array(), self.0.surrogate().dims().0)?;
         let y_arr = output_y(y_new.as_array())?;
         if x_arr.nrows() != y_arr.len() {
             return Err(PyValueError::new_err(format!(
@@ -564,9 +635,15 @@ impl Gpx {
             )));
         }
 
-        let updated_moe = self.0.clone().update(&x_arr, &y_arr).map_err(moe_err)?;
-
-        Ok(Gpx(updated_moe))
+        let updated = match &self.0 {
+            GpxModel::Mixint(moe) => {
+                GpxModel::Mixint(moe.clone().update(&x_arr, &y_arr).map_err(moe_err)?)
+            }
+            GpxModel::Hierarchical(moe) => {
+                GpxModel::Hierarchical(moe.clone().update(&x_arr, &y_arr).map_err(moe_err)?)
+            }
+        };
+        Ok(Gpx(updated))
     }
 
     /// Get the nt training data points used to fit the surrogate
@@ -580,33 +657,33 @@ impl Gpx {
         &self,
         py: Python<'py>,
     ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>) {
-        surrogate_api::training_data(&self.0, py)
+        surrogate_api::training_data(self.0.surrogate(), py)
     }
 
     /// Optimized thetas hyperparameters of the fitted GP experts,
     /// array[n_clusters, nx or kpls_dim] (one row per expert)
     #[getter]
     fn thetas<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        surrogate_api::thetas(&self.0, py)
+        surrogate_api::thetas(self.0.surrogate(), py)
     }
 
     /// Variance of the fitted GP experts (ie posterior GP variance), array[n_clusters]
     /// (one value per expert)
     #[getter]
     fn variances<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        surrogate_api::variances(&self.0, py)
+        surrogate_api::variances(self.0.surrogate(), py)
     }
 
     /// Reduced likelihood values obtained when fitting the GP experts, array[n_clusters]
     /// (one value per expert). May be used to compare various parameterizations.
     #[getter]
     fn likelihoods<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        surrogate_api::likelihoods(&self.0, py)
+        surrogate_api::likelihoods(self.0.surrogate(), py)
     }
 }
 
 impl From<MixintGpMixture> for Gpx {
     fn from(moe: MixintGpMixture) -> Self {
-        Gpx(moe)
+        Gpx(GpxModel::Mixint(moe))
     }
 }
