@@ -4,8 +4,8 @@
 //! to create and configure surrogate models.
 
 use crate::{
-    Clustering, CorrelationSpec, MixtureGpSurrogate, NbClusters, Recombination, RegressionSpec,
-    XType, errors::Result,
+    Clustering, CorrelationSpec, DesignSpace, MixtureGpSurrogate, NbClusters, Recombination,
+    RegressionSpec, XType, errors::Result,
 };
 use egobox_gp::{Cancellation, ParamTuning, ThetaOptimizer, ThetaTuning};
 use ndarray::{ArrayView1, ArrayView2};
@@ -54,6 +54,10 @@ pub trait SurrogateBuilder: Clone + Sync {
     /// [`GpError::Interrupted`](egobox_gp::GpError::Interrupted) (wrapped in
     /// [`MoeError::GpError`](crate::MoeError::GpError)). Default implementation ignores it.
     fn set_cancellation(&mut self, _cancellation: Cancellation) {}
+
+    /// Sets the hierarchical design space of the training points, given in the
+    /// relaxed space. Default implementation ignores it.
+    fn set_design_space(&mut self, _design_space: Option<DesignSpace>) {}
 
     /// Train the surrogate with given training dataset (x, y)
     fn train(

@@ -4,7 +4,8 @@ use crate::clustering::{find_best_number_of_clusters, sort_by_cluster};
 use crate::errors::MoeError;
 use crate::errors::Result;
 use crate::experts::{
-    Expert, allowed_experts, cross_validation_error, gp_expert_params, sgp_expert_params,
+    Expert, allowed_experts, configure_full_gp, cross_validation_error, gp_expert_params,
+    sgp_expert_params,
 };
 use crate::parameters::{GpMixtureParams, GpMixtureValidParams};
 use crate::persistence::{read_model, write_model};
@@ -206,14 +207,7 @@ impl GpMixtureValidParams<f64> {
                 let errors: Vec<(Expert, f64)> = candidates
                     .iter()
                     .map(|&expert| {
-                        let err = cross_validation_error(
-                            expert,
-                            self.kpls_dim(),
-                            self.noise_ratio(),
-                            self.theta_optimizer(),
-                            &mut dataset,
-                            self.cancellation(),
-                        );
+                        let err = cross_validation_error(expert, self, &mut dataset);
                         (expert, err)
                     })
                     .collect();
@@ -238,10 +232,7 @@ impl GpMixtureValidParams<f64> {
                 let mut expert_params = gp_expert_params(best.0);
                 expert_params.n_start(self.n_start());
                 expert_params.max_eval(self.max_eval());
-                expert_params.kpls_dim(self.kpls_dim());
-                expert_params.noise_ratio(self.noise_ratio().clone());
-                expert_params.theta_optimizer(self.theta_optimizer());
-                expert_params.cancellation(self.cancellation().clone());
+                configure_full_gp(&mut *expert_params, self);
                 if nc > 0 && self.theta_tunings().len() == 1 {
                     expert_params.theta_tuning(self.theta_tunings()[0].clone());
                 } else {

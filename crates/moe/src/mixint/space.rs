@@ -210,7 +210,7 @@ pub(crate) fn check_enum_indices(
 ///
 /// An enum variable has no derivative with respect to its category index,
 /// so its column is set to NaN.
-pub(super) fn fold_gradients(xtypes: &[XType], grads: &Array2<f64>) -> Array2<f64> {
+pub(crate) fn fold_gradients(xtypes: &[XType], grads: &Array2<f64>) -> Array2<f64> {
     let mut folded = Array2::zeros((grads.nrows(), xtypes.len()));
     let mut unfold_index = 0;
     for (j, xtype) in xtypes.iter().enumerate() {

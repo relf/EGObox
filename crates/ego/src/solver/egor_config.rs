@@ -1099,6 +1099,23 @@ impl EgorConfig {
             ));
         }
 
+        // With a hierarchical design space, surrogates use the algebraic kernel
+        // when the GP options allow it, otherwise they impute excluded variables
+        // with their default value (see `MixintGpMixtureParams::design_space`)
+        if config.design_space.is_some()
+            && let Some(option) = egobox_moe::algebraic_kernel_unsupported_option(
+                config.gp.correlation_spec,
+                &config.gp.n_clusters,
+                config.gp.kpls_dim,
+                &egobox_moe::GpType::FullGp,
+            )
+        {
+            log::warn!(
+                "Hierarchical design space with {option}: surrogates impute excluded \
+                 variables instead of using the algebraic kernel"
+            );
+        }
+
         // When both CoEGO and KPLS are enabled, KPLS takes priority for GP training
         // (full theta optimization in reduced PLS space) while CoEGO is used for
         // infill criterion optimization (partial x-space search).
