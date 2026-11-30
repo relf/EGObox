@@ -66,12 +66,18 @@ impl MixintGpMixtureValidParams {
     }
 
     /// Parameters of the hierarchical mixture to train instead of the
-    /// mixed-integer one: `None` without design space, or when the GP options
-    /// don't allow the algebraic kernel
+    /// mixed-integer one: `None` without design space, without decreed
+    /// variable, or when the GP options don't allow the algebraic kernel
     fn hierarchical_params(&self) -> Result<Option<HierarchicalGpMixtureValidParams>> {
         let Some(design_space) = &self.design_space else {
             return Ok(None);
         };
+        if !design_space.has_decreed() {
+            // every variable is always included: nothing for the algebraic
+            // kernel to model, the points being corrected beforehand
+            log::debug!("Mixed-integer surrogate trained: no decreed variable");
+            return Ok(None);
+        }
         let gpmix = self.gpmix_params.check_ref()?;
         if let Some(option) = algebraic_kernel_unsupported_option(
             gpmix.correlation_spec(),
@@ -132,11 +138,15 @@ impl MixintGpMixtureParams {
     /// Sets the hierarchical design space of the variables, whose types should
     /// be the given `xtypes`.
     ///
-    /// With a design space, training gives a [`HierarchicalGpMixture`](crate::HierarchicalGpMixture) (with
-    /// the algebraic kernel) when the GP options allow it (see
+    /// With a design space which has decreed variables
+    /// ([`DesignSpace::has_decreed`]), training gives a
+    /// [`HierarchicalGpMixture`](crate::HierarchicalGpMixture) (with the
+    /// algebraic kernel) when the GP options allow it (see
     /// [`algebraic_kernel_unsupported_option`]), otherwise a
     /// [`MixintGpMixture`], which imputes excluded variables with their
-    /// default value when given corrected points.
+    /// default value when given corrected points. Without decreed variables,
+    /// every variable is always included and training gives a
+    /// [`MixintGpMixture`], as without design space.
     ///
     /// This only applies to the [`SurrogateBuilder`] training methods: fitting
     /// these parameters always gives a [`MixintGpMixture`].

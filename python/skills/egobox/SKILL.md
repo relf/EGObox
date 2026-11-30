@@ -281,9 +281,10 @@ gpx = egx.Gpx.builder(ds).fit(xt, yt)
 - Points keep one column per variable; excluded variables are set to a default value (lower bound,
   smallest ORD level, first ENUM category) by `ds.correct(x)`. `Egor` only evaluates valid points and
   corrects a given `x_doe`. `ds.n_valid()` counts the valid discrete configurations.
-- The GPs use the algebraic kernel of hierarchical spaces (one theta per variable), which requires the
-  squared exponential correlation only, one cluster and no `kpls_dim`. Otherwise `Egor` falls back to GPs
-  trained on corrected points (logged), and `Gpx.builder(ds, ...).fit()` raises `ValueError`.
+- With decreed variables, the GPs use the algebraic kernel of hierarchical spaces (one theta per variable),
+  which requires the squared exponential correlation only, one cluster and no `kpls_dim`. Otherwise `Egor`
+  falls back to GPs trained on corrected points (logged), and `Gpx.builder(ds, ...).fit()` raises `ValueError`.
+  Without decreed variables (only value constraints), the GPs are the same as with plain `xspecs`.
 - CoEGO (`coego_n_coop`) is not supported with a design space.
 
 ---

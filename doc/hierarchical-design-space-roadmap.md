@@ -439,6 +439,11 @@ places:
     - Egor's configured builder sets the design space, and `check()` warns
       when the options force the fallback.
     - The viability surrogate (absolute exponential) keeps imputation.
+    - Only for design spaces with decreed variables
+      (`DesignSpace::has_decreed`), added after PR 8. Without them every
+      variable is always included, value constraints only restricting values,
+      so the mixed-integer surrogate is kept, as with plain `xtypes`. The same
+      applies to Python's `Gpx`.
   - **Persistence.** The new type has its own `typetag` name, and
     `load_models` tries it after the existing types. The new
     `GpMixtureValidParams` fields (`theta_groups`, `unscaled_columns`) are
