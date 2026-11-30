@@ -12,6 +12,10 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/relf/egobox/blob/master/notebooks/Egor_Tutorial.ipynb)
 
+## Hierarchical design spaces with _Egor_ and _Gpx_
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/relf/egobox/blob/master/notebooks/Egor_Hierarchical_Tutorial.ipynb)
+
 ## Mixture of Gaussian process surrogates: _Gpx_
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/relf/egobox/blob/master/notebooks/Gpx_Tutorial.ipynb)

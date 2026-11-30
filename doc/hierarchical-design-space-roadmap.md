@@ -484,8 +484,42 @@ places:
   default names `x0`, `x1`, ...
 - Regenerated `.pyi` stubs, updated skills in `python/skills/`, and an MLP
   notebook.
+- As built (`Egor` and `Gpx` stay backward compatible):
+  - **API.** The design space is given in place of `xspecs`, not as a
+    separate argument, so there is a single source for the variable types:
+    `Egor(ds)`, `Belfegor(ds)`, `Gpx.builder(ds)`, `egx.lhs(ds, n)`,
+    `egx.sampling(ds, n)`. Existing signatures and behaviour without a design
+    space don't change; the stubs only widen the `xspecs` type.
+  - **`egx.DesignSpace`** (`python/src/design_space.rs`):
+    - `decreed_var` and `forbid` return the design space, for chaining, and
+      raise `ValueError`;
+    - `names` and `nx` getters, `n_valid()` and `n_declared()`;
+    - `correct(x)` returns the corrected points and the inclusion mask;
+    - a readable `repr` lists the variables, their inclusion conditions and
+      the value constraints.
+  - **Egor.** `min_within_design_space` instead of `min_within_mixint_space`,
+    with a design space; `Belfegor` builds through `Egor::build`.
+  - **Gpx.**
+    - With a design space, `fit` trains a `HierarchicalGpMixture` in folded
+      space. It raises `ValueError` when the GP options don't allow the
+      algebraic kernel: an explicit modelling API, unlike Egor's logged
+      fallback.
+    - `Gpx` wraps either model kind. `repr`, `save`, `load` and `update`
+      work with both, and a mixed-integer model is unchanged.
+  - **Sampling.** `HierarchicalSampling` around the selected method, folded
+    output, seeded.
+  - **Docs.**
+    - Python README section, and a "Hierarchical design spaces" section in
+      the `egobox` skill.
+    - `notebooks/Egor_Hierarchical_Tutorial.ipynb` on the MLP problem,
+      executed. Egor reaches the optimum. With 40 training points, the
+      hierarchical Gpx error on 500 test points (RMSE over the test
+      standard deviation) is 0.125, against 0.307 with imputation.
+  - **Tests.** `python/tests/test_design_space.py`, 15 tests.
 
 ### 9. Continuous dependencies
+- Python: this PR brings its own `DesignSpace` methods, stubs, skill section
+  and tests (PR 8 comes first, decided when starting it).
 - Supported cases:
   - order relations involving a continuous variable, e.g.
     `Pmin < Pinput < Pmax`;
