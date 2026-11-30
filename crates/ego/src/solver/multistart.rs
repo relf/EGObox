@@ -4,10 +4,12 @@ use crate::solver::coego;
 use crate::utils;
 
 use egobox_doe::{Lhs, LhsKind, SamplingMethod};
+use egobox_moe::{DesignSpace, HierarchicalSampling};
 use log::debug;
 use ndarray::{Array1, Array2, Axis, Zip, aview1, concatenate, s, stack};
-use ndarray_rand::rand::Rng;
 use ndarray_rand::rand::seq::SliceRandom;
+use ndarray_rand::rand::{Rng, SeedableRng};
+use rand_xoshiro::Xoshiro256Plus;
 
 /// A trait for multi start initial points computation
 pub(crate) trait MultiStarter {
@@ -137,5 +139,64 @@ impl<R: Rng + Clone> MultiStarter for LocalLhsMultiStarter<R> {
                 row.assign(&aview1(&[lo, up]))
             });
         local_area
+    }
+}
+
+/// Multistart strategy within one configuration of a hierarchical design space:
+/// the configuration's anchor point first, then points sampled within the
+/// configuration (meta variables fixed, see [`HierarchicalSampling::fix`])
+pub(crate) struct ConfigurationMultiStarter {
+    xlimits: Array2<f64>,
+    sampler: HierarchicalSampling<Lhs<f64, Xoshiro256Plus>>,
+    anchor: Option<Array1<f64>>,
+}
+
+impl ConfigurationMultiStarter {
+    /// Multistarter in the internal space bounded by `xlimits`, within the
+    /// configuration of `ds` where each `(variable, value)` of `fixed` holds
+    pub(crate) fn new(
+        xlimits: &Array2<f64>,
+        ds: &DesignSpace,
+        fixed: &[(usize, f64)],
+        mut rng: Xoshiro256Plus,
+    ) -> Self {
+        let lhs = Lhs::new(xlimits)
+            .kind(LhsKind::Classic)
+            .with_rng(Xoshiro256Plus::seed_from_u64(rng.r#gen()));
+        let mut sampler = HierarchicalSampling::new(lhs, ds.clone()).with_rng(rng);
+        for &(var, value) in fixed {
+            sampler
+                .fix(var, value)
+                .expect("values of a valid configuration");
+        }
+        ConfigurationMultiStarter {
+            xlimits: xlimits.to_owned(),
+            sampler,
+            anchor: None,
+        }
+    }
+
+    /// A point of the configuration, in the internal space
+    pub(crate) fn sample_one(&self) -> Array1<f64> {
+        self.sampler.sample(1).row(0).to_owned()
+    }
+
+    /// Sets the point the first start is taken from
+    pub(crate) fn set_anchor(&mut self, anchor: Array1<f64>) {
+        self.anchor = Some(anchor);
+    }
+}
+
+impl MultiStarter for ConfigurationMultiStarter {
+    fn multistart(&mut self, n_start: usize, active: &[usize]) -> Array2<f64> {
+        let mut x = self.sampler.sample(n_start.max(1));
+        if let Some(anchor) = &self.anchor {
+            x.row_mut(0).assign(anchor);
+        }
+        coego::get_active_x(Axis(1), &x, active)
+    }
+
+    fn xbounds(&self, active: &[usize]) -> Array2<f64> {
+        coego::get_active_x(Axis(0), &self.xlimits, active)
     }
 }

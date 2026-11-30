@@ -13,6 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::acquisition::{Acquisition, PofWeighting, infill_objective};
 use super::coego;
+use super::configurations::ConfigurationSearch;
 use super::multistart::MultiStarter;
 
 /// Minimal probability of viability required for an infill point
@@ -21,6 +22,10 @@ const MIN_PROBA_OF_VIABILITY: f64 = 0.25;
 
 /// Number of bisection iterations to repair an infill point violating function constraints
 const FCSTR_REPAIR_ITERS: usize = 30;
+
+/// Result of a configuration search: (criterion value, point found, anchor of
+/// its configuration)
+type SearchResult = (f64, Array1<f64>, Array1<f64>);
 
 /// Zero the components of `grad`, a gradient with respect to the `active`
 /// internal columns, along the `excluded` internal columns: excluded variables
@@ -115,6 +120,126 @@ where
     where
         MS: MultiStarter,
     {
+        let mut infill_data = infill_optpb.infill_data.clone();
+        let x_ref = current_best.0.to_owned();
+        let mut best_point = (current_best.1[0], current_best.0.to_owned());
+        let mut current_best_point = current_best.0.to_owned();
+
+        // Groups of active components (CoEGO) are chained: each one is optimized
+        // from the optimum of the previous one
+        for (i, active) in infill_optpb.actives.outer_iter().enumerate() {
+            let active = active.to_vec();
+            if i == 0 {
+                info!("Optimize infill criterion...");
+            }
+            if let Some((value, x_active)) =
+                self.optimize_in_group(&infill_optpb, &active, &infill_data, &mut multistarter)
+            {
+                let mut xopt_coop = current_best_point.to_vec();
+                coego::set_active_x(&mut xopt_coop, &active, &x_active.to_vec());
+                infill_data.xbest = xopt_coop.clone();
+                let xopt_coop = Array1::from(xopt_coop);
+                best_point = (value, xopt_coop.to_owned());
+                current_best_point = xopt_coop;
+            }
+        }
+        // The infill criterion value is kept as is: the repaired point is very close
+        let (value, x) = best_point;
+        let x = self.repair_fcstrs_violation(
+            x,
+            &x_ref,
+            infill_optpb.cstr_funcs,
+            infill_optpb.cstr_models.len(),
+            infill_optpb.cstr_tols,
+            &mut infill_data,
+        );
+        (value, x)
+    }
+
+    /// Find the best promising point by optimizing the infill criterion within
+    /// each configuration of a hierarchical design space (see [`ConfigurationSearch`]).
+    ///
+    /// Configurations are alternatives: each search starts from its own
+    /// anchor, over its own active components, and the best criterion value
+    /// wins. Returns (infill_obj, x_opt), `current_best` when every search
+    /// failed.
+    ///
+    /// The configuration searches replace CoEGO's groups of active components
+    /// (`infill_optpb.actives` is not used): the two are exclusive, CoEGO being
+    /// rejected with a design space.
+    pub(crate) fn optimize_infill_criterion_in_configurations(
+        &self,
+        infill_optpb: InfillOptProblem<impl CstrFn>,
+        searches: Vec<ConfigurationSearch>,
+        current_best: (Array1<f64>, Array1<f64>, Array1<f64>),
+    ) -> (f64, Array1<f64>) {
+        debug_assert!(
+            !self.config.activity_strategy.is_cooperative(),
+            "configuration searches and CoEGO are exclusive"
+        );
+        info!(
+            "Optimize infill criterion in {} configuration(s)...",
+            searches.len()
+        );
+        // Searches are independent (own anchor, data and seeded multistarter):
+        // run in parallel, their starts being parallel too, then the best one is
+        // picked in their order, so that results don't depend on scheduling.
+        let results: Vec<Option<SearchResult>> = searches
+            .into_par_iter()
+            .map(|mut search| {
+                let mut infill_data = infill_optpb.infill_data.clone();
+                infill_data.xbest = search.anchor.to_vec();
+                self.optimize_in_group(
+                    &infill_optpb,
+                    &search.active,
+                    &infill_data,
+                    search.multistarter.as_mut(),
+                )
+                .map(|(value, x_active)| {
+                    let mut x = search.anchor.to_vec();
+                    coego::set_active_x(&mut x, &search.active, &x_active.to_vec());
+                    (value, Array1::from(x), search.anchor)
+                })
+            })
+            .collect();
+        let best = results
+            .into_iter()
+            .flatten()
+            .reduce(|best, r| if r.0 < best.0 { r } else { best });
+        let (value, x, x_ref) = best.unwrap_or_else(|| {
+            (
+                current_best.1[0],
+                current_best.0.to_owned(),
+                current_best.0.to_owned(),
+            )
+        });
+        // The repair needs a feasible reference in the same configuration
+        let mut infill_data = infill_optpb.infill_data.clone();
+        infill_data.xbest = x_ref.to_vec();
+        let x = self.repair_fcstrs_violation(
+            x,
+            &x_ref,
+            infill_optpb.cstr_funcs,
+            infill_optpb.cstr_models.len(),
+            infill_optpb.cstr_tols,
+            &mut infill_data,
+        );
+        (value, x)
+    }
+
+    /// Optimize the infill criterion over the `active` components, the other
+    /// ones being taken from `infill_data.xbest`.
+    ///
+    /// Returns the best (value, values of the active components) found, or
+    /// `None` when the optimization failed. With no active component, the
+    /// criterion is evaluated at `infill_data.xbest`.
+    fn optimize_in_group<MS: MultiStarter + ?Sized>(
+        &self,
+        infill_optpb: &InfillOptProblem<impl CstrFn>,
+        active: &[usize],
+        infill_data: &InfillObjData<f64>,
+        multistarter: &mut MS,
+    ) -> Option<(f64, Array1<f64>)> {
         let InfillOptProblem {
             obj_model,
             cstr_models,
@@ -122,19 +247,19 @@ where
             cstr_tols,
             viability_model,
             alpha,
-            infill_data,
-            actives,
             moo_criterion,
+            ..
         } = infill_optpb;
-        let mut infill_data = infill_data.clone();
+        let (obj_model, cstr_models, cstr_funcs, alpha, moo_criterion) = (
+            *obj_model,
+            *cstr_models,
+            *cstr_funcs,
+            *alpha,
+            *moo_criterion,
+        );
         let cstr_tols_vec = cstr_tols.to_vec();
-
-        let x_ref = current_best.0.to_owned();
-        let mut best_point = (current_best.1[0], current_best.0.to_owned());
-        let mut current_best_point = current_best.to_owned();
-
-        for (i, active) in actives.outer_iter().enumerate() {
-            let active = active.to_vec();
+        let active = active.to_vec();
+        {
             let viab_model = viability_model
                 .as_deref()
                 .filter(|_| self.config.feasibility_infill.is_enabled());
@@ -181,6 +306,12 @@ where
                 }
             };
             let obj = make_obj(self.config.cstr_infill);
+
+            // Nothing to optimize: the criterion at the anchor
+            if active.is_empty() {
+                let mut data = infill_data.clone();
+                return Some((obj(&[], None, &mut data), Array1::zeros(0)));
+            }
 
             // Metamodelized constraints, only used when the infill criterion
             // is not the constrained one (i.e. not already weighted by PoF)
@@ -316,16 +447,13 @@ where
             // Limits of activated components
             let xbounds = multistarter.xbounds(&active).to_owned();
 
-            if i == 0 {
-                info!("Optimize infill criterion...");
-            }
             let mut res = self.multistart_minimize(
                 &obj,
                 &cstr_refs,
-                &infill_data,
+                infill_data,
                 &xbounds,
                 &active,
-                &mut multistarter,
+                multistarter,
             );
 
             if res.is_none() && !self.config.cstr_infill && !cstrs.is_empty() {
@@ -340,14 +468,14 @@ where
                 res = self.multistart_minimize(
                     &pof_obj,
                     &other_cstr_refs,
-                    &infill_data,
+                    infill_data,
                     &xbounds,
                     &active,
-                    &mut multistarter,
+                    multistarter,
                 );
             }
 
-            let res = res.or_else(|| {
+            res.or_else(|| {
                 if infill_data.feasibility {
                     // A feasible point is known: keep current best point which will be
                     // rejected as too close to existing data, eventually leading
@@ -367,29 +495,8 @@ where
                         if b.0 < a.0 { b } else { a }
                     });
                 Some(res)
-            });
-
-            if let Some(res) = res {
-                let mut xopt_coop = current_best_point.0.to_vec();
-                coego::set_active_x(&mut xopt_coop, &active, &res.1.to_vec());
-                infill_data.xbest = xopt_coop.clone();
-                let xopt_coop = Array1::from(xopt_coop);
-
-                best_point = (res.0, xopt_coop.to_owned());
-                current_best_point = (xopt_coop, current_best_point.1, current_best_point.2);
-            }
+            })
         }
-        // The infill criterion value is kept as is: the repaired point is very close
-        let (value, x) = best_point;
-        let x = self.repair_fcstrs_violation(
-            x,
-            &x_ref,
-            cstr_funcs,
-            cstr_models.len(),
-            cstr_tols,
-            &mut infill_data,
-        );
-        (value, x)
     }
 
     /// Point satisfying the function constraints within their tolerances: `x` when it does
@@ -430,7 +537,7 @@ where
     /// Minimize `obj` subject to `cstrs` from several starting points,
     /// retrying with new starting points on failure.
     /// Returns the best (value, x) found or None if all attempts failed
-    fn multistart_minimize<MS: MultiStarter>(
+    fn multistart_minimize<MS: MultiStarter + ?Sized>(
         &self,
         obj: &(dyn OptFn<InfillObjData<f64>> + Sync),
         cstrs: &[&(dyn OptFn<InfillObjData<f64>> + Sync)],

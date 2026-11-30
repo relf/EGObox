@@ -287,20 +287,44 @@ places:
   - Training: in CoEGO, the activity also restricts θ tuning
     (`ThetaTuning::Partial`, `adjust_theta_tuning` in `solver_impl.rs`). Here
     the groups only reach the infill optimizer, and all θ are trained.
-  - Bounds and starts: each group has its own bounds, narrowed by partial
-    decrees (e.g. at most 35 units with ASGD), and its start points are
-    sampled within the configuration (PR 3). This means the multistarter
-    takes the configuration, not just the active indices.
-- A single loop can serve both: a list of `(active, anchor, bounds)` groups
-  with a "chain" mode for CoEGO and a "best of" mode for configurations.
+  - Starts: each group has its own multistarter, so its start points are
+    sampled within the configuration: the anchor first, then points of
+    `HierarchicalSampling` with the included meta variables fixed (PR 3),
+    `ConfigurationMultiStarter` in `multistart.rs`.
+  - Bounds: the whole range of each active variable. Narrowing them by
+    partial decrees (e.g. at most 35 units with ASGD) is deferred: the
+    correction already maps values to allowed ones, and forbidden values can
+    sit inside the range (DRAGON's motors), where narrowing doesn't help.
+- As built: the body of the loop over the groups is `optimize_in_group`
+  (`solver_infill_optim.rs`), used by the CoEGO chain
+  (`optimize_infill_criterion`, unchanged behaviour) and by the best-of
+  search (`optimize_infill_criterion_in_configurations`). The searches are
+  `ConfigurationSearch { active, anchor, multistarter }`, built by
+  `configuration_searches` (`solver/configurations.rs`) from
+  `DesignSpace::meta_configurations` (`egobox-moe`). A configuration with no
+  active column is evaluated at its anchor.
+- Anchor: the best evaluated point of the configuration
+  (`observed_best_index` on its rows, so with several objectives too), or a
+  point sampled in it when it has none. Function constraint repair uses the
+  winning group's anchor as feasible reference.
 - There is one group per valid meta configuration, 5 for the MLP (ASGD with
-  1 to 3 layers, Adam with 1 or 2). When there are many, each iteration
-  searches a subset: the configurations of the best points plus a few random
-  ones.
-- TREGO's local step uses the same activity (`trego.rs`), so it searches
-  within the configuration of the current best point.
-- Tests: compare with PR 4 and with the per-configuration reference (see
-  Verification) on the same problems.
+  1 to 3 layers, Adam with 1 or 2). Above 10, each iteration searches the
+  configurations of the 5 best evaluated points plus random ones, 10 in
+  all. Above 1000 configurations, the infill criterion is optimized over the
+  whole space as in PR 4. Without design space, no random number is drawn,
+  so other runs are unchanged.
+- TREGO's local step searches within the configuration of the current best
+  point (`trego.rs`, a single group with TREGO's local multistarter).
+- Results on hierarchical Goldstein (global minimum 8.94), seeds 0 to 5:
+
+  | Iterations | PR 4 | PR 5 |
+  |---|---|---|
+  | 25 | 9.2 to 19.7, mean 13.96 | 8.94 to 19.75, mean 11.94 |
+  | 50 | 8.94 to 16.6, mean 11.81, minimum reached by 2 seeds | 8.94 to 13.0, mean 9.82, minimum reached by 4 seeds |
+
+  On the MLP-like problem, all seeds end at the optimum (loss 0.0000; 0.007
+  with PR 4 on seed 0). The per-configuration reference and Zaefferer–Horn
+  are still to compare with.
 
 ### 6. `egobox-gp`: tied thetas and normalization opt-out (independent, can start any time)
 - Allow a fixed 0/1 grouping matrix to be used as `w_star` instead of
