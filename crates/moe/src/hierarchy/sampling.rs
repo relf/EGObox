@@ -220,7 +220,8 @@ impl<S: SamplingMethod<f64>> SamplingMethod<f64> for HierarchicalSampling<S> {
             ),
         }
         let (x, _) = ds
-            .correct_unfolded_pinned(&x, &self.pins)
+            // continuous variables bounded by others rescaled into their interval
+            .correct_unfolded_pinned(&x, &self.pins, true)
             .expect("declarations and fixed values leave a valid configuration");
         if self.output_in_folded_space {
             fold_with_enum_index(&ds.xtypes, &x)
@@ -273,6 +274,28 @@ mod tests {
     fn assert_valid(ds: &DesignSpace, x: &Array2<f64>) {
         let (xcorr, _) = ds.correct_get_included(x).unwrap();
         assert_eq!(&xcorr, x);
+    }
+
+    #[test]
+    fn test_order_relations_sampled_within_interval() {
+        // p_min <= p_input <= p_max
+        let p = XType::Float(1.5, 5.);
+        let mut ds =
+            DesignSpace::named(&[("p_min", p.clone()), ("p_input", p.clone()), ("p_max", p)])
+                .unwrap();
+        ds.at_least("p_input", "p_min", 0.)
+            .unwrap()
+            .at_least("p_max", "p_input", 0.)
+            .unwrap();
+        let x = sampler(ds.clone(), 0).sample(200);
+        for row in x.rows() {
+            assert!(row[0] <= row[1] && row[1] <= row[2], "{row}");
+        }
+        // rescaled into the interval, not raised to its bound
+        let on_bound = x.rows().into_iter().filter(|r| r[1] == r[0]).count();
+        assert!(on_bound <= 2, "{on_bound} points on the bound");
+        let (corrected, _) = ds.correct_get_included(&x).unwrap();
+        assert_eq!(corrected, x);
     }
 
     #[test]

@@ -278,6 +278,11 @@ gpx = egx.Gpx.builder(ds).fit(xt, yt)
   integers, ORD levels or ENUM category indices. Several declarations for one variable combine with AND.
 - `forbid(var1, values1, var2, values2)`: both discrete; the variable later in the decree order is
   restricted. Declarations raise `ValueError` on unknown variables, invalid values or cycles.
+- `at_least(var, other, offset=0.0)`: continuous `var` is at least `other + offset` (`other` FLOAT, INT
+  or ORD), e.g. `ds.at_least("p_input", "p_min")` for `p_min <= p_input`, or
+  `ds.at_least("length", "motors", 1.0)`. The upper bound of `other` plus `offset` must not exceed the
+  upper bound of `var`; `var` is raised by `ds.correct(x)` and sampled within its interval, and `Egor`
+  keeps it in its infill searches as a linear constraint.
 - Points keep one column per variable; excluded variables are set to a default value (lower bound,
   smallest ORD level, first ENUM category) by `ds.correct(x)`. `Egor` only evaluates valid points and
   corrects a given `x_doe`. `ds.n_valid()` counts the valid discrete configurations.

@@ -13,6 +13,11 @@
 //!
 //! *Pins* (one `Option<f64>` per variable) restrict variables to one value:
 //! a pinned variable must be included and take that value.
+//!
+//! A continuous variable bounded by others ([`DesignSpace::at_least`]) comes
+//! after them: its lower bound is known when it is reached, and never exceeds
+//! its upper bound (checked when declared). The correction raises its value to
+//! that bound; the sampling rescales it into the allowed interval instead.
 
 use super::{DesignSpace, domain_size};
 use crate::mixint::space::unfolded_width;
@@ -25,12 +30,15 @@ impl DesignSpace {
     ///
     /// Returns the folded value and the inclusion of each variable, or `None`
     /// when there is no valid configuration. `starts` gives the first column
-    /// of each variable in `relaxed`.
+    /// of each variable in `relaxed`. With `rescale` (sampling), a continuous
+    /// variable bounded by others is rescaled from its bounds into its allowed
+    /// interval instead of being raised to its lower bound.
     pub(super) fn correct_row(
         &self,
         relaxed: &[f64],
         starts: &[usize],
         pins: &[Option<f64>],
+        rescale: bool,
     ) -> Option<(Vec<f64>, Vec<bool>)> {
         let n = self.xtypes.len();
         let mut folded = vec![0.; n];
@@ -39,6 +47,7 @@ impl DesignSpace {
             folded: &mut folded,
             included: &mut included,
             pins,
+            rescale,
         };
         self.search(0, relaxed, starts, &mut walk)
             .then_some((folded, included))
@@ -55,7 +64,7 @@ impl DesignSpace {
                 _ => relaxed[start] = default_value(xtype),
             }
         }
-        self.correct_row(&relaxed, &starts, pins).is_some()
+        self.correct_row(&relaxed, &starts, pins, false).is_some()
     }
 
     /// Number of valid configurations of the discrete variables
@@ -85,6 +94,7 @@ impl DesignSpace {
             folded: &mut folded,
             included: &mut included,
             pins,
+            rescale: false,
         };
         let mut configurations = vec![];
         self.enumerate(0, shaping, max, &mut walk, &mut configurations)
@@ -217,8 +227,8 @@ impl DesignSpace {
         if !walk.included[i] {
             return vec![default_value(xtype)];
         }
-        if let XType::Float(_, _) = xtype {
-            return vec![block[0]];
+        if let XType::Float(lb, ub) = xtype {
+            return vec![self.continuous_value(i, block[0], (*lb, *ub), walk)];
         }
         let forbidden = self.forbidden(i, walk.folded, walk.included);
         let nearness = |a: &f64, b: &f64| nearness(xtype, block, *a, *b);
@@ -230,6 +240,26 @@ impl DesignSpace {
         values.extend(self.unmentioned(i, block[0]).into_iter().min_by(nearness));
         values.sort_by(nearness);
         values
+    }
+
+    /// Value of the included continuous variable `i` of bounds `(lb, ub)`
+    /// given its relaxed value `v`: raised to the lower bound given by the
+    /// included variables bounding it, or rescaled from `[lb, ub]` into
+    /// `[lower bound, ub]` when sampling
+    fn continuous_value(&self, i: usize, v: f64, (lb, ub): (f64, f64), walk: &Walk) -> f64 {
+        let lo = self
+            .orders
+            .iter()
+            .filter(|r| r.var == i && walk.included[r.other])
+            .map(|r| walk.folded[r.other] + r.offset)
+            .fold(lb, f64::max);
+        if lo <= lb {
+            v
+        } else if walk.rescale && ub > lb {
+            lo + (v - lb) / (ub - lb) * (ub - lo)
+        } else {
+            v.max(lo)
+        }
     }
 
     /// Values of discrete variable `i` that no condition or value constraint
@@ -265,6 +295,9 @@ struct Walk<'a> {
     folded: &'a mut [f64],
     included: &'a mut [bool],
     pins: &'a [Option<f64>],
+    /// Rescale continuous variables bounded by others into their allowed
+    /// interval (sampling) rather than raising them to their lower bound
+    rescale: bool,
 }
 
 /// All the values of a discrete variable, in folded space; none for a

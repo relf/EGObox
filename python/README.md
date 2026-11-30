@@ -67,8 +67,9 @@ print(f"Compromise point f={res.y_opt} at x={res.x_opt}")
 ### Hierarchical design spaces
 
 Some variables may only exist for some values of other variables: the radius of a second propeller
-only exists with two motors. A `DesignSpace` declares such *decreed* variables (`decreed_var`) and
-forbidden combinations of values (`forbid`). It is given in place of the `xspecs` of `Egor`, `Belfegor`,
+only exists with two motors. A `DesignSpace` declares such *decreed* variables (`decreed_var`),
+forbidden combinations of values (`forbid`) and lower bounds of continuous variables given by other
+variables (`at_least`, e.g. `p_min <= p_input`). It is given in place of the `xspecs` of `Egor`, `Belfegor`,
 `Gpx.builder()`, `egx.lhs()` and `egx.sampling()`: the function is only evaluated at valid points, where
 excluded variables are at their default value, and the Gaussian processes use a kernel for hierarchical
 spaces (Saves et al. 2026, [doi:10.1007/s00158-026-04249-2](https://doi.org/10.1007/s00158-026-04249-2)).

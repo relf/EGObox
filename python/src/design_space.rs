@@ -30,7 +30,9 @@ impl VarArg {
 ///
 /// Some variables, said *decreed*, are only *included* for some values of
 /// other variables, said *meta*, and *excluded* otherwise. Value constraints
-/// forbid combinations of values of two discrete variables.
+/// forbid combinations of values of two discrete variables, and order
+/// relations bound a continuous variable from below by another variable
+/// (`at_least()`).
 ///
 /// A design space can be given as `xspecs` to `Egor`, `Belfegor`, `GpMix`
 /// (`Gpx.builder()`), `sampling()` and `lhs()`. Points keep one column per
@@ -196,6 +198,53 @@ impl DesignSpace {
         Ok(slf)
     }
 
+    /// Declare that continuous variable `var` takes values at least
+    /// `other + offset`, when both are included: an order relation such as
+    /// `p_min <= p_input`, or a lower bound given by another variable such as
+    /// `l >= m + 1`.
+    ///
+    /// `var` has to be continuous (FLOAT), `other` FLOAT, INT or ORD, and the
+    /// upper bound of `other` plus `offset` must not exceed the upper bound of
+    /// `var`. `var` is raised to `other + offset` by `correct()`, and sampled
+    /// within its allowed interval. Bounds between discrete variables are
+    /// declared with `forbid()`.
+    ///
+    /// Parameters
+    /// ----------
+    /// var : int or str
+    ///     the bounded continuous variable, by index or by name
+    /// other : int or str
+    ///     the variable giving the lower bound, by index or by name
+    /// offset : float
+    ///     added to `other` (default 0.0)
+    ///
+    /// Returns
+    /// -------
+    /// DesignSpace
+    ///     this design space, to chain declarations
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     when a variable is unknown or has a wrong type, the bounds leave no
+    ///     room, or the relation creates a cycle with the decrees and the other
+    ///     relations (the design space is then unchanged)
+    ///
+    #[pyo3(signature = (var, other, offset=0.0))]
+    fn at_least<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        #[gen_stub(override_type(type_repr = "builtins.int | builtins.str", imports = ("builtins",)))]
+        var: VarArg,
+        #[gen_stub(override_type(type_repr = "builtins.int | builtins.str", imports = ("builtins",)))]
+        other: VarArg,
+        offset: f64,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        slf.0
+            .at_least(var.as_var(), other.as_var(), offset)
+            .map_err(moe_err)?;
+        Ok(slf)
+    }
+
     /// Names of the variables
     #[getter]
     fn names(&self) -> Vec<String> {
@@ -270,6 +319,14 @@ impl DesignSpace {
                 values_repr(&c.values1),
                 ds.name(c.var2),
                 values_repr(&c.values2)
+            )
+        }));
+        lines.extend(ds.order_relations().iter().map(|r| {
+            format!(
+                "    {} >= {} + {}",
+                ds.name(r.var),
+                ds.name(r.other),
+                r.offset
             )
         }));
         format!("DesignSpace(\n{},\n)", lines.join(",\n"))

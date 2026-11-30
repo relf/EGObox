@@ -13,7 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::acquisition::{Acquisition, PofWeighting, infill_objective};
 use super::coego;
-use super::configurations::ConfigurationSearch;
+use super::configurations::{ConfigurationSearch, relation_constraints};
 use super::multistart::MultiStarter;
 
 /// Minimal probability of viability required for an infill point
@@ -430,6 +430,44 @@ where
                 other_cstr_refs.push(&viability_cstr as &(dyn OptFn<InfillObjData<f64>> + Sync));
             }
 
+            // Order relations of a hierarchical design space as linear constraints,
+            // within a configuration (otherwise, and with L-BFGS-B which handles
+            // bounds only, the correction alone enforces them)
+            let relations = match &self.config.design_space {
+                Some(ds) if self.config.infill_optimizer != InfillOptimizer::Lbfgsb => {
+                    relation_constraints(ds, &active, &infill_data.xbest)
+                }
+                _ => vec![],
+            };
+            let relation_cstrs: Vec<_> = relations
+                .iter()
+                .map(|c| {
+                    let active = active.clone();
+                    let (pos_other, pos_var) = (
+                        active.iter().position(|&j| j == c.other),
+                        active.iter().position(|&j| j == c.var),
+                    );
+                    move |x: &[f64],
+                          gradient: Option<&mut [f64]>,
+                          params: &mut InfillObjData<f64>|
+                          -> f64 {
+                        let mut xcoop = params.xbest.clone();
+                        coego::set_active_x(&mut xcoop, &active, x);
+                        if let Some(grad) = gradient {
+                            grad.fill(0.);
+                            pos_other.into_iter().for_each(|k| grad[k] = 1.);
+                            pos_var.into_iter().for_each(|k| grad[k] = -1.);
+                        }
+                        xcoop[c.other] + c.offset - xcoop[c.var]
+                    }
+                })
+                .collect();
+            other_cstr_refs.extend(
+                relation_cstrs
+                    .iter()
+                    .map(|c| c as &(dyn OptFn<InfillObjData<f64>> + Sync)),
+            );
+
             // We merge metamodelized constraints and function constraints
             let cstr_refs: Vec<_> = if self.config.cstr_infill {
                 // When constrained infill criterion is used
@@ -447,10 +485,25 @@ where
             // Limits of activated components
             let xbounds = multistarter.xbounds(&active).to_owned();
 
+            // Data of the optimizer for `n_cstrs` constraints, the relation ones
+            // being last: their scales (they are in user units) set to 1 after
+            // the scales of the other constraints, kept at their indices
+            let data_for = |n_cstrs: usize| -> InfillObjData<f64> {
+                let mut data = infill_data.clone();
+                if !relation_cstrs.is_empty() {
+                    let n_before = n_cstrs - relation_cstrs.len();
+                    let scales = data.scale_cstr.take().unwrap_or_default();
+                    let mut scales: Vec<f64> = scales.iter().take(n_before).copied().collect();
+                    scales.resize(n_cstrs, 1.);
+                    data.scale_cstr = Some(Array1::from(scales));
+                }
+                data
+            };
+
             let mut res = self.multistart_minimize(
                 &obj,
                 &cstr_refs,
-                infill_data,
+                &data_for(cstr_refs.len()),
                 &xbounds,
                 &active,
                 multistarter,
@@ -468,7 +521,7 @@ where
                 res = self.multistart_minimize(
                     &pof_obj,
                     &other_cstr_refs,
-                    infill_data,
+                    &data_for(other_cstr_refs.len()),
                     &xbounds,
                     &active,
                     multistarter,

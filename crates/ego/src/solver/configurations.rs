@@ -64,6 +64,57 @@ fn meta_variables(ds: &DesignSpace) -> Vec<usize> {
         .collect()
 }
 
+/// A linear constraint `x[other] + offset - x[var] <= 0` of the infill
+/// optimization, from an order relation of the design space (see
+/// `DesignSpace::at_least`), on internal columns
+pub(crate) struct RelationCstr {
+    /// Internal column of the variable giving the lower bound
+    pub other: usize,
+    /// Internal column of the bounded variable
+    pub var: usize,
+    pub offset: f64,
+}
+
+/// Linear constraints of the order relations of `ds` for a local search of the
+/// `active` internal columns from the internal point `anchor`: those whose two
+/// variables are included at the anchor and which involve an active column.
+///
+/// Inclusion must stay that of the anchor during the search, i.e. no meta
+/// variable is optimized (configuration searches): otherwise none is returned,
+/// the correction alone enforcing the relations.
+pub(crate) fn relation_constraints(
+    ds: &DesignSpace,
+    active: &[usize],
+    anchor: &[f64],
+) -> Vec<RelationCstr> {
+    if ds.order_relations().is_empty() {
+        return vec![];
+    }
+    let cols = columns(ds.xtypes());
+    let meta_active = meta_variables(ds).iter().any(|&i| {
+        let (start, width) = cols[i];
+        (start..start + width).any(|c| active.contains(&c))
+    });
+    if meta_active {
+        return vec![];
+    }
+    let (_, included) = ds
+        .correct_get_included_unfolded(
+            &ndarray::ArrayView2::from_shape((1, anchor.len()), anchor).unwrap(),
+        )
+        .expect("valid anchor");
+    ds.order_relations()
+        .iter()
+        .filter(|r| included[[0, r.var]] && included[[0, r.other]])
+        .map(|r| RelationCstr {
+            other: cols[r.other].0,
+            var: cols[r.var].0,
+            offset: r.offset,
+        })
+        .filter(|c| active.contains(&c.other) || active.contains(&c.var))
+        .collect()
+}
+
 /// Internal columns of the included variables that are not meta, at the
 /// valid point `x` given in folded space
 pub(crate) fn active_columns(ds: &DesignSpace, x: ArrayView1<f64>) -> Vec<usize> {
@@ -396,5 +447,39 @@ mod tests {
             rng.r#gen::<u64>(),
             Xoshiro256Plus::seed_from_u64(0).r#gen::<u64>()
         );
+    }
+
+    #[test]
+    fn test_relation_constraints() {
+        // m in {0, 1, 2} meta; l >= m + 1; w decreed by m, w >= l - 1
+        let mut ds = DesignSpace::named(&[
+            ("m", XType::Int(0, 2)),
+            ("l", XType::Float(1., 4.)),
+            ("w", XType::Float(0., 4.)),
+        ])
+        .unwrap();
+        ds.at_least("l", "m", 1.).unwrap();
+        ds.decreed_var("w", "m", &[1., 2.]).unwrap();
+        ds.at_least("w", "l", -1.).unwrap();
+        let pairs = |cstrs: Vec<RelationCstr>| -> Vec<(usize, usize, f64)> {
+            cstrs.iter().map(|c| (c.other, c.var, c.offset)).collect()
+        };
+        // m = 1: both relations, l and w optimized
+        assert_eq!(
+            pairs(relation_constraints(&ds, &[1, 2], &[1., 2., 2.])),
+            vec![(0, 1, 1.), (1, 2, -1.)]
+        );
+        // m = 0: w excluded
+        assert_eq!(
+            pairs(relation_constraints(&ds, &[1], &[0., 2., 0.])),
+            vec![(0, 1, 1.)]
+        );
+        // only w optimized: the relation on l with fixed m and l is kept for w
+        assert_eq!(
+            pairs(relation_constraints(&ds, &[2], &[2., 3., 2.])),
+            vec![(1, 2, -1.)]
+        );
+        // meta variable optimized: inclusion may change, no constraint
+        assert!(relation_constraints(&ds, &[0, 1, 2], &[1., 2., 2.]).is_empty());
     }
 }

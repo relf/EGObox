@@ -117,8 +117,8 @@ pub use affined_surrogate::*;
 pub use algorithm::*;
 pub use hierarchy::{
     Condition, DesignSpace, HierarchicalGpMixture, HierarchicalGpMixtureParams,
-    HierarchicalGpMixtureValidParams, HierarchicalSampling, Role, ValueConstraint, Var,
-    algebraic_kernel_unsupported_option,
+    HierarchicalGpMixtureValidParams, HierarchicalSampling, OrderRelation, Role, ValueConstraint,
+    Var, algebraic_kernel_unsupported_option,
 };
 pub use parameters::*;
 pub use persistence::{load_models, save_models, write_atomically};
