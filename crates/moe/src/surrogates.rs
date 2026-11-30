@@ -32,6 +32,14 @@ pub trait GpSurrogateParams {
     /// (see [GpParams::theta_optimizer](egobox_gp::GpParams::theta_optimizer)).
     /// Default is a no-op, used by sparse GPs which are trained with COBYLA.
     fn theta_optimizer(&mut self, _theta_optimizer: ThetaOptimizer) {}
+    /// Set groups of input columns sharing one theta
+    /// (see [GpParams::theta_groups](egobox_gp::GpParams::theta_groups)).
+    /// Default is a no-op, used by sparse GPs which don't support them.
+    fn theta_groups(&mut self, _groups: Option<Vec<usize>>) {}
+    /// Set input columns which are centered but not scaled
+    /// (see [GpParams::unscaled_columns](egobox_gp::GpParams::unscaled_columns)).
+    /// Default is a no-op, used by sparse GPs which don't support them.
+    fn unscaled_columns(&mut self, _columns: &[usize]) {}
     /// Set a request to stop the training early
     /// (see [GpParams::cancellation](egobox_gp::GpParams::cancellation))
     fn cancellation(&mut self, cancellation: Cancellation);
@@ -182,6 +190,14 @@ macro_rules! declare_surrogate {
 
                 fn theta_optimizer(&mut self, theta_optimizer: ThetaOptimizer) {
                     self.0 = self.0.clone().theta_optimizer(theta_optimizer);
+                }
+
+                fn theta_groups(&mut self, groups: Option<Vec<usize>>) {
+                    self.0 = self.0.clone().theta_groups(groups);
+                }
+
+                fn unscaled_columns(&mut self, columns: &[usize]) {
+                    self.0 = self.0.clone().unscaled_columns(columns);
                 }
 
                 fn train(

@@ -35,9 +35,15 @@
 //! Optimization, 69, 65. <https://doi.org/10.1007/s00158-026-04249-2>
 
 mod correction;
+mod embedding;
 mod sampling;
+mod surrogate;
 
 pub use sampling::HierarchicalSampling;
+pub use surrogate::{
+    HierarchicalGpMixture, HierarchicalGpMixtureParams, HierarchicalGpMixtureValidParams,
+    algebraic_kernel_unsupported_option,
+};
 
 use crate::errors::{MoeError, Result};
 use crate::mixint::space::{
