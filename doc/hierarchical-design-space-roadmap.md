@@ -607,6 +607,32 @@ methods, stubs, skill section and tests (PR 8 came first).
 ### 10. (optional) Interop and visualisation
 - A pure-Python adapter from SMT's `DesignSpace` / adsg-core.
 - DOT export of the role graph, with variable names as labels.
+- As built:
+  - **DOT.** `DesignSpace::to_dot()` (`hierarchy/dot.rs`), Python
+    `DesignSpace.to_dot()`. Variables are boxes filled by role (white
+    neutral, light blue meta, light yellow decreed, pale green both), with a
+    double border when partially decreed. Decrees are arcs labelled with
+    values or intervals, And/Or are intermediate `and`/`or` nodes (Fig. 7),
+    value constraints dashed lines, order relations dotted arcs. Graphviz
+    isn't a dependency.
+  - **Import.** `egx.from_smt(ds)` (`python/egobox/smt_interop.py`), pure
+    Python, reading the given object only (SMT isn't a dependency):
+    - core `smt.design_space.DesignSpace`: `design_variables` and the
+      private `_meta_vars`;
+    - `smt_design_space_ext` (`ConfigSpaceDesignSpaceImpl`,
+      `AdsgDesignSpaceImpl`): ConfigSpace `EqualsCondition`/`InCondition`
+      (and their `AndConjunction`) as decrees, `ForbiddenAndConjunction` of
+      two clauses as `forbid`, `ForbiddenLessThanRelation` (SMT's float
+      `"<"` constraint) as `at_least`; other constructs raise;
+    - an adsg-core graph, converted by `smt_design_space_ext` first, the
+      variables named after its design variables.
+  - **Encoding.** Categorical → ENUM (category index, as SMT); ordinal → ORD
+    with its values when they are all numeric, indices otherwise, so points
+    hold the value where SMT holds the index. Excluded variables go to their
+    lower bound (SMT: middle of a FLOAT's bounds).
+  - **Tests** with the real packages, skipped when they aren't installed
+    (not dev dependencies, so skipped in CI); inclusion masks compared with
+    SMT's `correct_get_acting`.
 
 ### 11. (optional) CoEGO within configurations
 Worth doing only for hierarchical problems with enough continuous variables

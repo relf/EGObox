@@ -368,6 +368,29 @@ impl DesignSpace {
         Ok((xcorr.into_pyarray(py), included.into_pyarray(py)))
     }
 
+    /// Role graph of the design space in the Graphviz DOT language.
+    ///
+    /// Variables are boxes labelled with their name and type, filled by role:
+    /// white when neutral, light blue when meta, light yellow when decreed, pale
+    /// green when both, with a double border when partially decreed. Decrees
+    /// are arcs from meta to decreed variables, labelled with the values or
+    /// the interval of the condition, with intermediate `and`/`or` nodes.
+    /// Value constraints are dashed lines, order relations (`at_least()`)
+    /// dotted arcs.
+    ///
+    /// Render it with Graphviz, e.g. `dot -Tpng ds.dot -o ds.png`, or with the
+    /// `graphviz` Python package (`graphviz.Source(ds.to_dot())`), neither being
+    /// a dependency of egobox.
+    ///
+    /// Returns
+    /// -------
+    /// str
+    ///     the graph in the DOT language
+    ///
+    fn to_dot(&self) -> String {
+        self.0.to_dot()
+    }
+
     fn __repr__(&self) -> String {
         let ds = &self.0;
         let mut lines: Vec<String> = ds

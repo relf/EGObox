@@ -288,6 +288,11 @@ gpx = egx.Gpx.builder(ds).fit(xt, yt)
   `ds.at_least("length", "motors", 1.0)`. The upper bound of `other` plus `offset` must not exceed the
   upper bound of `var`; `var` is raised by `ds.correct(x)` and sampled within its interval, and `Egor`
   keeps it in its infill searches as a linear constraint.
+- `ds.to_dot()` returns the role graph in the Graphviz DOT language (render with `dot -Tpng`).
+- `egx.from_smt(smt_ds)` converts an SMT design space (`smt.design_space.DesignSpace`,
+  `smt_design_space_ext` ConfigSpace or ADSG implementations) or an adsg-core graph: decrees, value
+  constraints, and float `"<"` constraints as `at_least`. Categorical variables become ENUM (category
+  index), ordinal ones ORD with their values when numeric (points hold the value, not SMT's index).
 - Points keep one column per variable; excluded variables are set to a default value (lower bound,
   smallest ORD level, first ENUM category) by `ds.correct(x)`. `Egor` only evaluates valid points and
   corrects a given `x_doe`. `ds.n_valid()` counts the valid discrete configurations.

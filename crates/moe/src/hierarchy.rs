@@ -44,6 +44,7 @@
 //! Optimization, 69, 65. <https://doi.org/10.1007/s00158-026-04249-2>
 
 mod correction;
+mod dot;
 mod embedding;
 mod sampling;
 mod surrogate;
