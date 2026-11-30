@@ -189,6 +189,16 @@ pub struct GpValidParams<F: Float, Mean: RegressionModel<F>, Corr: CorrelationMo
     /// Request to stop the training early (run-time hook, not serialized)
     #[cfg_attr(feature = "serializable", serde(skip))]
     pub(crate) cancellation: Cancellation,
+    /// Groups of input columns sharing one theta component: `groups[j]` is the
+    /// group of column `j` (training option, not serialized: the trained
+    /// model's weights hold the grouping)
+    #[cfg_attr(feature = "serializable", serde(skip))]
+    pub(crate) theta_groups: Option<Vec<usize>>,
+    /// Input columns centered but not divided by their standard deviation
+    /// (training option, not serialized: the trained model's normalization
+    /// holds it)
+    #[cfg_attr(feature = "serializable", serde(skip))]
+    pub(crate) unscaled_columns: Vec<usize>,
 }
 
 /// Default noise ratio tuning: no noise, the GP interpolates training outputs
@@ -211,6 +221,8 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> Default
             noise_ratio: no_noise_ratio(),
             theta_optimizer: ThetaOptimizer::default(),
             cancellation: Cancellation::default(),
+            theta_groups: None,
+            unscaled_columns: vec![],
         }
     }
 }
@@ -265,6 +277,31 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpValidParam
     pub fn cancellation(&self) -> &Cancellation {
         &self.cancellation
     }
+
+    /// Get the groups of input columns sharing one theta component, if any
+    pub fn theta_groups(&self) -> Option<&[usize]> {
+        self.theta_groups.as_deref()
+    }
+
+    /// Get the input columns centered but not scaled
+    pub fn unscaled_columns(&self) -> &[usize] {
+        &self.unscaled_columns
+    }
+
+    /// Number of theta components: the number of groups with theta groups,
+    /// the PLS dimension with KPLS, the input dimension `nx` otherwise
+    pub(crate) fn theta_dim(&self, nx: usize) -> usize {
+        match (&self.theta_groups, self.kpls_dim) {
+            (Some(groups), _) => n_groups(groups),
+            (None, Some(d)) => d,
+            (None, None) => nx,
+        }
+    }
+}
+
+/// Number of groups of a valid grouping: groups are numbered from 0
+pub(crate) fn n_groups(groups: &[usize]) -> usize {
+    groups.iter().max().map_or(0, |g| g + 1)
 }
 
 #[derive(Clone, Debug)]
@@ -305,6 +342,27 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     /// Should be 0 < n < pb size (i.e. x dimension)
     pub fn kpls_dim(mut self, kpls_dim: Option<usize>) -> Self {
         self.0.kpls_dim = kpls_dim;
+        self
+    }
+
+    /// Set groups of input columns sharing one theta component: `groups[j]`
+    /// is the group of column `j`, groups being numbered from 0 with no gap.
+    /// The model then has one theta component per group, and `theta_tuning`
+    /// initial values and bounds are given per group.
+    ///
+    /// The groups take the place of PLS weights: with the squared exponential
+    /// correlation, `theta_g^2` multiplies the squared distances of all the
+    /// columns of group `g`. Exclusive with [`kpls_dim`](Self::kpls_dim).
+    pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
+        self.0.theta_groups = groups;
+        self
+    }
+
+    /// Set input columns that are centered but not divided by their standard
+    /// deviation, keeping their scale relative to each other (e.g. the
+    /// coordinates of an embedding)
+    pub fn unscaled_columns(mut self, columns: &[usize]) -> Self {
+        self.0.unscaled_columns = columns.to_vec();
         self
     }
 
@@ -428,6 +486,26 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> ParamGuard
     type Error = GpError;
 
     fn check_ref(&self) -> Result<&Self::Checked> {
+        if let Some(groups) = &self.0.theta_groups {
+            if self.0.kpls_dim.is_some() {
+                return Err(GpError::InvalidValueError(
+                    "`theta_groups` and `kpls_dim` are exclusive".to_string(),
+                ));
+            }
+            let n = n_groups(groups);
+            if n == 0 || (0..n).any(|g| !groups.contains(&g)) {
+                return Err(GpError::InvalidValueError(format!(
+                    "`theta_groups` should number groups from 0 with no gap, got {groups:?}"
+                )));
+            }
+            let theta = self.0.theta_tuning().init();
+            if theta.len() > 1 && theta.len() != n {
+                return Err(GpError::InvalidValueError(format!(
+                    "Initial theta length ({}) should be the number of theta groups ({n})",
+                    theta.len()
+                )));
+            }
+        }
         if let Some(d) = self.0.kpls_dim {
             if d == 0 {
                 return Err(GpError::InvalidValueError(
