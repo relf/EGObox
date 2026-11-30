@@ -50,10 +50,12 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///     When None, inputs are expected to be floats and no input space restriction is applied
 ///     (ie. xlimits is [-inf, inf] for all components).
 ///
-///     With a hierarchical DesignSpace, points are corrected (see `DesignSpace.correct()`)
-///     and the mixture uses the algebraic kernel of hierarchical spaces, with one theta per
-///     variable: it requires the squared exponential correlation only, one cluster and no
-///     kpls_dim (ValueError is raised at fit otherwise).
+///     With a hierarchical DesignSpace which has decreed variables, points are corrected
+///     (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
+///     spaces, with one theta per variable: it requires the squared exponential correlation
+///     only, one cluster and no kpls_dim (ValueError is raised at fit otherwise). Without
+///     decreed variables, all variables are always included and the mixture is the same as
+///     with the variable specifications.
 /// regr_spec : int
 ///     RegressionSpec flags, an int in [1, 7]. Specification of regression models used in mixture.
 ///     Can be RegressionSpec.CONSTANT (1), RegressionSpec.LINEAR (2), RegressionSpec.QUADRATIC (4) or
@@ -251,7 +253,10 @@ impl GpMix {
             vec![theta_tuning; 1] // used as default theta tuning for all experts
         };
 
-        if let Some(option) = self.design_space.as_ref().and_then(|_| {
+        // The algebraic kernel when some variable can be excluded, otherwise a
+        // mixed-integer model as without design space
+        let hierarchical = self.design_space.as_ref().filter(|ds| ds.has_decreed());
+        if let Some(option) = hierarchical.and_then(|_| {
             egobox_moe::algebraic_kernel_unsupported_option(
                 self.gp_config.correlation_spec(),
                 &n_clusters,
@@ -273,7 +278,7 @@ impl GpMix {
         let cancellation = sigint.as_ref().map(SigintGuard::cancellation);
         let flag = interrupt.as_ref().map(|flag| flag.get());
         let cancellation = interruption(cancellation, flag);
-        let moe = py.detach(|| match &self.design_space {
+        let moe = py.detach(|| match hierarchical {
             // Hierarchical design space: the algebraic kernel
             Some(ds) => {
                 let gpmix = GpMixtureParams::new_with_rng(GpType::FullGp, rng)

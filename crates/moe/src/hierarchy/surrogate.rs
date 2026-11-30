@@ -894,6 +894,30 @@ mod tests {
     }
 
     #[test]
+    fn test_mixint_builder_without_decreed_variables() {
+        // value constraints only: every variable is always included
+        let mut ds = DesignSpace::new(&[XType::Enum(3), XType::Int(0, 2), XType::Float(0., 1.)]);
+        ds.forbid(0, &[2.], 1, &[2.]).unwrap();
+        let xf = array![
+            [0., 0., 0.1],
+            [1., 1., 0.5],
+            [2., 0., 0.9],
+            [0., 2., 0.3],
+            [1., 2., 0.7],
+            [2., 1., 0.2]
+        ];
+        let (xf, _) = ds.correct_get_included(&xf).unwrap();
+        let xt = relaxed(&ds, &xf);
+        let yt = xf.column(0).to_owned() + xf.column(1) + xf.column(2);
+        let mut builder = MixintGpMixtureParams::new_with_xtypes(ds.xtypes());
+        builder.set_design_space(Some(ds));
+        let model = builder.train(xt.view(), yt.view()).unwrap();
+        assert!(model.to_string().starts_with("MixInt"), "{model}");
+        // one theta per enum level, as without design space
+        assert_eq!(model.experts()[0].theta().len(), 5);
+    }
+
+    #[test]
     fn test_per_variable_theta_tuning() {
         let emb = Embedding::new(&design_space()); // 6 relaxed columns, 3 variables
         let tuning = ThetaTuning::Partial {

@@ -246,6 +246,20 @@ class TestGpxDesignSpace(unittest.TestCase):
             with self.assertRaises(ValueError):
                 egx.Gpx.builder(self.ds, **options).fit(self.xt, self.yt)
 
+    def test_without_decreed_variables(self):
+        # value constraints only: a mixed-integer model, Matern allowed
+        ds = egx.DesignSpace(
+            [egx.XSpec(egx.XType.ENUM, [3]), egx.XSpec(egx.XType.INT, [0, 2])]
+        ).forbid(0, [2], 1, [2])
+        xt = egx.lhs(ds, 12, seed=0)
+        yt = xt[:, 0] + xt[:, 1]
+        for corr_spec in [
+            egx.CorrelationSpec.SQUARED_EXPONENTIAL,
+            egx.CorrelationSpec.MATERN52,
+        ]:
+            gpx = egx.Gpx.builder(ds, corr_spec=corr_spec, seed=0).fit(xt, yt)
+            self.assertTrue(str(gpx).startswith("MixInt"))
+
     def test_mixint_unchanged(self):
         # without design space, a mixed-integer model as before
         xspecs = [

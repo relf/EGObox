@@ -678,6 +678,14 @@ impl DesignSpace {
             .fold(1, u128::saturating_mul)
     }
 
+    /// Whether some variable is decreed ([`Role::DECREED`]), i.e. can be
+    /// excluded. Without decreed variables, every variable is always included:
+    /// value constraints only restrict the values of partially decreed
+    /// variables.
+    pub fn has_decreed(&self) -> bool {
+        self.conditions.iter().any(Option::is_some)
+    }
+
     /// Number of valid configurations of the discrete variables: combinations
     /// of values allowed by the decrees and the value constraints, where
     /// excluded variables are not counted (saturates at `u128::MAX`)
@@ -1001,6 +1009,18 @@ mod tests {
             .decreed_var_when("battery", battery)
             .unwrap();
         ds
+    }
+
+    #[test]
+    fn test_has_decreed() {
+        assert!(motors_and_propellers().has_decreed());
+        let flags = XType::Int(0, 1);
+        let mut ds = DesignSpace::new(&[flags.clone(), flags]);
+        assert!(!ds.has_decreed());
+        ds.forbid(0, &[1.], 1, &[1.]).unwrap();
+        assert!(!ds.has_decreed());
+        ds.decreed_var(1, 0, &[1.]).unwrap();
+        assert!(ds.has_decreed());
     }
 
     #[test]

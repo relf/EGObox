@@ -92,10 +92,11 @@ fn parse_run_info(py: Python, value: Py<PyAny>) -> PyResult<RunInfo> {
 ///
 ///     With a hierarchical DesignSpace, the function is only evaluated at valid points:
 ///     excluded variables at their default value, value constraints satisfied (see
-///     `DesignSpace.correct()`, also applied to a given `x_doe`). The GP models use the
-///     algebraic kernel of hierarchical spaces when the GP configuration allows it (squared
-///     exponential correlation only, one cluster, no kpls_dim), otherwise they are trained on
-///     the corrected points. CoEGO (`coego_n_coop`) is not supported.
+///     `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
+///     GP models use the algebraic kernel of hierarchical spaces when the GP configuration
+///     allows it (squared exponential correlation only, one cluster, no kpls_dim), otherwise
+///     they are trained on the corrected points, as without decreed variables.
+///     CoEGO (`coego_n_coop`) is not supported.
 /// gp_config : GpConfig or dict, optional
 ///     GP configuration used by the optimizer, see GpConfig for details.
 /// n_cstr : int

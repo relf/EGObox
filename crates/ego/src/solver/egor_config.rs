@@ -1099,10 +1099,14 @@ impl EgorConfig {
             ));
         }
 
-        // With a hierarchical design space, surrogates use the algebraic kernel
-        // when the GP options allow it, otherwise they impute excluded variables
-        // with their default value (see `MixintGpMixtureParams::design_space`)
-        if config.design_space.is_some()
+        // With a hierarchical design space which has decreed variables, surrogates
+        // use the algebraic kernel when the GP options allow it, otherwise they impute
+        // excluded variables with their default value (see
+        // `MixintGpMixtureParams::design_space`)
+        if config
+            .design_space
+            .as_ref()
+            .is_some_and(DesignSpace::has_decreed)
             && let Some(option) = egobox_moe::algebraic_kernel_unsupported_option(
                 config.gp.correlation_spec,
                 &config.gp.n_clusters,

@@ -578,10 +578,11 @@ class Egor:
     
         With a hierarchical DesignSpace, the function is only evaluated at valid points:
         excluded variables at their default value, value constraints satisfied (see
-        `DesignSpace.correct()`, also applied to a given `x_doe`). The GP models use the
-        algebraic kernel of hierarchical spaces when the GP configuration allows it (squared
-        exponential correlation only, one cluster, no kpls_dim), otherwise they are trained on
-        the corrected points. CoEGO (`coego_n_coop`) is not supported.
+        `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
+        GP models use the algebraic kernel of hierarchical spaces when the GP configuration
+        allows it (squared exponential correlation only, one cluster, no kpls_dim), otherwise
+        they are trained on the corrected points, as without decreed variables.
+        CoEGO (`coego_n_coop`) is not supported.
     gp_config : GpConfig or dict, optional
         GP configuration used by the optimizer, see GpConfig for details.
     n_cstr : int
@@ -1144,10 +1145,12 @@ class GpMix:
         When None, inputs are expected to be floats and no input space restriction is applied
         (ie. xlimits is [-inf, inf] for all components).
     
-        With a hierarchical DesignSpace, points are corrected (see `DesignSpace.correct()`)
-        and the mixture uses the algebraic kernel of hierarchical spaces, with one theta per
-        variable: it requires the squared exponential correlation only, one cluster and no
-        kpls_dim (ValueError is raised at fit otherwise).
+        With a hierarchical DesignSpace which has decreed variables, points are corrected
+        (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
+        spaces, with one theta per variable: it requires the squared exponential correlation
+        only, one cluster and no kpls_dim (ValueError is raised at fit otherwise). Without
+        decreed variables, all variables are always included and the mixture is the same as
+        with the variable specifications.
     regr_spec : int
         RegressionSpec flags, an int in [1, 7]. Specification of regression models used in mixture.
         Can be RegressionSpec.CONSTANT (1), RegressionSpec.LINEAR (2), RegressionSpec.QUADRATIC (4) or

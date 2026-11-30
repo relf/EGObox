@@ -316,15 +316,13 @@ fn test_hot_start_keeps_the_design_space() {
 
 #[test]
 fn test_surrogate_kind() {
-    let ds = motors_space();
-    let kind = |correlation_spec: CorrelationSpec| {
+    let kind = |ds: &DesignSpace, correlation_spec: CorrelationSpec, tag: &str| {
         let outdir = std::env::temp_dir().join(format!(
-            "egobox-hierarchical-kind-{}-{}",
+            "egobox-hierarchical-kind-{}-{tag}",
             std::process::id(),
-            correlation_spec.bits()
         ));
         let outdir = outdir.to_str().unwrap().to_string();
-        EgorBuilder::optimize(counting(&ds, motors, &Arc::new(AtomicUsize::new(0))))
+        EgorBuilder::optimize(counting(ds, motors, &Arc::new(AtomicUsize::new(0))))
             .configure(|config| {
                 config
                     .n_doe(8)
@@ -333,7 +331,7 @@ fn test_surrogate_kind() {
                     .outdir(outdir.clone())
                     .configure_gp(|gp| gp.correlation_spec(correlation_spec))
             })
-            .min_within_design_space(&ds)
+            .min_within_design_space(ds)
             .expect("Egor configured")
             .run()
             .expect("Egor minimization");
@@ -341,7 +339,12 @@ fn test_surrogate_kind() {
         let _ = std::fs::remove_dir_all(&outdir);
         models[0].to_string()
     };
+    let se = CorrelationSpec::SQUAREDEXPONENTIAL;
     // The algebraic kernel by default, imputation when the options don't allow it
-    assert!(kind(CorrelationSpec::SQUAREDEXPONENTIAL).starts_with("Hierarchical"));
-    assert!(kind(CorrelationSpec::MATERN52).starts_with("MixInt"));
+    let ds = motors_space();
+    assert!(kind(&ds, se, "se").starts_with("Hierarchical"));
+    assert!(kind(&ds, CorrelationSpec::MATERN52, "matern").starts_with("MixInt"));
+    // Without decreed variables, the mixed-integer model
+    let ds = DesignSpace::new(ds.xtypes());
+    assert!(kind(&ds, se, "neutral").starts_with("MixInt"));
 }
