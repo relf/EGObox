@@ -57,6 +57,13 @@ impl VarArg {
 /// >>> ds.n_valid()
 /// 3
 ///
+/// References
+/// ----------
+/// Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+/// Modeling hierarchical spaces: a review and unified framework for surrogate-based
+/// architecture design. Structural and Multidisciplinary Optimization, 69, 65.
+/// https://doi.org/10.1007/s00158-026-04249-2
+///
 #[gen_stub_pyclass]
 #[pyclass(module = "egobox")]
 #[derive(Clone)]
