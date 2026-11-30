@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* Mixture of experts with a single cluster and smooth recombination (Egor's default): the gradients of the
+  predicted values and variances are no longer NaN away from the training points. The derivative of the constant
+  cluster probability was computed from the gaussian mixture densities, which underflow there (0/0), e.g. with
+  fewer training points than dimensions, giving NaN gradients to the infill criterion optimizer
 * Cargo manifests: unused dependencies removed (`env_logger` and `ndarray-npy` in `egobox-moe`, `typetag` in
   `egobox-gp`, `argmin_testfunctions` in the Python bindings), `clap` (`egobox-ego` examples) and `ndarray-npy`
   (`egobox-gp` tests and benches) moved to dev-dependencies, unused `workspace.package` fields and the `homepage`
