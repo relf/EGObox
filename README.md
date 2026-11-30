@@ -238,6 +238,10 @@ Emmerich, M. T. M., Giannakoglou, K. C., & Naujoks, B. (2006).
 [Single- and multiobjective evolutionary optimization assisted by Gaussian random field metamodels](https://doi.org/10.1109/TEVC.2005.859463).
 IEEE Transactions on Evolutionary Computation, 10(4), 421–439.
 
+Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+[Modeling hierarchical spaces: a review and unified framework for surrogate-based architecture design](https://doi.org/10.1007/s00158-026-04249-2).
+Structural and Multidisciplinary Optimization, 69, 65.
+
 Daulton, S., Balandat, M., & Bakshy, E. (2020).
 [Differentiable Expected Hypervolume Improvement for Parallel Multi-Objective Bayesian Optimization](https://arxiv.org/abs/2006.05078).
 Advances in Neural Information Processing Systems 33 (NeurIPS 2020), 9851–9864.

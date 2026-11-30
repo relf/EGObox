@@ -1,3 +1,4 @@
+use crate::design_space::DesignSpace;
 use crate::types::{XSpec, XType};
 use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -5,6 +6,7 @@ use pyo3::prelude::*;
 
 #[derive(FromPyObject)]
 pub(crate) enum Domain<'py> {
+    Space(DesignSpace),
     Xlists(Vec<Vec<f64>>),
     Xrows(PyReadonlyArray2<'py, f64>),
     Xspecs(Vec<XSpec>),
@@ -17,16 +19,21 @@ impl Domain<'_> {
             Domain::Xlists(v) => v.is_empty(),
             Domain::Xrows(arr) => arr.shape()[0] == 0 || arr.shape()[1] == 0,
             Domain::Xspecs(v) => v.is_empty(),
+            Domain::Space(ds) => ds.0.xtypes().is_empty(),
         }
     }
 }
 
-/// Translate Python domain specifications into a vector of `XType`
-pub(crate) fn parse(py: Python, xspecs: Py<PyAny>) -> PyResult<Vec<egobox_moe::XType>> {
+/// Translate Python domain specifications into a vector of `XType`, with the
+/// hierarchical design space when one is given
+pub(crate) fn parse(
+    py: Python,
+    xspecs: Py<PyAny>,
+) -> PyResult<(Vec<egobox_moe::XType>, Option<egobox_moe::DesignSpace>)> {
     let domain: Domain = xspecs.extract(py).map_err(|_| {
         PyTypeError::new_err(
-            "xspecs should be a list of XSpec, a list of [lower, upper] float bounds \
-             or a float array of shape (nx, 2)",
+            "xspecs should be a list of XSpec, a list of [lower, upper] float bounds, \
+             a float array of shape (nx, 2) or a DesignSpace",
         )
     })?;
     if domain.is_empty() {
@@ -34,9 +41,10 @@ pub(crate) fn parse(py: Python, xspecs: Py<PyAny>) -> PyResult<Vec<egobox_moe::X
     }
 
     match domain {
-        Domain::Xspecs(xspecs) => xtypes_from_xspecs(xspecs),
-        Domain::Xrows(xlimits) => xtypes_from_ndarray(xlimits),
-        Domain::Xlists(floats) => xtypes_from_floats(floats),
+        Domain::Space(ds) => Ok((ds.0.xtypes().to_vec(), Some(ds.0))),
+        Domain::Xspecs(xspecs) => Ok((xtypes_from_xspecs(xspecs)?, None)),
+        Domain::Xrows(xlimits) => Ok((xtypes_from_ndarray(xlimits)?, None)),
+        Domain::Xlists(floats) => Ok((xtypes_from_floats(floats)?, None)),
     }
 }
 

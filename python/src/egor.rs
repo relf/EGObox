@@ -77,7 +77,7 @@ fn parse_run_info(py: Python, value: Py<PyAny>) -> PyResult<RunInfo> {
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+/// xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
 ///     Specifications of the nx components of the input x (eg. len(xspecs) == nx),
 ///     with XSpec(xtype=FLOAT|INT|ORD|ENUM, xlimits=[<f(xtype)>] or tags=[strings]).
 ///     Depending on the x type we get the following for xlimits:
@@ -89,6 +89,13 @@ fn parse_run_info(py: Python, value: Py<PyAny>) -> PyResult<RunInfo> {
 ///       (eg xlimits=[3] or tags=["red", "green", "blue"], tags are there for documentation purpose but
 ///       tags specific values themselves are not used only indices in the enum are used hence
 ///       we can just specify the size of the enum, xlimits=[3]).
+///
+///     With a hierarchical DesignSpace, the function is only evaluated at valid points:
+///     excluded variables at their default value, value constraints satisfied (see
+///     `DesignSpace.correct()`, also applied to a given `x_doe`). The GP models use the
+///     algebraic kernel of hierarchical spaces when the GP configuration allows it (squared
+///     exponential correlation only, one cluster, no kpls_dim), otherwise they are trained on
+///     the corrected points. CoEGO (`coego_n_coop`) is not supported.
 /// gp_config : GpConfig or dict, optional
 ///     GP configuration used by the optimizer, see GpConfig for details.
 /// n_cstr : int
@@ -190,6 +197,7 @@ fn parse_run_info(py: Python, value: Py<PyAny>) -> PyResult<RunInfo> {
 #[pyclass(module = "egobox")]
 pub(crate) struct Egor {
     pub xtypes: Vec<egobox_moe::XType>,
+    pub design_space: Option<egobox_moe::DesignSpace>,
     pub gp_config: GpConfig,
     pub n_cstr: usize,
     pub cstr_specs: Option<Vec<CstrSpec>>,
@@ -241,7 +249,7 @@ impl Egor {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python,
-        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64]", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         xspecs: Py<PyAny>,
         #[gen_stub(override_type(type_repr = "GpConfig | builtins.dict[builtins.str, typing.Any] | None", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         gp_config: Option<GpConfig>,
@@ -738,7 +746,7 @@ impl Egor {
         verbose: Option<Py<PyAny>>,
         feasibility_first: bool,
     ) -> PyResult<Self> {
-        let xtypes = parse(py, xspecs)?;
+        let (xtypes, design_space) = parse(py, xspecs)?;
         let doe = initial_doe(&xtypes, x_doe, y_doe)?;
         let n_cstr = match cstr_specs.as_ref() {
             Some(specs) if n_cstr != 0 && n_cstr != specs.len() => {
@@ -756,6 +764,7 @@ impl Egor {
 
         Ok(Egor {
             xtypes,
+            design_space,
             gp_config,
             n_cstr,
             cstr_specs,
@@ -908,27 +917,29 @@ impl Egor {
             factory.subject_to_with_specs(fcstrs, fcstr_specs)
         };
 
-        let mixintegor = factory
-            .configure(|config| {
-                let config = self.apply_config(
-                    config,
-                    Some(max_iters),
-                    cstr_tol,
-                    self.doe.as_ref(),
-                    outdir,
-                    warm_start,
-                    hot_start,
-                    seed,
-                    timeout,
-                    stop_on_error,
-                );
-                match moo {
-                    Some(moo) => moo.apply(config),
-                    None => config,
-                }
-            })
-            .min_within_mixint_space(&self.xtypes)
-            .map_err(ego_err)?;
+        let configured = factory.configure(|config| {
+            let config = self.apply_config(
+                config,
+                Some(max_iters),
+                cstr_tol,
+                self.doe.as_ref(),
+                outdir,
+                warm_start,
+                hot_start,
+                seed,
+                timeout,
+                stop_on_error,
+            );
+            match moo {
+                Some(moo) => moo.apply(config),
+                None => config,
+            }
+        });
+        let mixintegor = match &self.design_space {
+            Some(ds) => configured.min_within_design_space(ds),
+            None => configured.min_within_mixint_space(&self.xtypes),
+        }
+        .map_err(ego_err)?;
 
         let py_run_info = if let Some(ri) = run_info {
             parse_run_info(py, ri)?
@@ -1019,27 +1030,29 @@ impl Egor {
         let doe = concatenate(Axis(1), &[x_doe.view(), y_doe.view()])
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        let mixintegor = egobox_ego::EgorServiceBuilder::optimize()
-            .configure(|config| {
-                let config = self.apply_config(
-                    config,                         // config
-                    Some(1),                        // max_iters
-                    self.internal_cstr_tol(&[], 0), // cstr_tol
-                    Some(&doe),                     // doe
-                    None,                           // outdir
-                    false,                          // warm_start
-                    None,                           // hot_start
-                    seed,                           // seed
-                    None,                           // timeout
-                    true,                           // stop_on_error
-                );
-                match moo {
-                    Some(moo) => moo.apply(config),
-                    None => config,
-                }
-            })
-            .min_within_mixint_space(&self.xtypes)
-            .map_err(ego_err)?;
+        let configured = egobox_ego::EgorServiceBuilder::optimize().configure(|config| {
+            let config = self.apply_config(
+                config,                         // config
+                Some(1),                        // max_iters
+                self.internal_cstr_tol(&[], 0), // cstr_tol
+                Some(&doe),                     // doe
+                None,                           // outdir
+                false,                          // warm_start
+                None,                           // hot_start
+                seed,                           // seed
+                None,                           // timeout
+                true,                           // stop_on_error
+            );
+            match moo {
+                Some(moo) => moo.apply(config),
+                None => config,
+            }
+        });
+        let mixintegor = match &self.design_space {
+            Some(ds) => configured.min_within_design_space(ds),
+            None => configured.min_within_mixint_space(&self.xtypes),
+        }
+        .map_err(ego_err)?;
 
         // Ctrl-C stops the surrogate training and infill optimization at once
         let sigint = SigintGuard::install(py);
