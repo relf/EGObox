@@ -14,7 +14,10 @@
 //! discrete variables, such as no more than 35 units per layer with a given
 //! optimizer. The variable that comes later in the topological order is then
 //! *partially decreed*: it is always included, but the values it can take
-//! depend on the other one.
+//! depend on the other one. [Order relations](OrderRelation) bound a
+//! continuous variable from below by another variable, such as
+//! `p_min <= p_input` ([`DesignSpace::at_least`]): the bounded variable is
+//! partially decreed as well.
 //!
 //! Variables are given by name or by index ([`Var`]). Every variable has a
 //! name: the one given to [`DesignSpace::named`], which is preferred, or
@@ -255,6 +258,80 @@ impl ValueConstraint {
     }
 }
 
+/// A lower bound of a continuous variable given by another variable: `var`
+/// takes values at least `other + offset` when both are included.
+///
+/// Declared with [`DesignSpace::at_least`]. `var` is continuous (Float),
+/// `other` is Float, Int or Ord.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrderRelation {
+    /// Index of the bounded continuous variable
+    pub var: usize,
+    /// Index of the variable giving the lower bound
+    pub other: usize,
+    /// Offset added to `other`
+    pub offset: f64,
+}
+
+impl OrderRelation {
+    /// Check the relation against the variable types and bounds
+    fn validate(&self, xtypes: &[XType], names: &[String]) -> Result<()> {
+        let label = |i| label(names, i);
+        let n = xtypes.len();
+        for i in [self.var, self.other] {
+            if i >= n {
+                return Err(invalid(format!(
+                    "variable {i} out of range: the design space has {n} variables"
+                )));
+            }
+        }
+        if self.var == self.other {
+            return Err(invalid(format!(
+                "variable {} cannot be bounded by itself",
+                label(self.var)
+            )));
+        }
+        if !self.offset.is_finite() {
+            return Err(invalid(format!(
+                "the offset should be finite, got {}",
+                self.offset
+            )));
+        }
+        let XType::Float(_, var_ub) = xtypes[self.var] else {
+            return Err(invalid(format!(
+                "variable {} is not continuous: only Float variables can be bounded by another \
+                 variable (use forbid() for discrete ones)",
+                label(self.var)
+            )));
+        };
+        let other_ub = match &xtypes[self.other] {
+            XType::Float(_, ub) => *ub,
+            XType::Int(_, ub) => *ub as f64,
+            XType::Ord(levels) => levels.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            XType::Enum(_) => {
+                return Err(invalid(format!(
+                    "variable {} is an Enum: it cannot bound another variable",
+                    label(self.other)
+                )));
+            }
+        };
+        if other_ub + self.offset > var_ub {
+            return Err(invalid(format!(
+                "variable {} cannot be at least {} + {}: the upper bound of {} plus the offset \
+                 ({}) exceeds the upper bound of {} ({var_ub})",
+                label(self.var),
+                label(self.other),
+                self.offset,
+                label(self.other),
+                other_ub + self.offset,
+                label(self.var)
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// A value constraint seen from the variable it restricts: when `source` is
 /// included and takes one of `source_values`, the restricted variable cannot
 /// take any of the `forbidden` values
@@ -320,7 +397,11 @@ pub struct DesignSpace {
     conditions: Vec<Option<Condition>>,
     /// Value constraints, in declaration order
     constraints: Vec<ValueConstraint>,
-    /// Variable indices in topological order of the decrees
+    /// Lower bounds of continuous variables given by other variables, in
+    /// declaration order
+    orders: Vec<OrderRelation>,
+    /// Variable indices in topological order of the decrees and the order
+    /// relations
     order: Vec<usize>,
     /// For each variable, the value constraints that restrict it
     restrictions: Vec<Vec<Restriction>>,
@@ -341,6 +422,9 @@ struct DesignSpaceSpec {
     /// Can be left out in JSON when there is none
     #[serde(default)]
     constraints: Vec<ValueConstraint>,
+    /// Can be left out in JSON when there is none
+    #[serde(default)]
+    orders: Vec<OrderRelation>,
 }
 
 impl From<DesignSpace> for DesignSpaceSpec {
@@ -350,6 +434,7 @@ impl From<DesignSpace> for DesignSpaceSpec {
             names: Some(ds.names),
             conditions: ds.conditions,
             constraints: ds.constraints,
+            orders: ds.orders,
         }
     }
 }
@@ -380,7 +465,16 @@ impl TryFrom<DesignSpaceSpec> for DesignSpace {
         for constraint in &spec.constraints {
             constraint.validate(&spec.xtypes, &names)?;
         }
-        DesignSpace::build(spec.xtypes, names, spec.conditions, spec.constraints)
+        for relation in &spec.orders {
+            relation.validate(&spec.xtypes, &names)?;
+        }
+        DesignSpace::build(
+            spec.xtypes,
+            names,
+            spec.conditions,
+            spec.constraints,
+            spec.orders,
+        )
     }
 }
 
@@ -395,6 +489,7 @@ impl DesignSpace {
             names: default_names(n),
             conditions: vec![None; n],
             constraints: vec![],
+            orders: vec![],
             order: (0..n).collect(),
             restrictions: vec![vec![]; n],
             mentioned: vec![vec![]; n],
@@ -409,9 +504,10 @@ impl DesignSpace {
         names: Vec<String>,
         conditions: Vec<Option<Condition>>,
         constraints: Vec<ValueConstraint>,
+        orders: Vec<OrderRelation>,
     ) -> Result<Self> {
         let n = xtypes.len();
-        let order = topological_order(&conditions, &names)?;
+        let order = topological_order(&conditions, &orders, &names)?;
         let mut position = vec![0; n];
         for (k, &i) in order.iter().enumerate() {
             position[i] = k;
@@ -446,6 +542,7 @@ impl DesignSpace {
             names,
             conditions,
             constraints,
+            orders,
             order,
             restrictions,
             mentioned,
@@ -524,6 +621,7 @@ impl DesignSpace {
             self.names.clone(),
             conditions,
             self.constraints.clone(),
+            self.orders.clone(),
         )?;
         Ok(self)
     }
@@ -564,6 +662,69 @@ impl DesignSpace {
             self.names.clone(),
             self.conditions.clone(),
             constraints,
+            self.orders.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Declare that continuous variable `var` takes values at least
+    /// `other + offset`, when both are included: an order relation such as
+    /// `p_min <= p_input`, or a lower bound depending on another variable such
+    /// as `l >= m + 1`.
+    ///
+    /// Variables are given by name or by index (see [`Var`]). `var` must be
+    /// continuous (Float), `other` continuous or discrete but not an Enum, and
+    /// the upper bound of `other` plus `offset` must not exceed the upper bound
+    /// of `var`, so that every value of `other` leaves `var` some room. Bounds
+    /// between discrete variables are declared with
+    /// [`forbid`](DesignSpace::forbid).
+    ///
+    /// `other` comes before `var` in the [topological
+    /// order](DesignSpace::topological_order), and the correction raises `var`
+    /// to `other + offset` when it is below: `var` is *partially decreed* by
+    /// `other`. Sampling draws `var` within its allowed interval.
+    ///
+    /// Fails, leaving the design space unchanged, when a variable is unknown,
+    /// has a wrong type or bounds, or when the relation creates a cycle with
+    /// the decrees and the other relations.
+    ///
+    /// # Example
+    ///
+    /// Three pressures with `p_min <= p_input <= p_max` (Fig. 6 of the
+    /// reference):
+    ///
+    /// ```
+    /// use egobox_moe::{DesignSpace, XType};
+    /// use ndarray::array;
+    ///
+    /// let p = XType::Float(1.5, 5.);
+    /// let mut ds = DesignSpace::named(&[("p_min", p.clone()), ("p_input", p.clone()), ("p_max", p)])?;
+    /// ds.at_least("p_input", "p_min", 0.)?.at_least("p_max", "p_input", 0.)?;
+    ///
+    /// let (x, _) = ds.correct_get_included(&array![[3., 2., 4.]])?;
+    /// assert_eq!(x, array![[3., 3., 4.]]);
+    /// # Ok::<(), egobox_moe::MoeError>(())
+    /// ```
+    pub fn at_least<'a>(
+        &mut self,
+        var: impl Into<Var<'a>>,
+        other: impl Into<Var<'a>>,
+        offset: f64,
+    ) -> Result<&mut Self> {
+        let relation = OrderRelation {
+            var: self.resolve(var.into())?,
+            other: self.resolve(other.into())?,
+            offset,
+        };
+        relation.validate(&self.xtypes, &self.names)?;
+        let mut orders = self.orders.clone();
+        orders.push(relation);
+        *self = DesignSpace::build(
+            self.xtypes.clone(),
+            self.names.clone(),
+            self.conditions.clone(),
+            self.constraints.clone(),
+            orders,
         )?;
         Ok(self)
     }
@@ -616,6 +777,11 @@ impl DesignSpace {
         &self.constraints
     }
 
+    /// Order relations, in declaration order (see [`at_least`](DesignSpace::at_least))
+    pub fn order_relations(&self) -> &[OrderRelation] {
+        &self.orders
+    }
+
     /// Sorted indices of the variables whose values decide whether `var` is
     /// included or which values it can take
     ///
@@ -628,6 +794,7 @@ impl DesignSpace {
             .as_ref()
             .map_or(vec![], Condition::vars);
         parents.extend(self.restrictions[var].iter().map(|r| r.source));
+        parents.extend(self.orders.iter().filter(|r| r.var == var).map(|r| r.other));
         parents.sort_unstable();
         parents.dedup();
         parents
@@ -644,7 +811,7 @@ impl DesignSpace {
         if self.conditions[var].is_some() {
             role |= Role::DECREED;
         }
-        if !self.restrictions[var].is_empty() {
+        if !self.restrictions[var].is_empty() || self.orders.iter().any(|r| r.var == var) {
             role |= Role::PARTIALLY_DECREED;
         }
         let decrees = self
@@ -659,9 +826,10 @@ impl DesignSpace {
         role
     }
 
-    /// Variable indices in topological order of the decrees: each variable
-    /// comes after the variables its inclusion depends on. Ties are broken by
-    /// variable index.
+    /// Variable indices in topological order of the decrees and the order
+    /// relations: each variable comes after the variables its inclusion
+    /// depends on, and after the variables bounding it (see
+    /// [`at_least`](DesignSpace::at_least)). Ties are broken by variable index.
     ///
     /// Value constraints don't change the order: each one restricts the
     /// variable that comes later.
@@ -724,7 +892,9 @@ impl DesignSpace {
     /// relaxed component for Enum variables. Ties are broken as
     /// [`to_discrete_space`](crate::to_discrete_space) does. When a variable
     /// has no value left, the search goes back to the variables before it and
-    /// tries their next nearest values.
+    /// tries their next nearest values. An included continuous variable bounded
+    /// by others ([`at_least`](DesignSpace::at_least)) is raised to its lower
+    /// bound when it is below.
     ///
     /// Each excluded variable is set to a default value: the lower bound for
     /// Float and Int variables, the smallest level for Ord variables, and the
@@ -750,16 +920,19 @@ impl DesignSpace {
         &self,
         x: &ArrayBase<impl Data<Elem = f64>, Ix2>,
     ) -> Result<(Array2<f64>, Array2<bool>)> {
-        self.correct_unfolded_pinned(x, &self.no_pins())
+        self.correct_unfolded_pinned(x, &self.no_pins(), false)
     }
 
     /// [`correct_get_included_unfolded`](DesignSpace::correct_get_included_unfolded)
     /// with pinned variables taking their pinned value (see `correction`).
-    /// Pins must leave a valid configuration.
+    /// Pins must leave a valid configuration. With `rescale` (sampling),
+    /// continuous variables bounded by others are rescaled into their allowed
+    /// interval rather than raised to their lower bound.
     fn correct_unfolded_pinned(
         &self,
         x: &ArrayBase<impl Data<Elem = f64>, Ix2>,
         pins: &[Option<f64>],
+        rescale: bool,
     ) -> Result<(Array2<f64>, Array2<bool>)> {
         let starts = self.unfolded_starts();
         let dim: usize = self.xtypes.iter().map(unfolded_width).sum();
@@ -778,7 +951,7 @@ impl DesignSpace {
             // Unreachable: declarations and pins that leave no valid
             // configuration fail
             let (folded, inc) = self
-                .correct_row(&relaxed, &starts, pins)
+                .correct_row(&relaxed, &starts, pins, rescale)
                 .ok_or_else(|| invalid(format!("no valid configuration found for point {r}")))?;
             for (i, xtype) in self.xtypes.iter().enumerate() {
                 match xtype {
@@ -904,18 +1077,31 @@ fn domain_size(xtype: &XType) -> Option<u128> {
     }
 }
 
-/// Topological order of the role graph with Kahn's algorithm, breaking ties by
-/// variable index. Fails when the graph has a cycle.
+/// Topological order of the role graph (decrees and order relations) with
+/// Kahn's algorithm, breaking ties by variable index. Fails when the graph has
+/// a cycle.
 ///
-/// The variable indices in `conditions` must be in range.
-fn topological_order(conditions: &[Option<Condition>], names: &[String]) -> Result<Vec<usize>> {
+/// The variable indices in `conditions` and `orders` must be in range.
+fn topological_order(
+    conditions: &[Option<Condition>],
+    orders: &[OrderRelation],
+    names: &[String],
+) -> Result<Vec<usize>> {
     let n = conditions.len();
+    let mut parents: Vec<Vec<usize>> = conditions
+        .iter()
+        .map(|c| c.as_ref().map_or(vec![], Condition::vars))
+        .collect();
+    for r in orders {
+        parents[r.var].push(r.other);
+    }
     let mut children = vec![vec![]; n];
     let mut in_degree = vec![0; n];
-    for (i, condition) in conditions.iter().enumerate() {
-        let parents = condition.as_ref().map_or(vec![], Condition::vars);
-        in_degree[i] = parents.len();
-        for p in parents {
+    for (i, ps) in parents.iter_mut().enumerate() {
+        ps.sort_unstable();
+        ps.dedup();
+        in_degree[i] = ps.len();
+        for &p in ps.iter() {
             children[p].push(i);
         }
     }
@@ -937,7 +1123,7 @@ fn topological_order(conditions: &[Option<Condition>], names: &[String]) -> Resu
             .map(|i| label(names, i))
             .collect();
         return Err(invalid(format!(
-            "the decrees form a cycle: variables {} are in or depend on a cycle",
+            "the decrees and order relations form a cycle: variables {} are in or depend on a cycle",
             blocked.join(", ")
         )));
     }
@@ -1009,6 +1195,109 @@ mod tests {
             .decreed_var_when("battery", battery)
             .unwrap();
         ds
+    }
+
+    /// Pressures with `p_min <= p_input <= p_max` (Fig. 6 of the reference)
+    fn pressures() -> DesignSpace {
+        let p = XType::Float(1.5, 5.);
+        let mut ds =
+            DesignSpace::named(&[("p_min", p.clone()), ("p_input", p.clone()), ("p_max", p)])
+                .unwrap();
+        ds.at_least("p_input", "p_min", 0.)
+            .unwrap()
+            .at_least("p_max", "p_input", 0.)
+            .unwrap();
+        ds
+    }
+
+    #[test]
+    fn test_at_least_order_and_roles() {
+        let p = XType::Float(1.5, 5.);
+        // declared in reverse index order: p_max >= p_input >= p_min
+        let mut ds =
+            DesignSpace::named(&[("p_max", p.clone()), ("p_input", p.clone()), ("p_min", p)])
+                .unwrap();
+        ds.at_least("p_max", "p_input", 0.)
+            .unwrap()
+            .at_least("p_input", "p_min", 0.)
+            .unwrap();
+        assert_eq!(ds.topological_order(), &[2, 1, 0]);
+        assert_eq!(ds.role("p_min"), Role::empty());
+        assert_eq!(ds.role("p_input"), Role::PARTIALLY_DECREED);
+        assert_eq!(ds.parents("p_max"), vec![1]);
+        assert!(!ds.has_decreed());
+        assert_eq!(ds.n_valid(), 1);
+        assert_eq!(ds.order_relations().len(), 2);
+    }
+
+    #[test]
+    fn test_at_least_correction() {
+        let ds = pressures();
+        let (x, _) = ds
+            .correct_get_included(&array![[3., 2., 2.5], [2., 3., 4.], [4.5, 1.6, 1.7]])
+            .unwrap();
+        assert_eq!(x, array![[3., 3., 3.], [2., 3., 4.], [4.5, 4.5, 4.5]]);
+
+        // l >= m + 1 with an integer m, the length only with motors
+        let mut ds = DesignSpace::named(&[
+            ("m", XType::Int(0, 2)),
+            ("l", XType::Float(1., 4.)),
+            ("w", XType::Float(0., 4.)),
+        ])
+        .unwrap();
+        ds.at_least("l", "m", 1.).unwrap();
+        ds.decreed_var("w", "m", &[1., 2.]).unwrap();
+        ds.at_least("w", "l", -1.).unwrap(); // w >= l - 1 when included
+        let (x, inc) = ds
+            .correct_get_included(&array![[2., 1.5, 0.5], [0., 1.5, 3.], [1., 3., 1.]])
+            .unwrap();
+        assert_eq!(x, array![[2., 3., 2.], [0., 1.5, 0.], [1., 3., 2.]]);
+        assert_eq!(inc.column(2).to_vec(), vec![true, false, true]);
+    }
+
+    #[test]
+    fn test_at_least_errors() {
+        let mut ds = DesignSpace::named(&[
+            ("e", XType::Enum(2)),
+            ("i", XType::Int(0, 3)),
+            ("a", XType::Float(0., 5.)),
+            ("b", XType::Float(0., 2.)),
+        ])
+        .unwrap();
+        let before = format!("{ds:?}");
+        for (var, other, offset) in [
+            ("i", "a", 0.),  // bounded variable not continuous
+            ("a", "e", 0.),  // Enum bound
+            ("a", "a", 0.),  // itself
+            ("b", "a", 0.),  // ub(a) = 5 > ub(b) = 2
+            ("a", "i", 2.5), // 3 + 2.5 > 5
+            ("a", "z", 0.),  // unknown
+            ("a", "b", f64::NAN),
+        ] {
+            assert!(ds.at_least(var, other, offset).is_err(), "{var} {other}");
+        }
+        assert_eq!(format!("{ds:?}"), before);
+        // cycles, with relations and with decrees
+        ds.at_least("a", "b", 0.).unwrap();
+        let mut cyclic = ds.clone();
+        assert!(cyclic.at_least("b", "a", -3.).is_err());
+        let mut ds =
+            DesignSpace::named(&[("m", XType::Int(0, 1)), ("a", XType::Float(0., 2.))]).unwrap();
+        ds.decreed_var("a", "m", &[1.]).unwrap();
+        assert!(ds.at_least("m", "a", 0.).is_err());
+    }
+
+    #[test]
+    fn test_at_least_serde() {
+        let ds = pressures();
+        let json = serde_json::to_string(&ds).unwrap();
+        let loaded: DesignSpace = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.order_relations(), ds.order_relations());
+        assert_eq!(loaded.topological_order(), ds.topological_order());
+        // design spaces saved without relations
+        let json = r#"{"xtypes":[{"Float":[0.0,1.0]}],"conditions":[null]}"#;
+        let loaded: DesignSpace = serde_json::from_str(json).unwrap();
+        assert!(loaded.order_relations().is_empty());
     }
 
     #[test]

@@ -4,7 +4,8 @@
 
 use egobox_doe::{Lhs, SamplingMethod};
 use egobox_ego::{
-    CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, HotStartMode, XType,
+    CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, HotStartMode,
+    InfillOptimizer, XType,
 };
 use egobox_moe::{HierarchicalSampling, as_continuous_limits};
 use ndarray::{Array2, ArrayView2, Zip, array};
@@ -347,4 +348,50 @@ fn test_surrogate_kind() {
     // Without decreed variables, the mixed-integer model
     let ds = DesignSpace::new(ds.xtypes());
     assert!(kind(&ds, se, "neutral").starts_with("MixInt"));
+}
+
+/// Pressures with `p_min <= p_input <= p_max` (Fig. 6 of the reference)
+fn pressures_space() -> DesignSpace {
+    let p = XType::Float(1.5, 5.);
+    let mut ds =
+        DesignSpace::named(&[("p_min", p.clone()), ("p_input", p.clone()), ("p_max", p)]).unwrap();
+    ds.at_least("p_input", "p_min", 0.)
+        .unwrap()
+        .at_least("p_max", "p_input", 0.)
+        .unwrap();
+    ds
+}
+
+/// Unconstrained minimum at (3, 2, 4), which breaks `p_min <= p_input`: the
+/// minimum within the relations is 0.5 at (2.5, 2.5, 4)
+fn pressures(x: &[f64]) -> f64 {
+    (x[0] - 3.).powi(2) + (x[1] - 2.).powi(2) + (x[2] - 4.).powi(2)
+}
+
+#[test]
+fn test_order_relations() {
+    let ds = pressures_space();
+    for optimizer in [InfillOptimizer::Slsqp, InfillOptimizer::Cobyla] {
+        let invalid = Arc::new(AtomicUsize::new(0));
+        let res = EgorBuilder::optimize(counting(&ds, pressures, &invalid))
+            .configure(|config| {
+                config
+                    .n_doe(10)
+                    .max_iters(20)
+                    .seed(42)
+                    .infill_optimizer(optimizer.clone())
+            })
+            .min_within_design_space(&ds)
+            .expect("Egor configured")
+            .run()
+            .expect("Egor minimization");
+
+        assert_eq!(invalid.load(Ordering::Relaxed), 0, "{optimizer:?}");
+        assert!(
+            res.y_opt[0] < 0.55,
+            "{optimizer:?}: y_opt = {} at {}",
+            res.y_opt,
+            res.x_opt
+        );
+    }
 }

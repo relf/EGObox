@@ -154,6 +154,63 @@ class TestDesignSpace(unittest.TestCase):
             self.assertTrue(is_valid(ds, x))
 
 
+def pressures_space() -> egx.DesignSpace:
+    """p_min <= p_input <= p_max (Fig. 6 of the reference)"""
+    p = egx.XSpec(egx.XType.FLOAT, [1.5, 5.0])
+    ds = egx.DesignSpace([p, p, p], names=["p_min", "p_input", "p_max"])
+    return ds.at_least("p_input", "p_min").at_least("p_max", "p_input")
+
+
+def pressures(x: np.ndarray) -> np.ndarray:
+    """Minimum 0.5 at (2.5, 2.5, 4) within the relations"""
+    y = (x[:, 0] - 3.0) ** 2 + (x[:, 1] - 2.0) ** 2 + (x[:, 2] - 4.0) ** 2
+    return y.reshape(-1, 1)
+
+
+class TestOrderRelations(unittest.TestCase):
+    def test_at_least(self):
+        ds = pressures_space()
+        self.assertIn("p_input >= p_min + 0", repr(ds))
+        xc, _ = ds.correct(np.array([[3.0, 2.0, 2.5], [2.0, 3.0, 4.0]]))
+        np.testing.assert_array_equal(xc, [[3.0, 3.0, 3.0], [2.0, 3.0, 4.0]])
+        # l >= m + 1, by index
+        ds = egx.DesignSpace(
+            [egx.XSpec(egx.XType.INT, [0, 2]), egx.XSpec(egx.XType.FLOAT, [1.0, 4.0])]
+        ).at_least(1, 0, offset=1.0)
+        np.testing.assert_array_equal(ds.correct(np.array([[2.0, 1.5]]))[0], [[2, 3]])
+
+    def test_sampling(self):
+        ds = pressures_space()
+        x = egx.lhs(ds, 50, seed=0)
+        self.assertTrue(is_valid(ds, x))
+        self.assertTrue(np.all(x[:, 0] <= x[:, 1]) and np.all(x[:, 1] <= x[:, 2]))
+        # spread within the interval, not on the bound
+        self.assertLess(np.sum(x[:, 1] == x[:, 0]), 3)
+
+    def test_errors(self):
+        ds = pressures_space()
+        with self.assertRaises(ValueError):
+            ds.at_least("p_min", "p_max")  # cycle
+        with self.assertRaises(ValueError):
+            ds.at_least("p_max", "p_min", offset=1.0)  # 5 + 1 > 5
+        int_ds = egx.DesignSpace([egx.XSpec(egx.XType.INT, [0, 2])] * 2)
+        with self.assertRaises(ValueError):
+            int_ds.at_least(1, 0)  # bounded variable not FLOAT
+
+    def test_minimize(self):
+        ds = pressures_space()
+        evaluated = []
+
+        def fun(x):
+            evaluated.append(x.copy())
+            return pressures(x)
+
+        res = egx.Egor(ds, n_doe=10, seed=42).minimize(fun, max_iters=15)
+        for x in evaluated:
+            self.assertTrue(is_valid(ds, x))
+        self.assertLess(res.result.y_opt[0], 0.6)
+
+
 class TestEgorDesignSpace(unittest.TestCase):
     def test_minimize(self):
         ds = motors_space()

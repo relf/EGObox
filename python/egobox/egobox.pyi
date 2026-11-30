@@ -417,7 +417,9 @@ class DesignSpace:
     
     Some variables, said *decreed*, are only *included* for some values of
     other variables, said *meta*, and *excluded* otherwise. Value constraints
-    forbid combinations of values of two discrete variables.
+    forbid combinations of values of two discrete variables, and order
+    relations bound a continuous variable from below by another variable
+    (`at_least()`).
     
     A design space can be given as `xspecs` to `Egor`, `Belfegor`, `GpMix`
     (`Gpx.builder()`), `sampling()` and `lhs()`. Points keep one column per
@@ -521,6 +523,40 @@ class DesignSpace:
         ValueError
             when a variable is unknown, a value is invalid or no valid
             configuration would be left (the design space is then unchanged)
+        """
+    def at_least(self, var: builtins.int | builtins.str, other: builtins.int | builtins.str, offset: builtins.float = 0.0) -> DesignSpace:
+        r"""
+        Declare that continuous variable `var` takes values at least
+        `other + offset`, when both are included: an order relation such as
+        `p_min <= p_input`, or a lower bound given by another variable such as
+        `l >= m + 1`.
+        
+        `var` has to be continuous (FLOAT), `other` FLOAT, INT or ORD, and the
+        upper bound of `other` plus `offset` must not exceed the upper bound of
+        `var`. `var` is raised to `other + offset` by `correct()`, and sampled
+        within its allowed interval. Bounds between discrete variables are
+        declared with `forbid()`.
+        
+        Parameters
+        ----------
+        var : int or str
+            the bounded continuous variable, by index or by name
+        other : int or str
+            the variable giving the lower bound, by index or by name
+        offset : float
+            added to `other` (default 0.0)
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown or has a wrong type, the bounds leave no
+            room, or the relation creates a cycle with the decrees and the other
+            relations (the design space is then unchanged)
         """
     def n_declared(self) -> builtins.int:
         r"""

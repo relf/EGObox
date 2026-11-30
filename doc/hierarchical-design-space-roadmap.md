@@ -523,20 +523,54 @@ places:
   - **Tests.** `python/tests/test_design_space.py`, 15 tests.
 
 ### 9. Continuous dependencies
-- Python: this PR brings its own `DesignSpace` methods, stubs, skill section
-  and tests (PR 8 comes first, decided when starting it).
-- Supported cases:
-  - order relations involving a continuous variable, e.g.
-    `Pmin < Pinput < Pmax`;
-  - bounds of a continuous variable that depend on another variable;
-  - decree thresholds on continuous parents (Fig. 7's "reserve too small").
-- Sampling follows the topological order: parents first, then children within
-  the bounds their parents allow. Enumeration splits a continuous parent at
-  its thresholds.
-- In PR 5's groups, a continuous meta variable stays active, with bounds
-  restricted to the interval of its group.
-- During infill, these become cheap known constraints, handled by
-  `infill_fcstrs` and `repair_on_segment` (`crates/ego/src/solver/`).
+Split in two PRs, decided when starting it. Each brings its own Python
+methods, stubs, skill section and tests (PR 8 came first).
+
+#### 9a. Order relations
+- `DesignSpace::at_least(var, other, offset)`: `x[other] + offset <= x[var]`
+  when both are included, e.g. `p_min <= p_input <= p_max` (Fig. 6) or the
+  wing length `l >= m + 1` (Fig. 4). The name and argument order follow
+  `decreed_var(decreed, meta, values)`: the adjusted variable first.
+- As built:
+  - **Types.** `var` is Float; `other` is Float, Int or Ord. Discrete
+    counting and enumeration don't change. Bounds between discrete variables
+    are declared with `forbid`.
+  - **Order.** Relations are edges `other -> var` of the topological order,
+    together with the decrees; a cycle is rejected. `var` comes after
+    `other`, so it is only bounded from below by variables already
+    corrected.
+  - **Declaration check.** `ub(other) + offset <= ub(var)`. The allowed
+    interval is then never empty, and the correction never backtracks over
+    continuous values.
+  - **Roles.** `var` is partially decreed. `other` doesn't become META (META
+    stays the discrete variables shaping configurations), so Egor's
+    configuration searches keep optimizing it.
+  - **Correction and sampling.** The correction raises `var` to its lower
+    bound; the sampling rescales it from its bounds into
+    `[lower bound, ub]`, so a Latin hypercube keeps covering the interval.
+  - **Infill.** Within a configuration search, where no meta column is
+    optimized, each relation between included variables with an active
+    column is a linear constraint `x[other] + offset - x[var] <= 0` with an
+    exact gradient (`relation_constraints`, `solver/configurations.rs`). It
+    has a scale of 1, padded after the other constraint scales. With
+    L-BFGS-B, or when meta columns are optimized, the correction alone
+    applies.
+  - **Serialization.** `OrderRelation` is serialized in the design space
+    (`#[serde(default)]` in JSON). Binary models with a design space saved
+    since PR 7 (not released) can no longer be loaded.
+  - **Python.** `DesignSpace.at_least(var, other, offset=0.0)`, and `repr`
+    lines such as `p_input >= p_min + 0`.
+
+#### 9b. Decree thresholds on continuous parents
+- Interval conditions `Condition::InRange { var, lower, upper }` (half-open
+  `[lower, upper)`, bounds optional), combined with And/Or, e.g. Fig. 7's
+  "reserve too small". Python: `decreed_var_in_range(decreed, meta,
+  lower=None, upper=None)`.
+- Enumeration splits a continuous parent at its thresholds: a configuration
+  includes an interval index for it. Sampling draws the parent within the
+  configuration's interval.
+- In PR 5's configuration searches, a continuous meta variable stays active,
+  with bounds restricted to the interval of its configuration.
 
 ### 10. (optional) Interop and visualisation
 - A pure-Python adapter from SMT's `DesignSpace` / adsg-core.
@@ -712,7 +746,7 @@ Dependencies:
 - 1 → 2 → 3 → 4 → 5;
 - 6 can start any time; 7 needs 4 and 6;
 - 8 comes after 4 for `Egor` and after 7 for `Gpx`;
-- 9 comes after 5, and 10 comes last;
+- 9 (9a, then 9b) comes after 5, and 10 comes last;
 - 11 needs 5, and 7 for the θ mapping;
 - 12 needs 4, best after 7;
 - 13 needs 6 and 7;
