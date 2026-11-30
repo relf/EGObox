@@ -3,7 +3,9 @@
 //! constraints satisfied), and the optimizer makes progress.
 
 use egobox_doe::{Lhs, SamplingMethod};
-use egobox_ego::{CoegoStatus, DesignSpace, EgorBuilder, EgorServiceFactory, HotStartMode, XType};
+use egobox_ego::{
+    CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, HotStartMode, XType,
+};
 use egobox_moe::{HierarchicalSampling, as_continuous_limits};
 use ndarray::{Array2, ArrayView2, Zip, array};
 use ndarray_rand::rand::SeedableRng;
@@ -310,4 +312,36 @@ fn test_hot_start_keeps_the_design_space() {
     assert_eq!(invalid.load(Ordering::Relaxed), 0);
     assert_eq!(res.x_doe.nrows(), 15 + 2 + 3);
     let _ = std::fs::remove_dir_all(&outdir);
+}
+
+#[test]
+fn test_surrogate_kind() {
+    let ds = motors_space();
+    let kind = |correlation_spec: CorrelationSpec| {
+        let outdir = std::env::temp_dir().join(format!(
+            "egobox-hierarchical-kind-{}-{}",
+            std::process::id(),
+            correlation_spec.bits()
+        ));
+        let outdir = outdir.to_str().unwrap().to_string();
+        EgorBuilder::optimize(counting(&ds, motors, &Arc::new(AtomicUsize::new(0))))
+            .configure(|config| {
+                config
+                    .n_doe(8)
+                    .max_iters(1)
+                    .seed(0)
+                    .outdir(outdir.clone())
+                    .configure_gp(|gp| gp.correlation_spec(correlation_spec))
+            })
+            .min_within_design_space(&ds)
+            .expect("Egor configured")
+            .run()
+            .expect("Egor minimization");
+        let models = egobox_moe::load_models(format!("{outdir}/egor_initial_gp.bin")).unwrap();
+        let _ = std::fs::remove_dir_all(&outdir);
+        models[0].to_string()
+    };
+    // The algebraic kernel by default, imputation when the options don't allow it
+    assert!(kind(CorrelationSpec::SQUAREDEXPONENTIAL).starts_with("Hierarchical"));
+    assert!(kind(CorrelationSpec::MATERN52).starts_with("MixInt"));
 }

@@ -409,6 +409,73 @@ places:
     different included variables;
   - optionally, reference values from SMT;
   - a comparison with the PR 4 baseline on the PR 4 problems.
+- As built:
+  - **Surrogate.** `HierarchicalGpMixture`, with `HierarchicalGpMixtureParams`
+    (`crates/moe/src/hierarchy/surrogate.rs`), takes points in folded or
+    relaxed space. The embedding lives in `hierarchy/embedding.rs`:
+    - variables with role `DECREED` and type Float, Int or Ord become
+      circles;
+    - Enum variables stay one-hot, set to zeros when excluded;
+    - the others keep their column.
+  - **θ.** One θ per variable: neutral and meta Enum variables also get a
+    single θ. Circle and one-hot columns are not scaled. Initial θ given per
+    column of the relaxed space, as Egor gives them, are reduced to the value
+    of each variable's first column.
+  - **Recombination.** Hard, since there is a single cluster. With smooth
+    recombination, gradients go through the Gaussian mixture density. With
+    fewer training points than embedding columns, that density underflows
+    away from the training points and the gradients become NaN. This also
+    happens on master for `GpMixture` with one cluster (see Out of scope).
+  - **Kernel form.** SMT's `squar_exp` on the algebraic distance,
+    `exp(−θ' d²)`, is egobox's SE `exp(−½ θ² d²)` with `θ' = θ²/2`. The test
+    compares predictions with a kriging predictor written directly from
+    Eqs. 6–8.
+  - **Egor.**
+    - `SurrogateBuilder::set_design_space` has a no-op default.
+      `MixintGpMixtureParams::design_space` is `#[serde(skip)]`; with it,
+      the builder's `train` gives a `HierarchicalGpMixture` when
+      `algebraic_kernel_unsupported_option` returns `None`, otherwise a
+      `MixintGpMixture`.
+    - Egor's configured builder sets the design space, and `check()` warns
+      when the options force the fallback.
+    - The viability surrogate (absolute exponential) keeps imputation.
+  - **Persistence.** The new type has its own `typetag` name, and
+    `load_models` tries it after the existing types. The new
+    `GpMixtureValidParams` fields (`theta_groups`, `unscaled_columns`) are
+    `#[serde(skip)]`, so the formats of existing models and checkpoints don't
+    change. `gpx` loads the new model through `load_models`.
+  - **Results** against the imputation surrogate, same build, imputation
+    forced by a temporary switch.
+    - Optimization, 20 seeds:
+      - Goldstein, `n_doe` 22, 25 iterations: equal (mean 11.14 → 11.49,
+        median 9.06 → 9.25, 10 → 9 seeds at the minimum);
+      - Goldstein, 50 iterations: mean 10.15 → 9.30, 12 → 19 seeds at the
+        minimum (8.94);
+      - MLP, `n_doe` 30, 15 iterations: below 0.01 for 18 → 19 seeds, mean
+        0.0075 → 0.0018;
+      - same run time.
+    - Prediction error on 500 held-out points (RMSE over the test standard
+      deviation), 20 seeds, same training points for both:
+      - Goldstein, 20/40/80 points: 0.77/0.59/0.42 → 0.78/0.57/0.41,
+        better for 12 to 14 seeds of 20;
+      - MLP: 0.77/0.41/0.10 → 0.77/0.19/0.08, better for 19 seeds of 20 at
+        40 points;
+      - motors, 10/20/40 points: 0.37/0.17/0.009 → 0.37/0.29/0.11, worse for
+        every seed at 40 points.
+    - One θ per level for the Enum variables that can't be excluded (tried,
+      not kept): no better than one θ per variable on Goldstein and MLP.
+    - Six seeds were too few: they showed no difference at 50 iterations on
+      Goldstein.
+  - **Tests.**
+    - The kernel against a direct kriging implementation.
+    - Interpolation over points of both configurations (positive definite
+      correlation matrix), and invariance to the values of excluded
+      variables.
+    - Gradients against finite differences, and finite away from the
+      training points.
+    - Folded space, update, save and load (`load_models` included).
+    - Unsupported options, and the builder's fallback.
+    - In Egor, which surrogate is trained (`test_surrogate_kind`).
 
 ### 8. Python bindings and docs
 - `egx.DesignSpace(xspecs, names=None)` with `decreed_var` and `forbid`,
@@ -627,6 +694,14 @@ Dependencies:
   the optional PR 11.
 - Heteroscedastic categorical covariances (RN-PLS Corollary 12) and additive
   or ANOVA mixed kernels, which the RN-PLS paper leaves as future work.
+- Smooth recombination gradients of a single-cluster `GpMixture` (found in
+  PR 7, also on master).
+  - With fewer training points than input columns, the gradients are NaN away
+    from the training points; predictions are fine.
+  - Egor's default recombination is smooth, so its infill gradients can be
+    NaN on problems whose DoE is smaller than the dimension.
+  - A fix for master: with one cluster, predict as the hard recombination
+    does.
 
 ## Verification
 - Rust:
