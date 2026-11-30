@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+* Hierarchical design spaces (Saves et al. 2026, Modeling hierarchical spaces: a review and unified framework for
+  surrogate-based architecture design, SMO 69:65, <https://doi.org/10.1007/s00158-026-04249-2>), where some
+  variables are only included for some values of others. `egobox-moe`: `DesignSpace`, with variables given by name
+  or by index, declares decreed variables (`decreed_var`, And/Or conditions with `decreed_var_when`, thresholds of
+  continuous variables with `decreed_var_in_range`), forbidden combinations of discrete values (`forbid`) and lower
+  bounds of continuous variables given by other variables (`at_least`). It gives the roles of the variables
+  (`Role`: meta, decreed, partially decreed), counts the valid configurations (`n_valid`, `n_declared`), corrects
+  points to valid ones with excluded variables at a default value (`correct_get_included`), exports the role graph
+  in the Graphviz DOT language (`to_dot`), and is serialized (JSON, binary). `HierarchicalSampling` spreads samples
+  over the valid configurations. `HierarchicalGpMixture` uses the algebraic kernel of the reference (a decreed
+  continuous, integer or ordinal variable embedded on the unit circle, one theta per variable), with the squared
+  exponential correlation, one cluster, no KPLS and full GPs. `egobox-gp`: tied thetas
+  (`GpParams::theta_groups`) and columns left unscaled (`GpParams::unscaled_columns`). `egobox-ego`:
+  `EgorBuilder::min_within_design_space` and `EgorServiceFactory::min_within_design_space` only evaluate valid
+  points (a given DoE is corrected), search the infill criterion within each configuration of the meta variables
+  (continuous meta variables within their interval, order relations as linear infill constraints), and use the
+  algebraic kernel when some variable is decreed, the mixed-integer imputation surrogate otherwise or with
+  unsupported surrogate options. CoEGO is rejected with a design space. Python: `DesignSpace` (same declarations,
+  `correct`, `to_dot`) accepted in place of `xspecs` by `Egor`, `Belfegor`, `Gpx.builder()`, `lhs()` and
+  `sampling()`, and `from_smt()` converting a design space declared with SMT (`smt.design_space`,
+  `smt_design_space_ext`) or an adsg-core graph. Without a design space, `Egor` and `Gpx` are unchanged. See
+  `doc/hierarchical-design-space-roadmap.md` for the design and the remaining optional steps
+
 * Mixture of experts with a single cluster and smooth recombination (Egor's default): the gradients of the
   predicted values and variances are no longer NaN away from the training points. The derivative of the constant
   cluster probability was computed from the gaussian mixture densities, which underflow there (0/0), e.g. with

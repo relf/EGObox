@@ -2,9 +2,9 @@ name: pytest
 
 on:   
   pull_request:
-    branches: [ master, hierarchical ]
+    branches: [ master ]
   push:
-    branches: [ master, hierarchical ]
+    branches: [ master ]
 
 env:
   CARGO_TERM_COLOR: always
