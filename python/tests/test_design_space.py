@@ -173,7 +173,9 @@ class TestEgorDesignSpace(unittest.TestCase):
 
     def test_given_doe_is_corrected(self):
         ds = motors_space()
-        x_doe = np.array([[0.0, 1.5, 1.5], [1.0, 0.9, 1.8], [2.0, 0.7, 1.9], [1.0, 1.6, 0.6]])
+        x_doe = np.array(
+            [[0.0, 1.5, 1.5], [1.0, 0.9, 1.8], [2.0, 0.7, 1.9], [1.0, 1.6, 0.6]]
+        )
         res = egx.Egor(ds, x_doe=x_doe, seed=0).minimize(motors, max_iters=2)
         np.testing.assert_array_equal(res.result.x_doe[:4], ds.correct(x_doe)[0])
 
@@ -246,7 +248,10 @@ class TestGpxDesignSpace(unittest.TestCase):
 
     def test_mixint_unchanged(self):
         # without design space, a mixed-integer model as before
-        xspecs = [egx.XSpec(egx.XType.INT, [0, 2]), egx.XSpec(egx.XType.FLOAT, [0.5, 2.0])]
+        xspecs = [
+            egx.XSpec(egx.XType.INT, [0, 2]),
+            egx.XSpec(egx.XType.FLOAT, [0.5, 2.0]),
+        ]
         xt = egx.lhs(xspecs, 10, seed=0)
         gpx = egx.Gpx.builder(xspecs, seed=0).fit(xt, xt[:, 1] ** 2)
         self.assertTrue(str(gpx).startswith("MixInt"))
