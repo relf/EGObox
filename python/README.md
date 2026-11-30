@@ -101,6 +101,9 @@ print(
 )  # Optimization f=[4.26201576e-10] at [1. 1.19997936 0.5]
 ```
 
+`ds.to_dot()` draws the declarations as a Graphviz graph (`dot -Tpng`), and `egx.from_smt(smt_ds)` converts
+a design space declared with SMT (`smt.design_space`, `smt_design_space_ext`) or an adsg-core graph.
+
 ### Gpx surrogate model
 
 ```python
