@@ -45,7 +45,7 @@ use crate::mixint::space::{
 };
 use crate::xtypes::XType;
 use bitflags::bitflags;
-use ndarray::{Array2, ArrayBase, Data, Ix2};
+use ndarray::{Array1, Array2, ArrayBase, Data, Ix2};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
@@ -679,6 +679,24 @@ impl DesignSpace {
         self.count_valid()
     }
 
+    /// Valid configurations of the meta variables (role [`Role::META`]), or
+    /// `None` when there are more than `max`.
+    ///
+    /// Each configuration is a point in folded space where the meta variables
+    /// take the configuration's values, excluded ones their default value, and
+    /// the other variables their default value. The inclusion of every
+    /// variable only depends on the meta variables, so
+    /// [`correct_get_included`](DesignSpace::correct_get_included) on such a
+    /// point gives which variables the configuration includes. A corrected
+    /// point belongs to the configuration whose meta values it shares.
+    pub fn meta_configurations(&self, max: usize) -> Option<Vec<Array1<f64>>> {
+        let meta: Vec<bool> = (0..self.xtypes.len())
+            .map(|i| self.role(i).contains(Role::META))
+            .collect();
+        let configurations = self.configurations(&meta, &self.no_pins(), max)?;
+        Some(configurations.into_iter().map(Array1::from).collect())
+    }
+
     /// Correct points given in folded space (one column per variable, enum
     /// variables given by their level index).
     ///
@@ -988,6 +1006,32 @@ mod tests {
         (3..7).for_each(|i| assert_eq!(ds.role(i), Role::DECREED));
         assert_eq!(ds.parents("r_12"), vec![1]);
         assert_eq!(ds.topological_order(), &[0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn test_motors_and_propellers_meta_configurations() {
+        // m, p_1 and p_2 are meta: no motor (1), one motor with 1 or 2
+        // propellers (2), two motors (4); excluded p_i at their default 1
+        let ds = motors_and_propellers();
+        let mut metas: Vec<Vec<f64>> = ds
+            .meta_configurations(100)
+            .unwrap()
+            .iter()
+            .map(|c| c.slice(ndarray::s![..3]).to_vec())
+            .collect();
+        metas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            metas,
+            vec![
+                vec![0., 1., 1.],
+                vec![1., 1., 1.],
+                vec![1., 2., 1.],
+                vec![2., 1., 1.],
+                vec![2., 1., 2.],
+                vec![2., 2., 1.],
+                vec![2., 2., 2.],
+            ]
+        );
     }
 
     #[test]
