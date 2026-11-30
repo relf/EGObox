@@ -37,6 +37,21 @@ impl<F: Float> NormalizedData<F> {
         }
     }
 
+    /// Constructor where the `unscaled` columns are only centered, keeping
+    /// their scale (standard deviation set to 1)
+    pub fn new_with_unscaled(
+        x: &ArrayBase<impl Data<Elem = F>, Ix2>,
+        unscaled: &[usize],
+    ) -> NormalizedData<F> {
+        let mut norm = NormalizedData::new(x);
+        for &j in unscaled {
+            norm.std[j] = F::one();
+            let centered = &x.column(j) - norm.mean[j];
+            norm.data.column_mut(j).assign(&centered);
+        }
+        norm
+    }
+
     /// Dimension of data points
     pub fn ncols(&self) -> usize {
         self.data.ncols()

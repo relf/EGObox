@@ -9,6 +9,14 @@ such spaces, implemented in SMT. This roadmap splits the work needed for Egor
 to optimize over these spaces into PRs that can each be reviewed and tested on
 their own. Egor's current behaviour doesn't change until PR 4.
 
+The optional PRs 13 to 15, on PLS and categorical correlations with a design
+space, build on Saves 2026, "Development of Partial Least Squares Regression
+for Correlation Matrices: Theory and Applications" (hal-05835102v2), called
+the RN-PLS paper below. Its implementation is announced in SMT and in
+github.com/Paul-Saves/pls-categorical-formalization. SMT's earlier
+categorical KPLS (`HOMO_HSPHERE` with `cat_kernel_comps`) is the heuristic
+that paper fixes.
+
 `DesignSpace` and hierarchical sampling go in `egobox-moe`, next to `XType`
 (`crates/moe/src/xtypes.rs`) and `MixintSampling`
 (`crates/moe/src/mixint/sampling.rs`). `egobox-doe` stays continuous-only and
@@ -331,16 +339,28 @@ places:
   `pls_rotation`. SE computes `Σ_j d_j² Σ_l (θ_l w_jl)²`
   (`crates/gp/src/correlation_models.rs`), so the matrix ties the θ of each
   group together.
-- Add an explicit flag for this mode. Otherwise `kpls_dim()` would report
-  PLS, since it infers PLS from `w_star.ncols() < nx`
-  (`crates/gp/src/algorithm.rs`), and the surrogate's `Display` would print
-  `_PLS(h)` (`crates/moe/src/surrogates.rs`).
+- No new flag in the model: `kpls_dim()` inferred PLS from
+  `w_star.ncols() < nx` (`crates/gp/src/algorithm.rs`), which a grouping
+  would also satisfy, and the surrogate's `Display` would print `_PLS(h)`
+  (`crates/moe/src/surrogates.rs`). It now also requires the saved training
+  parameters to ask for PLS (`params.kpls_dim`), which keeps today's answer
+  for every existing model and gives `None` with groups.
 - Allow some columns to skip per-column scaling (`NormalizedData`,
   `crates/gp/src/utils.rs`). Scaling the two embedding columns of a variable
   separately breaks the distance equality of App. C; centering doesn't.
 - The sparse GP recomputes `pls_rotation`
   (`crates/gp/src/sparse_algorithm.rs`), so it is not covered.
-- Tests: an identity grouping gives the same GP as today.
+- As built: `GpParams::theta_groups(Some(groups))` (`groups[j]` the group of
+  column `j`, numbered from 0 with no gap, exclusive with `kpls_dim`, one θ
+  initial value per group) and `GpParams::unscaled_columns(&columns)`
+  (`NormalizedData::new_with_unscaled`). Both are training options marked
+  `#[serde(skip)]`, as `cancellation` is: their effects are saved in the
+  model's `w_star` and normalization. Saved GP models and hot start
+  checkpoints keep their binary format (`tests/compat.rs` passes), so this
+  PR doesn't force PR 12's checkpoint break.
+- Tests: an identity grouping gives the same GP as today; grouped θ give
+  the model with equal fixed θ values; an unscaled column with θ `t` gives
+  the scaled one with θ `t × std`; invalid options; save and load.
 
 ### 7. Hierarchical surrogate: the algebraic kernel
 - A new surrogate type next to `MixintGpMixture`, holding a `GpMixture` and
@@ -369,15 +389,22 @@ places:
   `squar_exp`) and test against that.
 - Abs-exp and Matérn apply θ column by column. On the two embedding columns,
   the distance between an included and an excluded value then depends on the
-  included value, which breaks Eq. 6. `check()` therefore allows only SE,
-  until those kernels get a per-variable Euclidean norm.
-- `check()` also rejects `kpls_dim`, any `n_clusters` other than 1 (including
-  `Auto`), and `GpType::SparseGp`.
-- Egor uses this surrogate when a design space is set. Thompson sampling
-  (`sample()`) goes through the same embedding. `gpx` can save, load and
-  predict with it.
+  included value, which breaks Eq. 6. Only SE qualifies, until those kernels
+  get a per-variable Euclidean norm.
+- Egor uses this surrogate when a design space is set and the GP options
+  allow it: SE, one cluster (`NbClusters::Fixed { nb: 1 }`),
+  `GpType::FullGp` and no `kpls_dim`.
+  - Otherwise it keeps PR 4's imputation surrogate (`MixintGpMixture` on
+    corrected points). It logs the option that prevents the algebraic
+    kernel, as `check()` already logs CoEGO with KPLS.
+  - Every configuration that works since PR 4 keeps working. PR 13 lifts
+    the `kpls_dim` case.
+- Thompson sampling (`sample()`) goes through the same embedding. `gpx` can
+  save, load and predict with it.
 - Tests:
-  - the kernel matches a direct implementation of Eqs. 6–8;
+  - the kernel matches a direct implementation of Eqs. 6–8, with the
+    factor 2 of App. C (Case 3) and SMT:
+    `d = 2|u−u'| / √((1+u²)(1+u'²))`. Eq. 8 as printed omits it;
   - the correlation matrix stays positive definite when points have
     different included variables;
   - optionally, reference values from SMT;
@@ -471,28 +498,145 @@ single field.
   plus a hot start resume test on a hierarchical problem without the
   restoration code.
 
+### 13. (optional) KPLS with a design space: PLS over variables
+The paper leaves KPLS with a hierarchy as future work. Plain KPLS gives
+column `j` the weight `Σ_l (θ_l w_jl)²`. The embedding columns of one variable
+then no longer share a length scale, and the distance between an included
+and an excluded value depends on the included value, which breaks Eq. 6.
+- `w_star = G · P_var`:
+  - `G` is PR 6's grouping (columns × variables);
+  - `P_var` (variables × h) is the `pls_rotation` of the embedded columns
+    (`crates/gp/src/optimization.rs`), aggregated per variable as the
+    root-sum-square of the variable's rows.
+
+  All columns of a variable get the same weights, so the per-variable
+  Euclidean norm, and Eq. 6, hold with `h` θ instead of one per variable.
+- `egobox-gp`: `theta_groups` combined with `kpls_dim` aggregates the
+  rotation by group, which lifts PR 6's exclusivity (`check_ref`,
+  `crates/gp/src/parameters.rs`). `kpls_dim()` stays `Some(h)`.
+- Egor: PR 7's surrogate accepts `kpls_dim`, and the imputation fallback for
+  it goes away.
+- Tests:
+  - identical `w_star` rows within a variable;
+  - Eq. 6 distances under the reduced kernel;
+  - a comparison with PR 7, and with imputation plus KPLS, on a
+    high-dimensional hierarchical problem (PR 11's MOPTA-like one).
+
+### 14. (optional) Categorical correlation kernel for Enum variables
+Today an Enum variable goes through the one-hot relaxation: the GP sees one
+column per level, at cast points only. With one θ per level column, the
+correlation between two levels is `exp(-a_c - a_c') = u_c u_c'`:
+- one parameter per level;
+- always positive;
+- the same product form for every egobox kernel, which all factor by column.
+
+A homoscedastic hypersphere kernel (RN-PLS paper §5) learns a correlation
+matrix Θ instead (L × L, `L(L−1)/2` parameters), which says which pairs of
+levels behave alike.
+- Chordal form `exp(-θ_v² (1 − Θ_cc'))` (RN-PLS Thm 11, Prop 13):
+  - it is SE on `d² = 2(1 − Θ_cc')`, the squared distance between rows `v_c`
+    of the Cholesky factor of Θ, which are unit vectors;
+  - it is positive definite for every admissible Θ, unlike the entrywise
+    `exp(−Θ_cc')`;
+  - one-hot with one θ is the case Θ = I.
+- Matérn also qualifies (Thm 11), applied to the whole distance
+  `|v_c − v_c'|`, not column by column. As in PR 7, SE comes first. Matérn
+  and abs-exp, for both PRs, need one shared change: a per-variable Euclidean
+  norm in `egobox-gp`.
+- Parameters:
+  - the Θ entries, in [−0.95, 0.95];
+  - made positive definite by the certified repair `(Θ + ηI)/(1 + η)`
+    (Thm 7), which keeps the unit diagonal;
+  - η is the MDG envelope `min(η_Gersh, η_MDG)`, computed in O(L²) without
+    eigensolvers. MDG doesn't shrink positive equicorrelations;
+  - the likelihood gradient for L-BFGS-B comes from Thm 8. COBYLA works
+    without it.
+- `egobox-gp`: `R = R_quant ⊙ Π_v R_v` (`correlation_models.rs`, likelihood
+  in `algorithm.rs`), with the Θ entries added to the optimized parameters.
+- `egobox-moe` (`crates/moe/src/mixint/`): an option passes Enum columns to
+  the GP as level indices; the default stays one-hot. Only the kernel
+  changes: the infill still searches in the relaxed one-hot columns, and the
+  cast picks the level whose index the kernel reads.
+- With a design space, an excluded Enum is the zero vector:
+  `d²(excluded, c) = 1` and `d²(excluded, excluded) = 0`. Chords between
+  levels are at most 2, so Eq. 6's condition holds, as with PR 7's one-hot.
+- The fitted Θ is saved in a new serialized type rather than as a new field,
+  since postcard is positional (`tests/compat.rs`).
+- Tests:
+  - Θ = I gives one-hot SE with one θ per variable;
+  - the Gram matrix stays positive definite with negative correlations;
+  - MDG leaves positive equicorrelation unchanged (Thm 7d);
+  - the gradient matches finite differences;
+  - reference values from SMT or from the paper's verification suite.
+
+### 15. (optional) RN-PLS reduction of the categorical correlations
+PR 14 has `L(L−1)/2` parameters per Enum variable (190 for L = 20), and its
+likelihood becomes multimodal for L ≥ 10. RN-PLS (row-normalized PLS)
+reduces them to `ℓ(ℓ−1)/2`.
+- A latent `Θ̂` (ℓ × ℓ) reconstructs Θ by
+  `Θ_jj' = Σ_{t<t'} (G*[ψ(j,j'), ψ(t,t')])² Θ̂_tt'` (Def. 3).
+  - With unit row norms this is a convex combination (Lemma 2), so Θ stays
+    in [−1, 1].
+  - Positive definiteness isn't preserved (Prop 4, Thm 5), so PR 14's repair
+    follows.
+- `G*`:
+  - from a joint PLS (Eq. 15) on the continuous columns and the cross-level
+    indicators `ζ_c` (Def. 2: one column per pair of levels, 1 when the
+    level belongs to the pair), with `ℓ(ℓ−1)/2` components;
+  - the categorical rows of the rotation are row-normalized (Eq. 21), and
+    pairs never observed get `1/√(ℓ(ℓ−1)/2)`.
+- Warm start `Θ̂₀ = R_W(Θ_prior)` (Def. 4, Eq. 22), from the Θ of the
+  previous Egor iteration.
+- ℓ is an option, default 4 (the paper recommends 4 to 6), applied to Enum
+  variables with more than ℓ levels. PLS needs `d + L_obs − 1 ≥ ℓ(ℓ−1)/2`
+  (Eq. 16); otherwise ℓ is reduced, with a log.
+- With a design space:
+  - rows where the variable is excluded get `ζ = 0`;
+  - the continuous columns are PR 7's embedding;
+  - the same joint PLS gives PR 13's `P_var`, so PRs 13 and 15 share one
+    fit.
+- Tests:
+  - ℓ = 2 gives compound symmetry (one correlation for every pair);
+  - unit row norms and a row-stochastic `W`;
+  - repair at the −1/(L−1) equicorrelation boundary (Prop 4);
+  - the gradient matches finite differences;
+  - accuracy against PR 14's full Θ for L ≥ 10.
+
 Dependencies:
 - 1 → 2 → 3 → 4 → 5;
 - 6 can start any time; 7 needs 4 and 6;
 - 8 comes after 4 for `Egor` and after 7 for `Gpx`;
 - 9 comes after 5, and 10 comes last;
 - 11 needs 5, and 7 for the θ mapping;
-- 12 needs 4, best after 7.
+- 12 needs 4, best after 7;
+- 13 needs 6 and 7;
+- 14 needs 6, and 7 for excluded Enum values;
+- 15 needs 14, and shares its PLS fit with 13.
 
 ## Out of scope
-- The arc kernel, SMT's other hierarchical kernel, which learns an extra
-  parameter ρ.
-- KPLS with a hierarchy, which the paper leaves as future work.
-- Using a design space with more than one cluster or with sparse GPs.
-  CoEGO's groups are covered by the optional PR 11.
+- The arc kernel, SMT's other hierarchical kernel (`ARC_KERNEL`).
+  - An included value sits at angle `π·u` on the unit circle (a half
+    circle), so the distance between included values is
+    `2·sin(π|u−u'|/2)`. SMT learns no extra parameter for it; Hutter and
+    Osborne's original learns an arc fraction ρ.
+  - In egobox it would be PR 7's two-column embedding with
+    `[cos πu, sin πu]`, so a variant of PR 7 rather than a new kernel.
+  - The paper presents the Alg-Kernel as its generalization (App. C).
+- The algebraic kernel with more than one cluster or with sparse GPs: Egor
+  keeps the imputation surrogate then (PR 7). CoEGO's groups are covered by
+  the optional PR 11.
+- Heteroscedastic categorical covariances (RN-PLS Corollary 12) and additive
+  or ANOVA mixed kernels, which the RN-PLS paper leaves as future work.
 
 ## Verification
 - Rust:
   - `cargo test -p egobox-moe` for PRs 1–3 and 7;
-  - `cargo test -p egobox-gp` for PR 6;
+  - `cargo test -p egobox-gp` for PRs 6 and 13–15;
   - `cargo test -p egobox-ego` for PRs 4, 5, 7 and 9.
 - Exact checks against the paper: the MLP counts (Table 6), kernel values
-  (Eqs. 6–8) and the number of θ (Table 8).
+  (Eqs. 6–8) and the number of θ (Table 8). For PRs 14 and 15, against the
+  RN-PLS paper: MDG on positive equicorrelation (Thm 7d) and compound
+  symmetry at ℓ = 2.
 - Per-configuration reference, buildable before PR 1 with today's Egor: for
   each valid meta configuration, the included variables form a fixed-size
   mixed-integer problem, solved with `min_within_mixint_space`. It gives:
