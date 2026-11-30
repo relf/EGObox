@@ -1,6 +1,6 @@
 //! Sampling of hierarchical design spaces
 
-use super::{DesignSpace, Var, check_values, invalid, label};
+use super::{DesignSpace, Role, Var, check_values, invalid, label};
 use crate::errors::Result;
 use crate::mixint::MixintSampling;
 use crate::mixint::space::fold_with_enum_index;
@@ -20,7 +20,9 @@ const MAX_CONFIGURATIONS: usize = 10_000;
 ///
 /// The *configurations* are the valid combinations of values of the discrete
 /// variables that some condition or value constraint mentions, the ones that
-/// shape the space (meta and partially decreed variables). The points are
+/// shape the space (meta and partially decreed variables), and of the
+/// [intervals](DesignSpace::intervals) of the continuous meta variables with
+/// thresholds. The points are
 /// spread over the configurations as evenly as possible: each configuration
 /// gets the same number of points, give or take one, and which ones get an
 /// extra point is random. When there are fewer points than configurations,
@@ -31,7 +33,8 @@ const MAX_CONFIGURATIONS: usize = 10_000;
 /// The other variables, continuous ones and discrete ones that shape
 /// nothing, are drawn by the inner sampling method as
 /// [`MixintSampling`] draws them, so that a Latin hypercube keeps covering
-/// them evenly. Each point is then corrected
+/// them evenly. A continuous meta variable is drawn the same way, then
+/// rescaled from its bounds into the interval of the point's configuration. Each point is then corrected
 /// ([`DesignSpace::correct_get_included`]): excluded variables take their
 /// default value.
 ///
@@ -116,23 +119,37 @@ impl<S: SamplingMethod<f64>> HierarchicalSampling<S> {
     /// included and takes `value`, for instance to sample within one
     /// configuration of the meta variables.
     ///
-    /// `var` is given by name or by index (see [`Var`]); it must be discrete,
-    /// and `value` is given in folded space. Fixing a variable again replaces
-    /// its value.
+    /// `var` is given by name or by index (see [`Var`]); `value` is given in
+    /// folded space. A discrete variable then always takes `value`. A
+    /// continuous meta variable (see
+    /// [`decreed_var_in_range`](DesignSpace::decreed_var_in_range)) is only
+    /// restricted to the [interval](DesignSpace::intervals) holding `value`,
+    /// where it is still sampled. Fixing a variable again replaces its value.
     ///
     /// Fails, leaving the sampler unchanged, when the variable is unknown or
-    /// continuous, when the value is invalid, or when no valid configuration
-    /// has the fixed values.
+    /// continuous but not meta, when the value is invalid, or when no valid
+    /// configuration has the fixed values.
     pub fn fix<'a>(&mut self, var: impl Into<Var<'a>>, value: f64) -> Result<&mut Self> {
         let ds = &self.design_space;
         let i = ds.resolve(var.into())?;
-        if let XType::Float(_, _) = ds.xtypes[i] {
-            return Err(invalid(format!(
-                "variable {} is continuous: only discrete variables can be fixed",
-                label(&ds.names, i)
-            )));
+        if let XType::Float(lb, ub) = ds.xtypes[i] {
+            if !ds.role(i).contains(Role::META) {
+                return Err(invalid(format!(
+                    "variable {} is continuous and decrees nothing: only discrete and \
+                     continuous meta variables can be fixed",
+                    label(&ds.names, i)
+                )));
+            }
+            if !(lb..=ub).contains(&value) {
+                return Err(invalid(format!(
+                    "{value} is not a value of variable {}: {:?}",
+                    label(&ds.names, i),
+                    ds.xtypes[i]
+                )));
+            }
+        } else {
+            check_values(&ds.xtypes, &ds.names, i, &[value])?;
         }
-        check_values(&ds.xtypes, &ds.names, i, &[value])?;
         let mut pins = self.pins.clone();
         pins[i] = Some(value);
         if !ds.has_valid_configuration(&pins) {
@@ -203,6 +220,16 @@ impl<S: SamplingMethod<f64>> SamplingMethod<f64> for HierarchicalSampling<S> {
                         }
                         let v = configuration[i];
                         match xtype {
+                            XType::Float(lb, ub) => {
+                                // Rescaled into the interval starting at v
+                                let (a, b) = ds.interval(i, ds.interval_index(i, v));
+                                let t = if ub > lb {
+                                    (row[starts[i]] - lb) / (ub - lb)
+                                } else {
+                                    0.
+                                };
+                                row[starts[i]] = a + t * (b - a);
+                            }
                             XType::Enum(n) => {
                                 row.slice_mut(s![starts[i]..starts[i] + n]).fill(0.);
                                 row[starts[i] + v as usize] = 1.;
@@ -405,6 +432,57 @@ mod tests {
         assert_eq!(sampler.pins.iter().flatten().count(), 1);
         // 3 layers need ASGD, which forbids 40 units
         assert!(sampler.fix("units_3", 40.).is_err());
+    }
+
+    #[test]
+    fn test_thresholds() {
+        use crate::hierarchy::tests::{ELECTRIC, FUEL, HYBRID, hybrid_electric_threshold};
+        let sampler = sampler(hybrid_electric_threshold(), 11);
+        let x = sampler.sample(60);
+        assert_valid(sampler.design_space(), &x);
+        // 5 configurations: fuel and hybrid with either reserve interval,
+        // electric without reserve, 12 points each
+        let count = |source: f64, small: bool| {
+            x.rows()
+                .into_iter()
+                .filter(|r| r[0] == source && (r[1] < 200.) == small)
+                .count()
+        };
+        assert_eq!(count(FUEL, true), 12);
+        assert_eq!(count(FUEL, false), 12);
+        assert_eq!(count(HYBRID, true), 12);
+        assert_eq!(count(HYBRID, false), 12);
+        assert_eq!(count(ELECTRIC, true), 12);
+        // Reserves are spread over their interval
+        let reserves = |source: f64, small: bool| -> Vec<f64> {
+            x.rows()
+                .into_iter()
+                .filter(|r| r[0] == source && (r[1] < 200.) == small)
+                .map(|r| r[1])
+                .collect()
+        };
+        let small = reserves(HYBRID, true);
+        assert!(small.iter().any(|&r| r < 130.) && small.iter().any(|&r| r > 170.));
+        let large = reserves(FUEL, false);
+        assert!(large.iter().any(|&r| r < 230.) && large.iter().any(|&r| r > 270.));
+    }
+
+    #[test]
+    fn test_fix_threshold() {
+        use crate::hierarchy::tests::{HYBRID, hybrid_electric_threshold};
+        let mut sampler = sampler(hybrid_electric_threshold(), 12);
+        // Within the interval of 250, where it is still sampled
+        sampler.fix("reserve", 250.).unwrap();
+        let x = sampler.sample(20);
+        assert_valid(sampler.design_space(), &x);
+        assert!(x.column(1).iter().all(|&r| r >= 200.));
+        assert!(x.column(1).iter().any(|&r| r != 250.));
+        assert!(x.column(2).iter().all(|&b| b == 10.));
+        sampler.fix("source", HYBRID).unwrap();
+        assert!(sampler.sample(5).column(0).iter().all(|&s| s == HYBRID));
+        // Out of bounds, or continuous but not meta
+        assert!(sampler.fix("reserve", 350.).is_err());
+        assert!(sampler.fix("battery", 20.).is_err());
     }
 
     #[test]

@@ -14,6 +14,13 @@
 //! *Pins* (one `Option<f64>` per variable) restrict variables to one value:
 //! a pinned variable must be included and take that value.
 //!
+//! The thresholds of a continuous meta variable
+//! ([`DesignSpace::decreed_var_in_range`]) split its bounds into intervals, which
+//! play the role of its values: the enumeration and the count go through the
+//! interval starts, and the search tries the nearest point of each other
+//! interval after the variable's own value. A pin on a continuous variable
+//! restricts it to the interval holding the pinned value.
+//!
 //! A continuous variable bounded by others ([`DesignSpace::at_least`]) comes
 //! after them: its lower bound is known when it is reached, and never exceeds
 //! its upper bound (checked when declared). The correction raises its value to
@@ -141,7 +148,16 @@ impl DesignSpace {
         walk.included[i] = included;
         let xtype = &self.xtypes[i];
         let values: Box<dyn Iterator<Item = f64>> = match walk.pins[i] {
-            Some(pin) => Box::new(self.allowed(i, pin, walk).then_some(pin).into_iter()),
+            Some(pin) => {
+                let value = match xtype {
+                    XType::Float(_, _) => self.interval(i, self.interval_index(i, pin)).0,
+                    _ => pin,
+                };
+                Box::new(self.allowed(i, pin, walk).then_some(value).into_iter())
+            }
+            None if included && shaping[i] && matches!(xtype, XType::Float(_, _)) => {
+                Box::new(self.interval_starts(i).into_iter())
+            }
             None if included && shaping[i] => {
                 let forbidden = self.forbidden(i, walk.folded, walk.included);
                 Box::new(domain_values(xtype).filter(move |v| !forbidden.contains(v)))
@@ -165,10 +181,18 @@ impl DesignSpace {
         };
         included[i] = self.is_included(i, folded, included);
         let xtype = &self.xtypes[i];
-        let Some(size) = domain_size(xtype).filter(|_| included[i]) else {
-            // Continuous or excluded: no choice to count
+        if !included[i] {
             folded[i] = default_value(xtype);
             return self.count(k + 1, folded, included);
+        }
+        let Some(size) = domain_size(xtype) else {
+            // Continuous: one choice per interval
+            let mut total: u128 = 0;
+            for a in self.interval_starts(i) {
+                folded[i] = a;
+                total = total.saturating_add(self.count(k + 1, folded, included));
+            }
+            return total;
         };
         let forbidden = self.forbidden(i, folded, included);
         let mut total: u128 = 0;
@@ -212,23 +236,40 @@ impl DesignSpace {
     }
 
     /// Values to try for variable `i`, nearest to its relaxed columns `block`
-    /// first: its pin if it is allowed, its default when excluded, its relaxed
-    /// value when continuous, and otherwise its allowed mentioned values and
+    /// first: its pin if it is allowed (for a continuous variable, its relaxed
+    /// value clamped into the interval of the pin), its default when excluded,
+    /// its relaxed value when continuous, followed by the nearest point of each
+    /// of its other intervals, and otherwise its allowed mentioned values and
     /// the nearest unmentioned one
     fn candidates(&self, i: usize, block: &[f64], walk: &Walk) -> Vec<f64> {
         let xtype = &self.xtypes[i];
         if let Some(pin) = walk.pins[i] {
-            return if self.allowed(i, pin, walk) {
-                vec![pin]
-            } else {
-                vec![]
+            if !self.allowed(i, pin, walk) {
+                return vec![];
+            }
+            return match xtype {
+                XType::Float(_, _) => {
+                    let (a, b) = self.interval(i, self.interval_index(i, pin));
+                    vec![block[0].clamp(a, b)]
+                }
+                _ => vec![pin],
             };
         }
         if !walk.included[i] {
             return vec![default_value(xtype)];
         }
         if let XType::Float(lb, ub) = xtype {
-            return vec![self.continuous_value(i, block[0], (*lb, *ub), walk)];
+            let v = self.continuous_value(i, block[0], (*lb, *ub), walk);
+            let current = self.interval_index(i, v);
+            let mut others: Vec<f64> = (0..=self.mentioned[i].len())
+                .filter(|&k| k != current)
+                .map(|k| {
+                    let (a, b) = self.interval(i, k);
+                    v.clamp(a, b)
+                })
+                .collect();
+            others.sort_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()));
+            return std::iter::once(v).chain(others).collect();
         }
         let forbidden = self.forbidden(i, walk.folded, walk.included);
         let nearness = |a: &f64, b: &f64| nearness(xtype, block, *a, *b);
@@ -260,6 +301,39 @@ impl DesignSpace {
         } else {
             v.max(lo)
         }
+    }
+
+    /// Starts of the intervals of continuous variable `i` (see
+    /// [`DesignSpace::intervals`]): its lower bound, then its thresholds
+    fn interval_starts(&self, i: usize) -> Vec<f64> {
+        let XType::Float(lb, _) = self.xtypes[i] else {
+            unreachable!("interval of a discrete variable")
+        };
+        std::iter::once(lb)
+            .chain(self.mentioned[i].iter().copied())
+            .collect()
+    }
+
+    /// Index of the interval of continuous variable `i` holding `v`; values
+    /// out of bounds belong to the first or the last interval
+    pub(super) fn interval_index(&self, i: usize, v: f64) -> usize {
+        self.mentioned[i].partition_point(|&t| t <= v)
+    }
+
+    /// Smallest and largest values of interval `k` of continuous variable `i`:
+    /// the value just below the end of an interval that is not the last one
+    pub(super) fn interval(&self, i: usize, k: usize) -> (f64, f64) {
+        let XType::Float(lb, ub) = self.xtypes[i] else {
+            unreachable!("interval of a discrete variable")
+        };
+        let thresholds = &self.mentioned[i];
+        let a = if k == 0 { lb } else { thresholds[k - 1] };
+        let b = if k == thresholds.len() {
+            ub
+        } else {
+            thresholds[k].next_down()
+        };
+        (a, b)
     }
 
     /// Values of discrete variable `i` that no condition or value constraint

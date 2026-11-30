@@ -276,6 +276,11 @@ gpx = egx.Gpx.builder(ds).fit(xt, yt)
 
 - `decreed_var(decreed, meta, values)`: `meta` must be discrete (INT, ORD or ENUM); values are given as
   integers, ORD levels or ENUM category indices. Several declarations for one variable combine with AND.
+- `decreed_var_in_range(decreed, meta, lower=None, upper=None)`: `meta` is continuous (FLOAT) and
+  `decreed` is included when `lower <= meta < upper` (half-open, thresholds strictly within the bounds),
+  e.g. `ds.decreed_var_in_range("battery", "reserve", upper=200.0)`. The thresholds split `meta` into
+  intervals, counted as values by `n_valid()`; sampling spreads the points over them, and `Egor` optimizes
+  `meta` within each interval. A variable that decrees others cannot be bounded with `at_least`.
 - `forbid(var1, values1, var2, values2)`: both discrete; the variable later in the decree order is
   restricted. Declarations raise `ValueError` on unknown variables, invalid values or cycles.
 - `at_least(var, other, offset=0.0)`: continuous `var` is at least `other + offset` (`other` FLOAT, INT

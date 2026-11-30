@@ -19,6 +19,12 @@
 //! `p_min <= p_input` ([`DesignSpace::at_least`]): the bounded variable is
 //! partially decreed as well.
 //!
+//! A continuous variable decrees others through thresholds
+//! ([`DesignSpace::decreed_var_in_range`]), such as a battery included when
+//! the fuel reserve is below 200. Its thresholds split its bounds into
+//! *intervals* ([`DesignSpace::intervals`]), which play the role of the values
+//! of a discrete meta variable in the configurations.
+//!
 //! Variables are given by name or by index ([`Var`]). Every variable has a
 //! name: the one given to [`DesignSpace::named`], which is preferred, or
 //! `x0`, `x1`, ... after its index with [`DesignSpace::new`]. Error messages
@@ -58,6 +64,7 @@ use ndarray::{Array1, Array2, ArrayBase, Data, Ix2};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
+use std::ops::{Bound, RangeBounds};
 
 bitflags! {
     /// Roles of a variable in a [`DesignSpace`].
@@ -113,15 +120,17 @@ impl<'a> From<&'a String> for Var<'a> {
 
 /// Condition under which a decreed variable is included.
 ///
-/// Values are given in folded space: integers for `Int` variables, levels
-/// for `Ord` variables, and level indices for `Enum` variables. Only discrete
-/// variables can appear in a condition.
+/// A discrete variable is tested against values ([`In`](Condition::In)),
+/// given in folded space: integers for `Int` variables, levels for `Ord`
+/// variables, and level indices for `Enum` variables. A continuous variable
+/// is tested against an interval ([`InRange`](Condition::InRange)), whose
+/// bounds are *thresholds* of the variable.
 ///
 /// [`And`](Condition::And) and [`Or`](Condition::Or) combine conditions:
 /// they are the intermediate nodes of the role graph.
 ///
-/// Conditions refer to variables by index. [`DesignSpace::is_in`] builds a
-/// condition from a variable name.
+/// Conditions refer to variables by index. [`DesignSpace::is_in`] and
+/// [`DesignSpace::in_range`] build a condition from a variable name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Condition {
@@ -136,6 +145,17 @@ pub enum Condition {
     And(Vec<Condition>),
     /// Holds when at least one of the conditions holds
     Or(Vec<Condition>),
+    // Last: postcard identifies variants by position
+    /// Holds when the continuous variable `var` is included and
+    /// `lower <= x[var] < upper`, a missing bound leaving that side unbounded
+    InRange {
+        /// Index of the continuous meta variable
+        var: usize,
+        /// Lowest value for which the condition holds, if any
+        lower: Option<f64>,
+        /// Value from which the condition no longer holds, if any
+        upper: Option<f64>,
+    },
 }
 
 impl Condition {
@@ -148,11 +168,31 @@ impl Condition {
         }
     }
 
+    /// Condition that holds when the continuous variable of index `var` is
+    /// included and its value lies in `range`, which is half-open: `a..b`,
+    /// `a..`, `..b` or `..`.
+    ///
+    /// Fails for other kinds of ranges (`a..=b`, `..=b`). The thresholds are
+    /// checked when the condition is declared.
+    pub fn in_range(var: usize, range: impl RangeBounds<f64>) -> Result<Self> {
+        let lower = match range.start_bound() {
+            Bound::Included(&a) => Some(a),
+            Bound::Unbounded => None,
+            Bound::Excluded(_) => return Err(not_half_open()),
+        };
+        let upper = match range.end_bound() {
+            Bound::Excluded(&b) => Some(b),
+            Bound::Unbounded => None,
+            Bound::Included(_) => return Err(not_half_open()),
+        };
+        Ok(Condition::InRange { var, lower, upper })
+    }
+
     /// Sorted indices of the variables the condition depends on
     fn vars(&self) -> Vec<usize> {
         fn collect(c: &Condition, out: &mut Vec<usize>) {
             match c {
-                Condition::In { var, .. } => out.push(*var),
+                Condition::In { var, .. } | Condition::InRange { var, .. } => out.push(*var),
                 Condition::And(cs) | Condition::Or(cs) => cs.iter().for_each(|c| collect(c, out)),
             }
         }
@@ -168,6 +208,10 @@ impl Condition {
     fn holds(&self, folded: &[f64], included: &[bool]) -> bool {
         match self {
             Condition::In { var, values } => included[*var] && values.contains(&folded[*var]),
+            Condition::InRange { var, lower, upper } => {
+                let v = folded[*var];
+                included[*var] && lower.is_none_or(|a| a <= v) && upper.is_none_or(|b| v < b)
+            }
             Condition::And(cs) => cs.iter().all(|c| c.holds(folded, included)),
             Condition::Or(cs) => cs.iter().any(|c| c.holds(folded, included)),
         }
@@ -177,6 +221,9 @@ impl Condition {
     fn collect_values(&self, mentioned: &mut [Vec<f64>]) {
         match self {
             Condition::In { var, values } => mentioned[*var].extend(values),
+            Condition::InRange { var, lower, upper } => {
+                mentioned[*var].extend(lower.iter().chain(upper))
+            }
             Condition::And(cs) | Condition::Or(cs) => {
                 cs.iter().for_each(|c| c.collect_values(mentioned))
             }
@@ -202,6 +249,47 @@ impl Condition {
                     )));
                 }
                 check_values(xtypes, names, *var, values)
+            }
+            Condition::InRange { var, lower, upper } => {
+                if *var == decreed {
+                    return Err(invalid(format!(
+                        "variable {} cannot decree itself",
+                        label(*var)
+                    )));
+                }
+                let Some(xtype) = xtypes.get(*var) else {
+                    return Err(invalid(format!(
+                        "variable {var} out of range: the design space has {} variables",
+                        xtypes.len()
+                    )));
+                };
+                let XType::Float(lb, ub) = *xtype else {
+                    return Err(invalid(format!(
+                        "variable {} is discrete: interval conditions are for continuous \
+                         variables, discrete ones decree through their values (is_in)",
+                        label(*var)
+                    )));
+                };
+                for t in lower.iter().chain(upper) {
+                    if !(t.is_finite() && lb < *t && *t < ub) {
+                        return Err(invalid(format!(
+                            "threshold {t} of variable {} should lie strictly within its \
+                             bounds [{lb}, {ub}]",
+                            label(*var)
+                        )));
+                    }
+                }
+                if let (Some(a), Some(b)) = (lower, upper)
+                    && a >= b
+                {
+                    return Err(invalid(format!(
+                        "empty interval [{a}, {b}) of variable {}: variable {} would never be \
+                         included",
+                        label(*var),
+                        label(decreed)
+                    )));
+                }
+                Ok(())
             }
             Condition::And(cs) | Condition::Or(cs) => {
                 if cs.is_empty() {
@@ -507,6 +595,19 @@ impl DesignSpace {
         orders: Vec<OrderRelation>,
     ) -> Result<Self> {
         let n = xtypes.len();
+        for r in &orders {
+            if conditions
+                .iter()
+                .flatten()
+                .any(|c| c.vars().contains(&r.var))
+            {
+                return Err(invalid(format!(
+                    "variable {} decrees other variables: it cannot be bounded by another \
+                     variable (at_least)",
+                    label(&names, r.var)
+                )));
+            }
+        }
         let order = topological_order(&conditions, &orders, &names)?;
         let mut position = vec![0; n];
         for (k, &i) in order.iter().enumerate() {
@@ -588,6 +689,56 @@ impl DesignSpace {
         values: &[f64],
     ) -> Result<&mut Self> {
         let condition = self.is_in(meta, values)?;
+        self.decreed_var_when(decreed, condition)
+    }
+
+    /// Declare that variable `decreed` is included only when the continuous
+    /// variable `meta` is included and takes a value in `range`, which is
+    /// half-open: `a..b`, `a..` or `..b` (`..` for any value).
+    ///
+    /// Variables are given by name or by index (see [`Var`]). `meta` must be
+    /// continuous (Float), and the thresholds `a` and `b` strictly within its
+    /// bounds. Several declarations for the same decreed variable are combined
+    /// with AND.
+    ///
+    /// The thresholds of all the conditions on `meta` split its bounds into
+    /// [intervals](DesignSpace::intervals): the inclusion of the other
+    /// variables only changes from one interval to the next. A variable that
+    /// decrees others cannot be bounded by another one
+    /// ([`at_least`](DesignSpace::at_least)).
+    ///
+    /// Fails, leaving the design space unchanged, when a variable is unknown,
+    /// when the range is not half-open, when a threshold is invalid, or when
+    /// the declaration creates a cycle of decrees.
+    ///
+    /// # Example
+    ///
+    /// A back-up battery included when the fuel reserve is below 200 (Fig. 7
+    /// of the reference, simplified):
+    ///
+    /// ```
+    /// use egobox_moe::{DesignSpace, XType};
+    /// use ndarray::array;
+    ///
+    /// let mut ds = DesignSpace::named(&[
+    ///     ("reserve", XType::Float(100., 300.)),
+    ///     ("battery", XType::Float(10., 50.)),
+    /// ])?;
+    /// ds.decreed_var_in_range("battery", "reserve", ..200.)?;
+    /// assert_eq!(ds.intervals("reserve"), vec![(100., 200.), (200., 300.)]);
+    ///
+    /// let (x, included) = ds.correct_get_included(&array![[150., 20.], [200., 20.]])?;
+    /// assert_eq!(x, array![[150., 20.], [200., 10.]]);
+    /// assert_eq!(included, array![[true, true], [true, false]]);
+    /// # Ok::<(), egobox_moe::MoeError>(())
+    /// ```
+    pub fn decreed_var_in_range<'a>(
+        &mut self,
+        decreed: impl Into<Var<'a>>,
+        meta: impl Into<Var<'a>>,
+        range: impl RangeBounds<f64>,
+    ) -> Result<&mut Self> {
+        let condition = self.in_range(meta, range)?;
         self.decreed_var_when(decreed, condition)
     }
 
@@ -739,6 +890,20 @@ impl DesignSpace {
         Ok(Condition::is_in(self.resolve(var.into())?, values))
     }
 
+    /// Condition that holds when the continuous variable `var` is included and
+    /// takes a value in the half-open `range`: [`Condition::in_range`] with
+    /// the variable given by name or by index (see [`Var`]).
+    ///
+    /// Fails when the variable is unknown or the range is not half-open. The
+    /// thresholds are checked when the condition is declared.
+    pub fn in_range<'a>(
+        &self,
+        var: impl Into<Var<'a>>,
+        range: impl RangeBounds<f64>,
+    ) -> Result<Condition> {
+        Condition::in_range(self.resolve(var.into())?, range)
+    }
+
     /// Types of the variables
     pub fn xtypes(&self) -> &[XType] {
         &self.xtypes
@@ -780,6 +945,29 @@ impl DesignSpace {
     /// Order relations, in declaration order (see [`at_least`](DesignSpace::at_least))
     pub fn order_relations(&self) -> &[OrderRelation] {
         &self.orders
+    }
+
+    /// Intervals into which the thresholds of the conditions on the
+    /// continuous variable `var` split its bounds `[lb, ub]` (see
+    /// [`decreed_var_in_range`](DesignSpace::decreed_var_in_range)), as
+    /// `(start, end)` pairs: `[start, end)`, except the last one which is
+    /// `[start, ub]`. A single interval `(lb, ub)` without threshold; none for
+    /// a discrete variable.
+    ///
+    /// # Panics
+    ///
+    /// When `var` is out of range or an unknown name
+    pub fn intervals<'a>(&self, var: impl Into<Var<'a>>) -> Vec<(f64, f64)> {
+        let var = self.index(var.into());
+        match self.xtypes[var] {
+            XType::Float(lb, ub) => {
+                let thresholds = &self.mentioned[var];
+                let starts = std::iter::once(lb).chain(thresholds.iter().copied());
+                let ends = thresholds.iter().copied().chain(std::iter::once(ub));
+                starts.zip(ends).collect()
+            }
+            _ => vec![],
+        }
     }
 
     /// Sorted indices of the variables whose values decide whether `var` is
@@ -838,11 +1026,14 @@ impl DesignSpace {
     }
 
     /// Number of combinations of values of the discrete variables, ignoring
-    /// decrees and value constraints (saturates at `u128::MAX`)
+    /// decrees and value constraints (saturates at `u128::MAX`). Each
+    /// [interval](DesignSpace::intervals) of a continuous variable with
+    /// thresholds counts as one value.
     pub fn n_declared(&self) -> u128 {
         self.xtypes
             .iter()
-            .filter_map(domain_size)
+            .zip(&self.mentioned)
+            .map(|(xtype, mentioned)| domain_size(xtype).unwrap_or(mentioned.len() as u128 + 1))
             .fold(1, u128::saturating_mul)
     }
 
@@ -856,7 +1047,9 @@ impl DesignSpace {
 
     /// Number of valid configurations of the discrete variables: combinations
     /// of values allowed by the decrees and the value constraints, where
-    /// excluded variables are not counted (saturates at `u128::MAX`)
+    /// excluded variables are not counted (saturates at `u128::MAX`). Each
+    /// [interval](DesignSpace::intervals) of an included continuous variable
+    /// with thresholds counts as one value.
     pub fn n_valid(&self) -> u128 {
         self.count_valid()
     }
@@ -866,7 +1059,8 @@ impl DesignSpace {
     ///
     /// Each configuration is a point in folded space where the meta variables
     /// take the configuration's values, excluded ones their default value, and
-    /// the other variables their default value. The inclusion of every
+    /// the other variables their default value. A continuous meta variable
+    /// takes the start of one of its [intervals](DesignSpace::intervals). The inclusion of every
     /// variable only depends on the meta variables, so
     /// [`correct_get_included`](DesignSpace::correct_get_included) on such a
     /// point gives which variables the configuration includes. A corrected
@@ -1049,7 +1243,7 @@ fn check_values(xtypes: &[XType], names: &[String], var: usize, values: &[f64]) 
         let valid = match xtype {
             XType::Float(_, _) => {
                 return Err(invalid(format!(
-                    "variable {} is continuous: only discrete variables (Int, Ord, Enum) can decree other variables or be in value constraints",
+                    "variable {} is continuous: only discrete variables (Int, Ord, Enum) can decree other variables through values or be in value constraints; continuous ones decree through thresholds (in_range)",
                     label(names, var)
                 )));
             }
@@ -1134,6 +1328,10 @@ fn invalid(msg: String) -> MoeError {
     MoeError::InvalidValueError(msg)
 }
 
+fn not_half_open() -> MoeError {
+    invalid("an interval condition takes a half-open range: a..b, a.., ..b or ..".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,9 +1366,34 @@ mod tests {
         ds
     }
 
-    const FUEL: f64 = 0.;
-    const ELECTRIC: f64 = 1.;
-    const HYBRID: f64 = 2.;
+    pub(super) const FUEL: f64 = 0.;
+    pub(super) const ELECTRIC: f64 = 1.;
+    pub(super) const HYBRID: f64 = 2.;
+
+    /// Hybrid-electric technology choice of Fig. 7 of the reference, with its
+    /// continuous fuel reserve: the back-up battery is included when the
+    /// energy source is electric, or when it is hybrid and the reserve is
+    /// below 200
+    pub(super) fn hybrid_electric_threshold() -> DesignSpace {
+        let mut ds = DesignSpace::named(&[
+            ("source", XType::Enum(3)),
+            ("reserve", XType::Float(100., 300.)),
+            ("battery", XType::Float(10., 50.)),
+        ])
+        .unwrap();
+        let battery = Condition::Or(vec![
+            ds.is_in("source", &[ELECTRIC]).unwrap(),
+            Condition::And(vec![
+                ds.is_in("source", &[HYBRID]).unwrap(),
+                ds.in_range("reserve", ..200.).unwrap(),
+            ]),
+        ]);
+        ds.decreed_var("reserve", "source", &[FUEL, HYBRID])
+            .unwrap()
+            .decreed_var_when("battery", battery)
+            .unwrap();
+        ds
+    }
 
     /// Hybrid-electric technology choice (Fig. 7 of the reference), with a
     /// discrete fuel reserve instead of the continuous threshold: the back-up
@@ -1411,6 +1634,178 @@ mod tests {
                 [true, true, false],
             ]
         );
+    }
+
+    #[test]
+    fn test_threshold_correction() {
+        let ds = hybrid_electric_threshold();
+        assert_eq!(ds.role("source"), Role::META);
+        assert_eq!(ds.role("reserve"), Role::META | Role::DECREED);
+        assert_eq!(ds.role("battery"), Role::DECREED);
+        assert_eq!(ds.parents("battery"), vec![0, 1]);
+        assert_eq!(ds.intervals("reserve"), vec![(100., 200.), (200., 300.)]);
+        assert_eq!(ds.intervals("battery"), vec![(10., 50.)]);
+        assert!(ds.intervals("source").is_empty());
+
+        let x = array![
+            [ELECTRIC, 250., 30.],
+            [FUEL, 120., 30.],
+            [HYBRID, 120., 30.],
+            [HYBRID, 199.5, 30.],
+            [HYBRID, 200., 30.],
+            [HYBRID, 280., 30.],
+        ];
+        let (xcorr, included) = ds.correct_get_included(&x).unwrap();
+        // The interval is half-open: no battery from 200 on
+        assert_eq!(
+            xcorr,
+            array![
+                [ELECTRIC, 100., 30.],
+                [FUEL, 120., 10.],
+                [HYBRID, 120., 30.],
+                [HYBRID, 199.5, 30.],
+                [HYBRID, 200., 10.],
+                [HYBRID, 280., 10.],
+            ]
+        );
+        let (t, f) = (true, false);
+        assert_eq!(
+            included,
+            array![
+                [t, f, t],
+                [t, t, f],
+                [t, t, t],
+                [t, t, t],
+                [t, t, f],
+                [t, t, f],
+            ]
+        );
+    }
+
+    #[test]
+    fn test_threshold_counts_and_configurations() {
+        let ds = hybrid_electric_threshold();
+        // 3 sources times 2 reserve intervals
+        assert_eq!(ds.n_declared(), 6);
+        // Fuel and hybrid with either interval, electric without reserve
+        assert_eq!(ds.n_valid(), 5);
+        let mut configurations: Vec<(f64, f64)> = ds
+            .meta_configurations(10)
+            .unwrap()
+            .iter()
+            .map(|c| (c[0], c[1]))
+            .collect();
+        configurations.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            configurations,
+            vec![
+                (FUEL, 100.),
+                (FUEL, 200.),
+                (ELECTRIC, 100.),
+                (HYBRID, 100.),
+                (HYBRID, 200.)
+            ]
+        );
+        // Several thresholds on the same variable
+        let mut ds =
+            DesignSpace::named(&[("x", XType::Float(0., 1.)), ("y", XType::Float(0., 1.))])
+                .unwrap();
+        ds.decreed_var_in_range("y", "x", 0.2..0.6)
+            .unwrap()
+            .decreed_var_in_range("y", "x", 0.4..)
+            .unwrap();
+        assert_eq!(
+            ds.intervals("x"),
+            vec![(0., 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 1.)]
+        );
+        assert_eq!(ds.n_valid(), 4);
+        let (_, included) = ds
+            .correct_get_included(&array![[0.1, 0.5], [0.3, 0.5], [0.5, 0.5], [0.7, 0.5]])
+            .unwrap();
+        assert_eq!(included.column(1).to_vec(), vec![false, false, true, false]);
+    }
+
+    #[test]
+    fn test_threshold_backtracking() {
+        // From x = 0.5 on, n is included and leaves no value to e: the search
+        // goes back to x and takes the nearest value of its other interval
+        let mut ds = DesignSpace::named(&[
+            ("x", XType::Float(0., 1.)),
+            ("n", XType::Int(0, 1)),
+            ("e", XType::Enum(2)),
+        ])
+        .unwrap();
+        ds.decreed_var_in_range("n", "x", 0.5..)
+            .unwrap()
+            .forbid("n", &[0., 1.], "e", &[0., 1.])
+            .unwrap();
+        let (xcorr, included) = ds.correct_get_included(&array![[0.8, 1., 1.]]).unwrap();
+        assert_eq!(xcorr, array![[0.5f64.next_down(), 0., 1.]]);
+        assert_eq!(included, array![[true, false, true]]);
+        assert_eq!(ds.n_valid(), 2);
+    }
+
+    #[test]
+    fn test_threshold_errors() {
+        let mut ds = DesignSpace::named(&[
+            ("i", XType::Int(0, 3)),
+            ("x", XType::Float(0., 1.)),
+            ("y", XType::Float(0., 1.)),
+        ])
+        .unwrap();
+        let before = serde_json::to_string(&ds).unwrap();
+        let err = ds.decreed_var_in_range("y", "i", 1.0..).unwrap_err();
+        assert!(err.to_string().contains("0 (i) is discrete"), "{err}");
+        let err = ds.decreed_var("y", "x", &[0.5]).unwrap_err();
+        assert!(err.to_string().contains("thresholds"), "{err}");
+        // Thresholds strictly within the bounds, non empty intervals
+        for range in [0.0..0.5, 0.5..1.0, 0.5..0.5, 0.6..0.4, f64::NAN..0.5] {
+            assert!(ds.decreed_var_in_range("y", "x", range).is_err());
+        }
+        assert!(ds.decreed_var_in_range("y", "x", ..1.5).is_err());
+        let err = ds.decreed_var_in_range("y", "x", 0.2..=0.4).unwrap_err();
+        assert!(err.to_string().contains("half-open"), "{err}");
+        assert!(ds.decreed_var_in_range("x", "x", 0.5..).is_err());
+        assert!(ds.decreed_var_in_range("y", "z", 0.5..).is_err());
+        assert_eq!(serde_json::to_string(&ds).unwrap(), before);
+
+        // A variable cannot both decree others and be bounded by another one,
+        // whichever is declared first; bounding another one is fine
+        let mut bounded = ds.clone();
+        bounded.at_least("x", "y", 0.).unwrap();
+        let err = bounded.decreed_var_in_range("i", "x", 0.5..).unwrap_err();
+        assert!(err.to_string().contains("cannot be bounded"), "{err}");
+        ds.decreed_var_in_range("i", "x", 0.5..).unwrap();
+        let before = serde_json::to_string(&ds).unwrap();
+        assert!(ds.at_least("x", "y", 0.).is_err());
+        assert_eq!(serde_json::to_string(&ds).unwrap(), before);
+        ds.at_least("y", "x", 0.).unwrap();
+    }
+
+    #[test]
+    fn test_threshold_serde() {
+        let ds = hybrid_electric_threshold();
+        let json = serde_json::to_string(&ds).unwrap();
+        let loaded: DesignSpace = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+        assert_eq!(loaded.intervals("reserve"), ds.intervals("reserve"));
+        let bytes = postcard::to_allocvec(&ds).unwrap();
+        let loaded: DesignSpace = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+
+        // Binary files saved before InRange still load: variants keep their position
+        let index = |c: &Condition| postcard::to_allocvec(c).unwrap()[0];
+        assert_eq!(index(&Condition::is_in(0, &[1.])), 0);
+        assert_eq!(index(&Condition::And(vec![])), 1);
+        assert_eq!(index(&Condition::Or(vec![])), 2);
+
+        // Loading checks the thresholds again
+        let on_bound = r#"{"xtypes":[{"Float":[0,1]},{"Float":[0,1]}],
+            "conditions":[null,{"InRange":{"var":0,"lower":1.0,"upper":null}}]}"#;
+        assert!(serde_json::from_str::<DesignSpace>(on_bound).is_err());
+        let discrete = r#"{"xtypes":[{"Int":[0,3]},{"Float":[0,1]}],
+            "conditions":[null,{"InRange":{"var":0,"lower":1.0,"upper":null}}]}"#;
+        assert!(serde_json::from_str::<DesignSpace>(discrete).is_err());
     }
 
     #[test]

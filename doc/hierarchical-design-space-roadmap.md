@@ -571,6 +571,38 @@ methods, stubs, skill section and tests (PR 8 came first).
   configuration's interval.
 - In PR 5's configuration searches, a continuous meta variable stays active,
   with bounds restricted to the interval of its configuration.
+- As built:
+  - **API.** `DesignSpace::decreed_var_in_range(decreed, meta, range)` with
+    a half-open `range` (`a..b`, `a..`, `..b`, `..`), and
+    `Condition::in_range` / `DesignSpace::in_range` to combine it with
+    And/Or. Thresholds are finite and strictly within the bounds of a Float
+    `meta`, with `lower < upper`. Discrete variables keep `is_in`.
+  - **Intervals.** The thresholds of all the conditions on a Float split its
+    bounds into intervals (`DesignSpace::intervals`), stored as its
+    `mentioned` values. The variable is META. Enumeration and count go
+    through the interval starts: `n_valid` and `n_declared` count one value
+    per interval, and a configuration point holds the interval start.
+  - **Correction.** The value is kept; when a value constraint further down
+    leaves no value, the search backtracks to the nearest point of the other
+    intervals (just below the end of an interval below).
+  - **Sampling.** A continuous meta column is rescaled from its bounds into
+    the interval of the point's configuration. `HierarchicalSampling::fix`
+    on a continuous meta variable restricts it to the interval holding the
+    value, where it is still sampled.
+  - **Egor.** Configuration keys use interval indices. Continuous meta
+    columns stay active, with bounds restricted to the configuration's
+    interval (closed: just below an open end), in the configuration
+    searches and in TREGO's local step. Order-relation constraints are only
+    dropped when a discrete meta column is active.
+  - **Restriction.** A variable cannot both decree others and be bounded by
+    `at_least` (checked whichever comes first, and on loading): its
+    intervals could be empty depending on another continuous value, which
+    enumeration cannot know. Bounding another variable is fine.
+  - **Serialization.** A new `Condition` variant: JSON and binary files
+    without it still load.
+  - **Python.** `DesignSpace.decreed_var_in_range(decreed, meta, lower=None,
+    upper=None)`, and `repr` conditions such as `reserve < 200` or
+    `0.2 <= x0 < 0.6`.
 
 ### 10. (optional) Interop and visualisation
 - A pure-Python adapter from SMT's `DesignSpace` / adsg-core.

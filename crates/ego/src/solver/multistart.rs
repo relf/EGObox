@@ -146,6 +146,8 @@ impl<R: Rng + Clone> MultiStarter for LocalLhsMultiStarter<R> {
 /// the configuration's anchor point first, then points sampled within the
 /// configuration (meta variables fixed, see [`HierarchicalSampling::fix`])
 pub(crate) struct ConfigurationMultiStarter {
+    /// Bounds of the local searches: `xlimits` with continuous meta variables
+    /// restricted to the interval of the configuration
     xlimits: Array2<f64>,
     sampler: HierarchicalSampling<Lhs<f64, Xoshiro256Plus>>,
     anchor: Option<Array1<f64>>,
@@ -153,7 +155,8 @@ pub(crate) struct ConfigurationMultiStarter {
 
 impl ConfigurationMultiStarter {
     /// Multistarter in the internal space bounded by `xlimits`, within the
-    /// configuration of `ds` where each `(variable, value)` of `fixed` holds
+    /// configuration of `ds` where each `(variable, value)` of `fixed` holds:
+    /// a continuous meta variable within the interval holding its value
     pub(crate) fn new(
         xlimits: &Array2<f64>,
         ds: &DesignSpace,
@@ -170,7 +173,7 @@ impl ConfigurationMultiStarter {
                 .expect("values of a valid configuration");
         }
         ConfigurationMultiStarter {
-            xlimits: xlimits.to_owned(),
+            xlimits: super::configurations::restricted_to_intervals(ds, xlimits, fixed),
             sampler,
             anchor: None,
         }

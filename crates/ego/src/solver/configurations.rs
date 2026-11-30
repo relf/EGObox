@@ -2,9 +2,12 @@
 //!
 //! A *configuration* is a combination of values of the meta variables (see
 //! [`egobox_moe::Role::META`]): it decides which variables are included and
-//! which values they can take. Each local search of the infill criterion stays
-//! within one configuration: it optimizes the included variables that are not
-//! meta, the others keeping the values of the configuration's anchor point.
+//! which values they can take. A continuous meta variable takes one of its
+//! intervals (see [`DesignSpace::intervals`]) rather than a value. Each local
+//! search of the infill criterion stays within one configuration: it
+//! optimizes the included variables that are not discrete meta variables, the
+//! others keeping the values of the configuration's anchor point. Continuous
+//! meta variables are optimized within the interval of the configuration.
 //! Configurations are alternatives: the best criterion value wins (see
 //! `optimize_infill_criterion_in_configurations`).
 
@@ -14,7 +17,7 @@ use crate::types::*;
 
 use egobox_moe::{DesignSpace, Role, XType};
 use log::info;
-use ndarray::{Array1, ArrayBase, ArrayView1, Axis, Data, Ix2};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, Axis, Data, Ix2};
 use ndarray_rand::rand::seq::index;
 use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
@@ -32,7 +35,8 @@ const N_BEST_SEARCHED: usize = 5;
 /// A local search of the infill criterion within one configuration
 pub(crate) struct ConfigurationSearch {
     /// Internal (unfolded) columns optimized: those of the included variables
-    /// that are not meta. Empty when there is nothing to optimize.
+    /// that are not discrete meta variables. Empty when there is nothing to
+    /// optimize.
     pub active: Vec<usize>,
     /// Point of the configuration, in the internal space, giving the values of
     /// the other columns: its best training point, or a sampled point
@@ -42,7 +46,7 @@ pub(crate) struct ConfigurationSearch {
 }
 
 /// Internal columns of each variable: (first column, number of columns)
-fn columns(xtypes: &[XType]) -> Vec<(usize, usize)> {
+pub(crate) fn columns(xtypes: &[XType]) -> Vec<(usize, usize)> {
     let mut start = 0;
     xtypes
         .iter()
@@ -64,6 +68,59 @@ fn meta_variables(ds: &DesignSpace) -> Vec<usize> {
         .collect()
 }
 
+/// Whether variable `i` of `ds` is continuous
+fn is_continuous(ds: &DesignSpace, i: usize) -> bool {
+    matches!(ds.xtypes()[i], XType::Float(_, _))
+}
+
+/// Index of the interval holding `v` among the `intervals` of a continuous
+/// variable (see [`DesignSpace::intervals`])
+fn interval_index(intervals: &[(f64, f64)], v: f64) -> usize {
+    intervals[1..].iter().take_while(|(a, _)| *a <= v).count()
+}
+
+/// `xlimits`, in the internal space, with the row of each continuous variable
+/// of `values` restricted to the interval holding its value. The interval is
+/// closed: the end of an interval that is not the last one belongs to the
+/// next one, so the bound is the value just below it.
+pub(crate) fn restricted_to_intervals(
+    ds: &DesignSpace,
+    xlimits: &Array2<f64>,
+    values: &[(usize, f64)],
+) -> Array2<f64> {
+    let cols = columns(ds.xtypes());
+    let mut limits = xlimits.to_owned();
+    for &(i, v) in values {
+        let intervals = ds.intervals(i);
+        if intervals.len() < 2 {
+            continue;
+        }
+        let k = interval_index(&intervals, v);
+        let (a, b) = intervals[k];
+        let b = if k + 1 < intervals.len() {
+            b.next_down()
+        } else {
+            b
+        };
+        limits[[cols[i].0, 0]] = a;
+        limits[[cols[i].0, 1]] = b;
+    }
+    limits
+}
+
+/// Values of the included continuous meta variables at the valid point `x`
+/// given in folded space
+pub(crate) fn continuous_meta_values(ds: &DesignSpace, x: ArrayView1<f64>) -> Vec<(usize, f64)> {
+    let (_, included) = ds
+        .correct_get_included(&x.insert_axis(Axis(0)))
+        .expect("valid point");
+    meta_variables(ds)
+        .into_iter()
+        .filter(|&i| is_continuous(ds, i) && included[[0, i]])
+        .map(|i| (i, x[i]))
+        .collect()
+}
+
 /// A linear constraint `x[other] + offset - x[var] <= 0` of the infill
 /// optimization, from an order relation of the design space (see
 /// `DesignSpace::at_least`), on internal columns
@@ -79,9 +136,10 @@ pub(crate) struct RelationCstr {
 /// `active` internal columns from the internal point `anchor`: those whose two
 /// variables are included at the anchor and which involve an active column.
 ///
-/// Inclusion must stay that of the anchor during the search, i.e. no meta
-/// variable is optimized (configuration searches): otherwise none is returned,
-/// the correction alone enforcing the relations.
+/// Inclusion must stay that of the anchor during the search, i.e. no discrete
+/// meta variable is optimized (configuration searches, where continuous meta
+/// variables stay within an interval): otherwise none is returned, the
+/// correction alone enforcing the relations.
 pub(crate) fn relation_constraints(
     ds: &DesignSpace,
     active: &[usize],
@@ -92,6 +150,9 @@ pub(crate) fn relation_constraints(
     }
     let cols = columns(ds.xtypes());
     let meta_active = meta_variables(ds).iter().any(|&i| {
+        if is_continuous(ds, i) {
+            return false;
+        }
         let (start, width) = cols[i];
         (start..start + width).any(|c| active.contains(&c))
     });
@@ -115,8 +176,8 @@ pub(crate) fn relation_constraints(
         .collect()
 }
 
-/// Internal columns of the included variables that are not meta, at the
-/// valid point `x` given in folded space
+/// Internal columns of the included variables that are not discrete meta
+/// variables, at the valid point `x` given in folded space
 pub(crate) fn active_columns(ds: &DesignSpace, x: ArrayView1<f64>) -> Vec<usize> {
     let (_, included) = ds
         .correct_get_included(&x.insert_axis(Axis(0)))
@@ -125,7 +186,7 @@ pub(crate) fn active_columns(ds: &DesignSpace, x: ArrayView1<f64>) -> Vec<usize>
     columns(ds.xtypes())
         .into_iter()
         .enumerate()
-        .filter(|(i, _)| included[[0, *i]] && !meta.contains(i))
+        .filter(|(i, _)| included[[0, *i]] && (!meta.contains(i) || is_continuous(ds, *i)))
         .flat_map(|(_, (start, width))| start..start + width)
         .collect()
 }
@@ -160,7 +221,20 @@ where
             return None;
         };
         let meta = meta_variables(ds);
-        let key = |x: ArrayView1<f64>| -> Vec<f64> { meta.iter().map(|&i| x[i]).collect() };
+        let intervals: Vec<Vec<(f64, f64)>> = meta.iter().map(|&i| ds.intervals(i)).collect();
+        // Values of the meta variables, interval indices for continuous ones
+        let key = |x: ArrayView1<f64>| -> Vec<f64> {
+            meta.iter()
+                .zip(&intervals)
+                .map(|(&i, intervals)| {
+                    if intervals.is_empty() {
+                        x[i]
+                    } else {
+                        interval_index(intervals, x[i]) as f64
+                    }
+                })
+                .collect()
+        };
 
         // Evaluated points of each configuration
         let keys: Vec<Vec<f64>> = configurations.iter().map(|c| key(c.view())).collect();
@@ -282,7 +356,7 @@ mod tests {
     use crate::{Cstr, EgorConfig};
     use egobox_doe::{Lhs, SamplingMethod};
     use egobox_moe::{HierarchicalSampling, MixintGpMixtureParams, as_continuous_limits};
-    use ndarray::{Array2, array};
+    use ndarray::array;
     use std::collections::HashSet;
 
     type Solver = EgorSolver<MixintGpMixtureParams, Cstr>;
@@ -447,6 +521,50 @@ mod tests {
             rng.r#gen::<u64>(),
             Xoshiro256Plus::seed_from_u64(0).r#gen::<u64>()
         );
+    }
+
+    #[test]
+    fn test_threshold_configuration_searches() {
+        // y is included from x = 0.5 on: two configurations, one per interval
+        // of x, which stays optimized within its interval
+        let mut ds = DesignSpace::new(&[XType::Float(0., 1.), XType::Float(0., 1.)]);
+        ds.decreed_var_in_range(1, 0, 0.5..).unwrap();
+        let solver = solver(&ds);
+        let x_data = sample(&ds, 10);
+        let y_data = x_data.column(0).to_owned().insert_axis(Axis(1));
+        let mut rng = Xoshiro256Plus::seed_from_u64(42);
+        let mut searches = solver
+            .configuration_searches(
+                &x_data,
+                &y_data,
+                &Array2::zeros((10, 0)),
+                &Array1::zeros(0),
+                &mut rng,
+            )
+            .unwrap();
+        assert_eq!(searches.len(), 2);
+        searches.sort_by(|a, b| a.anchor[0].total_cmp(&b.anchor[0]));
+        for (search, upper) in searches.iter_mut().zip([false, true]) {
+            // Anchors are the best evaluated points of their interval
+            let best = x_data
+                .column(0)
+                .iter()
+                .copied()
+                .filter(|&x| (x >= 0.5) == upper)
+                .reduce(f64::min)
+                .unwrap();
+            assert_eq!(search.anchor[0], best);
+            assert_eq!(search.active, if upper { vec![0, 1] } else { vec![0] });
+            let bounds = search.multistarter.xbounds(&search.active);
+            let (a, b) = if upper {
+                (0.5, 1.)
+            } else {
+                (0., 0.5f64.next_down())
+            };
+            assert_eq!(bounds.row(0).to_vec(), vec![a, b]);
+            let starts = search.multistarter.multistart(5, &search.active);
+            assert!(starts.column(0).iter().all(|&x| (a..=b).contains(&x)));
+        }
     }
 
     #[test]

@@ -20,7 +20,9 @@ use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::configurations::local_configuration_search;
+use super::configurations::{
+    continuous_meta_values, local_configuration_search, restricted_to_intervals,
+};
 use super::multistart::LocalLhsMultiStarter;
 use super::surrogate_set::SurrogateSet;
 
@@ -111,8 +113,19 @@ where
         // Optimize infill criterion
         let mut rng = new_state.take_rng().unwrap();
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
-        let multistarter =
-            LocalLhsMultiStarter::new(self.xlimits.clone(), xbest.to_owned(), max_dist, sub_rng);
+        // Hierarchical design space: continuous meta variables stay within the
+        // interval of the current best point, as its configuration
+        let xlimits = match &self.config.design_space {
+            Some(ds) => {
+                let xbest_folded = self
+                    .config
+                    .to_user_space(&xbest.view().insert_axis(Axis(0)));
+                let values = continuous_meta_values(ds, xbest_folded.row(0));
+                restricted_to_intervals(ds, &self.xlimits, &values)
+            }
+            None => self.xlimits.clone(),
+        };
+        let multistarter = LocalLhsMultiStarter::new(xlimits, xbest.to_owned(), max_dist, sub_rng);
 
         let viability_model = self.viability_model(&x_data, state.surrogate.x_fail.as_ref());
 
