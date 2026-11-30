@@ -211,6 +211,72 @@ class TestOrderRelations(unittest.TestCase):
         self.assertLess(res.result.y_opt[0], 0.6)
 
 
+def reserve_space() -> egx.DesignSpace:
+    """Back-up battery included below a fuel reserve of 200 (Fig. 7, simplified)"""
+    ds = egx.DesignSpace([[100.0, 300.0], [10.0, 50.0]], names=["reserve", "battery"])
+    return ds.decreed_var_in_range("battery", "reserve", upper=200.0)
+
+
+def reserve(x: np.ndarray) -> np.ndarray:
+    """Minimum about -0.75 just below the threshold, with a battery of 30"""
+    r = ((x[:, 0] - 250.0) / 100.0) ** 2
+    battery = ((x[:, 1] - 30.0) / 20.0) ** 2 - 1.0
+    return (r + np.where(x[:, 0] < 200.0, battery, 0.0)).reshape(-1, 1)
+
+
+class TestThresholds(unittest.TestCase):
+    def test_decreed_var_in_range(self):
+        ds = reserve_space()
+        self.assertIn("battery: FLOAT [10, 50], included when reserve < 200", repr(ds))
+        xc, included = ds.correct(np.array([[150.0, 20.0], [200.0, 20.0]]))
+        np.testing.assert_array_equal(xc, [[150.0, 20.0], [200.0, 10.0]])
+        np.testing.assert_array_equal(included, [[True, True], [True, False]])
+        self.assertEqual(ds.n_declared(), 2)
+        self.assertEqual(ds.n_valid(), 2)
+        # both bounds, by index
+        ds = egx.DesignSpace([[0.0, 1.0], [0.0, 1.0]]).decreed_var_in_range(
+            1, 0, lower=0.2, upper=0.6
+        )
+        self.assertIn("0.2 <= x0 < 0.6", repr(ds))
+        _, included = ds.correct(np.array([[0.1, 0.5], [0.4, 0.5], [0.6, 0.5]]))
+        np.testing.assert_array_equal(included[:, 1], [False, True, False])
+
+    def test_sampling(self):
+        ds = reserve_space()
+        x = egx.lhs(ds, 40, seed=0)
+        self.assertTrue(is_valid(ds, x))
+        # spread over the two intervals of the reserve
+        self.assertEqual(np.sum(x[:, 0] < 200.0), 20)
+
+    def test_errors(self):
+        ds = reserve_space()
+        with self.assertRaises(ValueError):
+            ds.decreed_var_in_range("battery", "reserve", lower=300.0)  # on the bound
+        with self.assertRaises(ValueError):
+            ds.decreed_var_in_range("battery", "reserve", lower=250.0, upper=150.0)
+        with self.assertRaises(ValueError):
+            ds.at_least("reserve", "battery")  # meta variable bounded
+        int_ds = egx.DesignSpace(
+            [egx.XSpec(egx.XType.INT, [0, 2]), egx.XSpec(egx.XType.FLOAT, [0.0, 1.0])]
+        )
+        with self.assertRaises(ValueError):
+            int_ds.decreed_var_in_range(1, 0, lower=1.0)  # discrete meta
+
+    def test_minimize(self):
+        ds = reserve_space()
+        evaluated = []
+
+        def fun(x):
+            evaluated.append(x.copy())
+            return reserve(x)
+
+        res = egx.Egor(ds, n_doe=10, seed=42).minimize(fun, max_iters=20)
+        for x in evaluated:
+            self.assertTrue(is_valid(ds, x))
+        self.assertLess(res.result.x_opt[0], 200.0)
+        self.assertLess(res.result.y_opt[0], -0.7)
+
+
 class TestEgorDesignSpace(unittest.TestCase):
     def test_minimize(self):
         ds = motors_space()

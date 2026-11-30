@@ -416,7 +416,8 @@ class DesignSpace:
     Hierarchical design space
     
     Some variables, said *decreed*, are only *included* for some values of
-    other variables, said *meta*, and *excluded* otherwise. Value constraints
+    other variables, said *meta*, and *excluded* otherwise. A continuous meta
+    variable decrees through thresholds (`decreed_var_in_range()`). Value constraints
     forbid combinations of values of two discrete variables, and order
     relations bound a continuous variable from below by another variable
     (`at_least()`).
@@ -493,6 +494,53 @@ class DesignSpace:
             when a variable is unknown, a value is invalid or the declaration
             creates a cycle of decrees (the design space is then unchanged)
         """
+    def decreed_var_in_range(self, decreed: builtins.int | builtins.str, meta: builtins.int | builtins.str, lower: typing.Optional[builtins.float] = None, upper: typing.Optional[builtins.float] = None) -> DesignSpace:
+        r"""
+        Declare that variable `decreed` is included only when the continuous
+        variable `meta` is included and `lower <= meta < upper`.
+        
+        The interval is half-open; a missing bound leaves that side unbounded.
+        The thresholds `lower` and `upper` have to lie strictly within the
+        bounds of `meta`, which has to be continuous (FLOAT). The thresholds of
+        all the declarations on `meta` split its bounds into intervals: the
+        inclusion of the other variables only changes from one interval to the
+        next, and sampling spreads the points over the intervals. Several
+        declarations for the same decreed variable are combined with AND. A
+        variable that decrees others cannot be bounded by another one
+        (`at_least()`).
+        
+        Parameters
+        ----------
+        decreed : int or str
+            the decreed variable, by index or by name
+        meta : int or str
+            the continuous meta variable, by index or by name
+        lower : float, optional
+            lowest value of `meta` including `decreed`
+        upper : float, optional
+            value of `meta` from which `decreed` is excluded
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown or has a wrong type, a threshold is
+            invalid or the declaration creates a cycle of decrees (the design
+            space is then unchanged)
+        
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import egobox as egx
+        >>> ds = egx.DesignSpace([[100.0, 300.0], [10.0, 50.0]], names=["reserve", "battery"])
+        >>> ds = ds.decreed_var_in_range("battery", "reserve", upper=200.0)
+        >>> ds.correct(np.array([[150.0, 20.0], [250.0, 20.0]]))[1].tolist()
+        [[True, True], [True, False]]
+        """
     def forbid(self, var1: builtins.int | builtins.str, values1: typing.Sequence[builtins.float], var2: builtins.int | builtins.str, values2: typing.Sequence[builtins.float]) -> DesignSpace:
         r"""
         Forbid that variable `var1` takes one of `values1` while variable `var2`
@@ -561,13 +609,15 @@ class DesignSpace:
     def n_declared(self) -> builtins.int:
         r"""
         Number of combinations of values of the discrete variables, ignoring
-        decrees and value constraints
+        decrees and value constraints. Each interval of a continuous meta
+        variable counts as one value.
         """
     def n_valid(self) -> builtins.int:
         r"""
         Number of valid configurations of the discrete variables, allowed by
         the decrees and the value constraints, excluded variables not being
-        counted
+        counted. Each interval of an included continuous meta variable counts
+        as one value.
         """
     def correct(self, x: numpy.typing.NDArray[numpy.float64]) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.bool_]]:
         r"""

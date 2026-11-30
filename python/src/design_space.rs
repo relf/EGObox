@@ -29,7 +29,8 @@ impl VarArg {
 /// Hierarchical design space
 ///
 /// Some variables, said *decreed*, are only *included* for some values of
-/// other variables, said *meta*, and *excluded* otherwise. Value constraints
+/// other variables, said *meta*, and *excluded* otherwise. A continuous meta
+/// variable decrees through thresholds (`decreed_var_in_range()`). Value constraints
 /// forbid combinations of values of two discrete variables, and order
 /// relations bound a continuous variable from below by another variable
 /// (`at_least()`).
@@ -154,6 +155,73 @@ impl DesignSpace {
         Ok(slf)
     }
 
+    /// Declare that variable `decreed` is included only when the continuous
+    /// variable `meta` is included and `lower <= meta < upper`.
+    ///
+    /// The interval is half-open; a missing bound leaves that side unbounded.
+    /// The thresholds `lower` and `upper` have to lie strictly within the
+    /// bounds of `meta`, which has to be continuous (FLOAT). The thresholds of
+    /// all the declarations on `meta` split its bounds into intervals: the
+    /// inclusion of the other variables only changes from one interval to the
+    /// next, and sampling spreads the points over the intervals. Several
+    /// declarations for the same decreed variable are combined with AND. A
+    /// variable that decrees others cannot be bounded by another one
+    /// (`at_least()`).
+    ///
+    /// Parameters
+    /// ----------
+    /// decreed : int or str
+    ///     the decreed variable, by index or by name
+    /// meta : int or str
+    ///     the continuous meta variable, by index or by name
+    /// lower : float, optional
+    ///     lowest value of `meta` including `decreed`
+    /// upper : float, optional
+    ///     value of `meta` from which `decreed` is excluded
+    ///
+    /// Returns
+    /// -------
+    /// DesignSpace
+    ///     this design space, to chain declarations
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     when a variable is unknown or has a wrong type, a threshold is
+    ///     invalid or the declaration creates a cycle of decrees (the design
+    ///     space is then unchanged)
+    ///
+    /// Examples
+    /// --------
+    /// >>> import numpy as np
+    /// >>> import egobox as egx
+    /// >>> ds = egx.DesignSpace([[100.0, 300.0], [10.0, 50.0]], names=["reserve", "battery"])
+    /// >>> ds = ds.decreed_var_in_range("battery", "reserve", upper=200.0)
+    /// >>> ds.correct(np.array([[150.0, 20.0], [250.0, 20.0]]))[1].tolist()
+    /// [[True, True], [True, False]]
+    ///
+    #[pyo3(signature = (decreed, meta, lower=None, upper=None))]
+    fn decreed_var_in_range<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        #[gen_stub(override_type(type_repr = "builtins.int | builtins.str", imports = ("builtins",)))]
+        decreed: VarArg,
+        #[gen_stub(override_type(type_repr = "builtins.int | builtins.str", imports = ("builtins",)))]
+        meta: VarArg,
+        lower: Option<f64>,
+        upper: Option<f64>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let (decreed, meta) = (decreed.as_var(), meta.as_var());
+        let ds = &mut slf.0;
+        match (lower, upper) {
+            (Some(a), Some(b)) => ds.decreed_var_in_range(decreed, meta, a..b),
+            (Some(a), None) => ds.decreed_var_in_range(decreed, meta, a..),
+            (None, Some(b)) => ds.decreed_var_in_range(decreed, meta, ..b),
+            (None, None) => ds.decreed_var_in_range(decreed, meta, ..),
+        }
+        .map_err(moe_err)?;
+        Ok(slf)
+    }
+
     /// Forbid that variable `var1` takes one of `values1` while variable `var2`
     /// takes one of `values2`, when both are included.
     ///
@@ -258,14 +326,16 @@ impl DesignSpace {
     }
 
     /// Number of combinations of values of the discrete variables, ignoring
-    /// decrees and value constraints
+    /// decrees and value constraints. Each interval of a continuous meta
+    /// variable counts as one value.
     fn n_declared(&self) -> u128 {
         self.0.n_declared()
     }
 
     /// Number of valid configurations of the discrete variables, allowed by
     /// the decrees and the value constraints, excluded variables not being
-    /// counted
+    /// counted. Each interval of an included continuous meta variable counts
+    /// as one value.
     fn n_valid(&self) -> u128 {
         self.0.n_valid()
     }
@@ -358,6 +428,15 @@ fn condition_repr(ds: &egobox_moe::DesignSpace, condition: &egobox_moe::Conditio
     match condition {
         egobox_moe::Condition::In { var, values } => {
             format!("{} in [{}]", ds.name(*var), values_repr(values))
+        }
+        egobox_moe::Condition::InRange { var, lower, upper } => {
+            let name = ds.name(*var);
+            match (lower, upper) {
+                (Some(a), Some(b)) => format!("{a} <= {name} < {b}"),
+                (Some(a), None) => format!("{name} >= {a}"),
+                (None, Some(b)) => format!("{name} < {b}"),
+                (None, None) => format!("{name} included"),
+            }
         }
         egobox_moe::Condition::And(conditions) => join(conditions, " and "),
         egobox_moe::Condition::Or(conditions) => join(conditions, " or "),

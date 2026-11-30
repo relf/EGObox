@@ -395,3 +395,56 @@ fn test_order_relations() {
         );
     }
 }
+
+/// Fuel reserve and back-up battery, included below a reserve of 200 (Fig. 7
+/// of the reference, simplified)
+fn reserve_space() -> DesignSpace {
+    let mut ds = DesignSpace::named(&[
+        ("reserve", XType::Float(100., 300.)),
+        ("battery", XType::Float(10., 50.)),
+    ])
+    .unwrap();
+    ds.decreed_var_in_range("battery", "reserve", ..200.)
+        .unwrap();
+    ds
+}
+
+/// Without battery, the minimum is 0 at a reserve of 250. With a battery of
+/// 30, a reserve just below 200 gives about -0.75: the minimum lies at the
+/// threshold, within the interval including the battery
+fn reserve(x: &[f64]) -> f64 {
+    let r = (x[0] - 250.) / 100.;
+    if x[0] < 200. {
+        r * r - 1. + ((x[1] - 30.) / 20.).powi(2)
+    } else {
+        r * r
+    }
+}
+
+#[test]
+fn test_thresholds() {
+    let ds = reserve_space();
+    for optimizer in [InfillOptimizer::Slsqp, InfillOptimizer::Cobyla] {
+        let invalid = Arc::new(AtomicUsize::new(0));
+        let res = EgorBuilder::optimize(counting(&ds, reserve, &invalid))
+            .configure(|config| {
+                config
+                    .n_doe(10)
+                    .max_iters(20)
+                    .seed(42)
+                    .infill_optimizer(optimizer.clone())
+            })
+            .min_within_design_space(&ds)
+            .expect("Egor configured")
+            .run()
+            .expect("Egor minimization");
+
+        assert_eq!(invalid.load(Ordering::Relaxed), 0, "{optimizer:?}");
+        assert!(
+            res.y_opt[0] < -0.7 && res.x_opt[0] < 200.,
+            "{optimizer:?}: y_opt = {} at {}",
+            res.y_opt,
+            res.x_opt
+        );
+    }
+}
