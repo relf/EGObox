@@ -2119,4 +2119,36 @@ mod tests {
             assert!(lkh_lbfgsb >= lkh_cobyla - 1e-3 * lkh_cobyla.abs());
         }
     }
+
+    #[test]
+    fn test_single_cluster_smooth_gradients() {
+        // Fewer points than dimensions: the gaussian mixture density underflows
+        // away from the data, and smooth gradients used to be NaN there
+        let xt = Array2::from_shape_fn((5, 7), |(i, j)| ((i * 7 + j) as f64 * 0.37).sin());
+        let yt = xt.column(0).mapv(|v| v * v) + xt.column(3);
+        let train = |recombination| {
+            GpMixtureParams::new_with_rng(GpType::FullGp, Xoshiro256Plus::seed_from_u64(0))
+                .recombination(recombination)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap()
+        };
+        let smooth = train(Recombination::Smooth(Some(1.)));
+        let hard = train(Recombination::Hard);
+        let x = Array2::from_shape_fn((20, 7), |(i, j)| -2. + 0.2 * i as f64 + 0.1 * j as f64);
+        let grads = smooth.predict_gradients(&x.view()).unwrap();
+        assert!(grads.iter().all(|g| g.is_finite()));
+        assert_abs_diff_eq!(
+            grads,
+            hard.predict_gradients(&x.view()).unwrap(),
+            epsilon = 1e-12
+        );
+        let var_grads = smooth.predict_var_gradients(&x.view()).unwrap();
+        assert_abs_diff_eq!(
+            var_grads,
+            hard.predict_var_gradients(&x.view()).unwrap(),
+            epsilon = 1e-12
+        );
+    }
 }
