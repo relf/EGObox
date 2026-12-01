@@ -58,13 +58,26 @@
                             <li class="{% if current_path == p.path %}active{% endif %}">
                                 <a href="{{ p.permalink }}" data-page-link="true">{{ p.title }}</a>
                             </li>
+                            {# Subsections (e.g. Examples) come after the page named by their extra.sidebar_after #}
+                            {% for sp in docs_root.subsections %}
+                            {% set s = get_section(path=sp) %}
+                            {% if s.extra.sidebar_after and s.extra.sidebar_after == p.path %}
+                            {% include "sidebar_section.html" %}
+                            {% endif %}
+                            {% endfor %}
+                            {% endfor %}
+                            {% for sp in docs_root.subsections %}
+                            {% set s = get_section(path=sp) %}
+                            {% if not s.extra.sidebar_after %}
+                            {% include "sidebar_section.html" %}
+                            {% endif %}
                             {% endfor %}
                         </ul>
                     </li>
                 </ul>
             </aside>
             <main
-                class="documentation__content docs-article{% if page and 'python-api' in page.path %} python-api-page{% endif %}{% if page and 'examples' in page.path %} examples-page{% endif %}">
+                class="documentation__content docs-article{% if page and 'python-api' in page.path %} python-api-page{% endif %}{% if '/examples/' in current_path %} examples-page{% endif %}">
                 {% block content %} {% endblock content %}
             </main>
         </div>

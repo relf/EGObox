@@ -57,14 +57,11 @@ document.addEventListener("DOMContentLoaded", function () {
     activeLi.classList.add("active");
   }
 
-  // On the Examples page, the examples are h3 headings under h2 groups: list both
-  var withH3 = document.querySelector(".documentation__content.examples-page") !== null;
+  // A section (e.g. Examples) already lists its pages below its link
+  if (activeLi && activeLi.querySelector(".subsection-links")) return;
+
   var headings = Array.prototype.slice.call(
-    document.querySelectorAll(
-      withH3
-        ? ".documentation__content h2, .documentation__content h3"
-        : ".documentation__content h2"
-    )
+    document.querySelectorAll(".documentation__content h2")
   ).filter(function (h) {
     return headingTextWithoutAnchor(h).length > 0;
   });
@@ -83,9 +80,6 @@ document.addEventListener("DOMContentLoaded", function () {
   headings.forEach(function (h) {
     var li = document.createElement("li");
     var a = document.createElement("a");
-    if (h.tagName === "H3") {
-      a.className = "subsection-h3";
-    }
     a.href = "#" + h.id;
     a.textContent = headingTextWithoutAnchor(h);
     li.appendChild(a);
