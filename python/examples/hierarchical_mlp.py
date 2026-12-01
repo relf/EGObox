@@ -6,8 +6,13 @@ exists with three layers. The design space is declared with `egx.DesignSpace`
 and given to `Egor` in place of the variable specifications: the function is
 only evaluated at valid points, excluded variables being set to a default value.
 
-See Saves et al. (2026), Modeling hierarchical spaces: a review and unified
-framework for surrogate-based architecture design, SMO 69:65.
+The design space is the MLP of Saves et al. (2026), Modeling hierarchical
+spaces: a review and unified framework for surrogate-based architecture design,
+SMO 69:65, Table 1 with the value constraints of Fig. 14: its counts match the
+paper's Table 6. The paper reports no optimization result on it, its objective
+being the accuracy of the trained network (Audet et al. 2023). Here the loss is
+an analytic stand-in with a known optimum: Adam, 2 layers of 45 units, Sigmoid
+and a learning rate of 0.2.
 """
 
 import os
@@ -25,17 +30,18 @@ ASGD, ADAM = 0, 1  # category indices of the "optimizer" ENUM variable
 
 flt = egx.XSpec(egx.XType.FLOAT, [0.0, 1.0])
 units = egx.XSpec(egx.XType.ORD, [25, 30, 35, 40, 45])
+xspecs = [
+    flt,  # learning rate
+    egx.XSpec(egx.XType.ENUM, tags=["ReLU", "Sigmoid", "Tanh"]),
+    egx.XSpec(egx.XType.ENUM, tags=["ASGD", "Adam"]),
+    *[flt] * 6,  # ASGD then Adam hyperparameters
+    egx.XSpec(egx.XType.INT, [1, 3]),  # number of hidden layers
+    units,
+    units,
+    units,
+]
 ds = egx.DesignSpace(
-    [
-        flt,  # learning rate
-        egx.XSpec(egx.XType.ENUM, tags=["ReLU", "Sigmoid", "Tanh"]),
-        egx.XSpec(egx.XType.ENUM, tags=["ASGD", "Adam"]),
-        *[flt] * 6,  # ASGD then Adam hyperparameters
-        egx.XSpec(egx.XType.INT, [1, 3]),  # number of hidden layers
-        units,
-        units,
-        units,
-    ],
+    xspecs,
     names=[
         "learning_rate",
         "activation",
@@ -67,7 +73,19 @@ ds.forbid("layers", [3], "optimizer", [ADAM])
 for var in ["units_1", "units_2", "units_3"]:
     ds.forbid(var, [40, 45], "optimizer", [ASGD])
 
-print(f"{ds.n_declared()} declared configurations, {ds.n_valid()} valid")
+# Table 6 of the paper: the continuous variables included in each configuration
+# are averaged over a sample spread evenly over the valid configurations
+cont = [i for i, spec in enumerate(xspecs) if spec is flt]
+_, included = ds.correct(egx.lhs(ds, ds.n_valid(), seed=0))
+n_cont_mean = included[:, cont].sum(axis=1).mean()
+print(
+    f"{ds.n_declared()} declared configurations, {ds.n_valid()} valid "
+    f"(imputation ratio {ds.n_declared() / ds.n_valid():.2f})"
+)
+print(
+    f"{len(cont)} continuous variables, {n_cont_mean:.1f} included on average "
+    f"(imputation ratio {len(cont) / n_cont_mean:.2f})"
+)
 
 
 def mlp_loss(x: np.ndarray) -> np.ndarray:
