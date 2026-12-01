@@ -283,6 +283,7 @@ where
             inputs.x_data.row(inputs.best_index),
             n_candidates,
             rng,
+            self.config.design_space.as_ref(),
         ));
 
         // Function constraints: candidates violating them are removed, when none satisfies
@@ -606,7 +607,9 @@ where
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
         // let multistarter = GlobalMultiStarter::new(&self.xlimits, sub_rng);
         let xsamples = x_data.to_owned();
-        let multistarter = MiddlePickerMultiStarter::new(&self.xlimits, &xsamples, sub_rng);
+        // Hierarchical design space: one local search per configuration
+        // (no random number drawn otherwise)
+        let searches = self.configuration_searches(x_data, y_data, c_data, cstr_tol, rng);
 
         let infill_optpb = InfillOptProblem::new(
             obj_model.as_ref(),
@@ -620,8 +623,18 @@ where
             moo_criterion.as_ref(),
         );
 
-        let (infill_obj, xk) =
-            self.optimize_infill_criterion(infill_optpb, multistarter, (xbest, ybest, cbest));
+        let current_best = (xbest, ybest, cbest);
+        let (infill_obj, xk) = match searches {
+            Some(searches) => self.optimize_infill_criterion_in_configurations(
+                infill_optpb,
+                searches,
+                current_best,
+            ),
+            None => {
+                let multistarter = MiddlePickerMultiStarter::new(&self.xlimits, &xsamples, sub_rng);
+                self.optimize_infill_criterion(infill_optpb, multistarter, current_best)
+            }
+        };
         debug!("+++++++  xk = {xk}");
 
         match self.compute_virtual_point(&xk, y_data, obj_models, cstr_models) {

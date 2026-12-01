@@ -64,6 +64,46 @@ print(f"Pareto front of {len(res.y_pareto)} points")  # res.x_pareto, res.y_pare
 print(f"Compromise point f={res.y_opt} at x={res.x_opt}")
 ```
 
+### Hierarchical design spaces
+
+Some variables may only exist for some values of other variables: the radius of a second propeller
+only exists with two motors. A `DesignSpace` declares such *decreed* variables (`decreed_var`, or
+`decreed_var_in_range` for thresholds of a continuous variable, e.g. a battery below a fuel reserve of 200),
+forbidden combinations of values (`forbid`) and lower bounds of continuous variables given by other
+variables (`at_least`, e.g. `p_min <= p_input`). It is given in place of the `xspecs` of `Egor`, `Belfegor`,
+`Gpx.builder()`, `egx.lhs()` and `egx.sampling()`: the function is only evaluated at valid points, where
+excluded variables are at their default value, and the Gaussian processes use a kernel for hierarchical
+spaces (Saves et al. 2026, [doi:10.1007/s00158-026-04249-2](https://doi.org/10.1007/s00158-026-04249-2)).
+
+```python
+import numpy as np
+import egobox as egx
+
+radius = egx.XSpec(egx.XType.FLOAT, [0.5, 2.0])
+ds = egx.DesignSpace(
+    [egx.XSpec(egx.XType.INT, [0, 2]), radius, radius], names=["motors", "r_1", "r_2"]
+)
+ds.decreed_var("r_1", "motors", [1, 2]).decreed_var("r_2", "motors", [2])
+
+
+# Radius r_i only exists with i motors or more
+def f_obj(x: np.ndarray) -> np.ndarray:
+    m = x[:, 0]
+    y = (m - 1.0) ** 2
+    y += np.where(m >= 1, (x[:, 1] - 1.2) ** 2, 0.0)
+    y += np.where(m == 2, (x[:, 2] - 1.2) ** 2, 0.0)
+    return y.reshape(-1, 1)
+
+
+optim = egx.Egor(ds, seed=42).minimize(f_obj, max_iters=20)
+print(
+    f"Optimization f={optim.result.y_opt} at {optim.result.x_opt}"
+)  # Optimization f=[4.26201576e-10] at [1. 1.19997936 0.5]
+```
+
+`ds.to_dot()` draws the declarations as a Graphviz graph (`dot -Tpng`), and `egx.from_smt(smt_ds)` converts
+a design space declared with SMT (`smt.design_space`, `smt_design_space_ext`) or an adsg-core graph.
+
 ### Gpx surrogate model
 
 ```python

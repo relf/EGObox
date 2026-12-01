@@ -81,6 +81,7 @@
 mod acquisition;
 pub mod activity_strategy;
 mod coego;
+mod configurations;
 mod egor_config;
 mod egor_service;
 mod egor_solver;

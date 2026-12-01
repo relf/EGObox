@@ -2,7 +2,7 @@
 
 use crate::errors::{MoeError, Result};
 use crate::types::GpFileFormat;
-use crate::{GpMixture, MixintGpMixture, MixtureGpSurrogate};
+use crate::{GpMixture, HierarchicalGpMixture, MixintGpMixture, MixtureGpSurrogate};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
@@ -133,11 +133,13 @@ fn single<T: MixtureGpSurrogate + 'static>(model: T) -> Models {
     vec![Box::new(model)]
 }
 
-/// Decode a vector of models, then a single [GpMixture], then a single [MixintGpMixture]
+/// Decode a vector of models, then a single [GpMixture], [MixintGpMixture] or
+/// [HierarchicalGpMixture], in that order
 fn decode_binary_models(data: &[u8]) -> Option<Models> {
     decode_binary::<Models>(data)
         .or_else(|| decode_binary::<GpMixture>(data).map(single))
         .or_else(|| decode_binary::<MixintGpMixture>(data).map(single))
+        .or_else(|| decode_binary::<HierarchicalGpMixture>(data).map(single))
 }
 
 /// JSON counterpart of [decode_binary_models]
@@ -145,13 +147,15 @@ fn decode_json_models(data: &[u8]) -> Option<Models> {
     decode_json::<Models>(data)
         .or_else(|| decode_json::<GpMixture>(data).map(single))
         .or_else(|| decode_json::<MixintGpMixture>(data).map(single))
+        .or_else(|| decode_json::<HierarchicalGpMixture>(data).map(single))
 }
 
 /// Load the models saved in the given file.
 ///
 /// The file format (binary or JSON) is detected, and the file may hold either
 /// a vector of models ([save_models], `Egor` GP files, `gpx fit`) or a single
-/// [GpMixture] or [MixintGpMixture] (`save()`, Python `Gpx.save()`).
+/// [GpMixture], [MixintGpMixture] or [HierarchicalGpMixture] (`save()`, Python
+/// `Gpx.save()`).
 ///
 /// # Errors
 ///

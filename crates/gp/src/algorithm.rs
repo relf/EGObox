@@ -7,7 +7,7 @@ use crate::optimization::{
     Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, into_f64,
     multistart_minimize, pls_rotation, prepare_multistart,
 };
-use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer};
+use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer, n_groups};
 use crate::utils::{DiffMatrix, NormalizedData, check_training_size, pairwise_differences};
 use crate::{ParamTuning, ThetaTuning, correlation_models::*};
 
@@ -439,9 +439,11 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         self.likelihood
     }
 
-    /// Retrieve number of PLS components 1 <= n <= x dimension
+    /// Retrieve number of PLS components 1 <= n <= x dimension, `None` without
+    /// dimension reduction (in particular with theta groups, whose weights are
+    /// narrower than the inputs too)
     pub fn kpls_dim(&self) -> Option<usize> {
-        if self.w_star.ncols() < self.xt_norm.ncols() {
+        if self.params.kpls_dim.is_some() && self.w_star.ncols() < self.xt_norm.ncols() {
             Some(self.w_star.ncols())
         } else {
             None
@@ -867,12 +869,10 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         let y = dataset.targets().to_owned().insert_axis(Axis(1));
         check_training_size(x)?;
         check_kpls_dim(self.kpls_dim(), x.ncols())?;
+        check_columns_options(self.theta_groups(), self.unscaled_columns(), x.ncols())?;
 
-        let dim = if let Some(n_components) = self.kpls_dim() {
-            *n_components
-        } else {
-            x.ncols()
-        };
+        // Number of theta components
+        let dim = self.theta_dim(x.ncols());
 
         let active = match self.theta_tuning() {
             ThetaTuning::Partial { active, .. } => active.to_vec(),
@@ -881,10 +881,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         // Initial guess for theta
         let theta0 = broadcast_theta0(self.theta_tuning().init(), dim);
 
-        let xtrain = NormalizedData::new(x);
+        let xtrain = NormalizedData::new_with_unscaled(x, self.unscaled_columns());
         let ytrain = NormalizedData::new(&y);
 
-        let w_star = pls_rotation(x, &y, self.kpls_dim())?;
+        // Weights of the input columns: theta groups, PLS rotations or identity
+        let w_star = match self.theta_groups() {
+            Some(groups) => grouping_matrix(groups),
+            None => pls_rotation(x, &y, self.kpls_dim())?,
+        };
         let mut x_distances = DiffMatrix::new(&xtrain.data);
         let sums = x_distances
             .d
@@ -1220,6 +1224,38 @@ fn gls_params<F: Float>(
             r_inv_f: OnceLock::new(),
         },
     ))
+}
+
+/// Weights tying theta components: the (nx, n_groups) 0/1 matrix with a 1 at
+/// (j, groups\[j\])
+fn grouping_matrix<F: Float>(groups: &[usize]) -> Array2<F> {
+    let mut w = Array2::zeros((groups.len(), n_groups(groups)));
+    for (j, &g) in groups.iter().enumerate() {
+        w[[j, g]] = F::one();
+    }
+    w
+}
+
+/// Check theta groups and unscaled columns against the input dimension `nx`
+fn check_columns_options(
+    theta_groups: Option<&[usize]>,
+    unscaled_columns: &[usize],
+    nx: usize,
+) -> Result<()> {
+    if let Some(groups) = theta_groups
+        && groups.len() != nx
+    {
+        return Err(GpError::InvalidValueError(format!(
+            "`theta_groups` should give one group per input column ({nx}), got {}",
+            groups.len()
+        )));
+    }
+    if let Some(j) = unscaled_columns.iter().find(|&&j| j >= nx) {
+        return Err(GpError::InvalidValueError(format!(
+            "unscaled column {j} out of range: the inputs have {nx} columns"
+        )));
+    }
+    Ok(())
 }
 
 /// Sample the gaussian process for `n_traj` trajectories using either
@@ -2761,5 +2797,179 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Smooth function of 3 inputs, the second one ranging over [0, 100]
+    fn three_inputs(x: &Array2<f64>) -> Array1<f64> {
+        x.map_axis(Axis(1), |r| {
+            (r[0] * 3.).sin() + (r[1] / 30.).cos() + r[2] * r[2]
+        })
+    }
+
+    fn three_inputs_data(n: usize) -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[0., 1.], [0., 100.], [-1., 1.]];
+        let xt = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(n);
+        let yt = three_inputs(&xt);
+        (xt, yt)
+    }
+
+    #[test]
+    fn test_identity_theta_groups_as_without_groups() {
+        // One group per column: the same model as without groups
+        let (xt, yt) = three_inputs_data(20);
+        let ds = Dataset::new(xt, yt);
+        let gp = Kriging::params().fit(&ds).expect("GP fit");
+        let grouped = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 2]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_abs_diff_eq!(grouped.theta(), gp.theta(), epsilon = 1e-12);
+        assert_abs_diff_eq!(grouped.likelihood(), gp.likelihood(), epsilon = 1e-12);
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            grouped.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-12
+        );
+        assert_eq!(grouped.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_theta_groups_tie_components() {
+        // Columns 0 and 2 share a theta component: with fixed values, the model
+        // is the one without groups where they have the same value
+        let (xt, yt) = three_inputs_data(20);
+        let ds = Dataset::new(xt, yt);
+        let grouped = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .theta_tuning(ThetaTuning::Fixed(array![0.7, 0.2]))
+            .fit(&ds)
+            .expect("GP fit");
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![0.7, 0.2, 0.7]))
+            .fit(&ds)
+            .expect("GP fit");
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            grouped.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(
+            grouped.predict_gradients(&x),
+            gp.predict_gradients(&x),
+            epsilon = 1e-10
+        );
+        // Optimized: one theta component per group, no PLS
+        let optimized = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(optimized.theta().len(), 2);
+        assert_eq!(optimized.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_unscaled_columns() {
+        // An unscaled column with theta t is a scaled one with theta t * std
+        let (xt, yt) = three_inputs_data(20);
+        let std1 = xt.column(1).std(1.);
+        let ds = Dataset::new(xt.clone(), yt.clone());
+        let unscaled = Kriging::params()
+            .unscaled_columns(&[1])
+            .theta_tuning(ThetaTuning::Fixed(array![2., 0.01, 1.]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(unscaled.xt_norm.std[1], 1.);
+        let mean1 = xt.column(1).mean().unwrap();
+        assert_abs_diff_eq!(
+            unscaled.xt_norm.data.column(1),
+            xt.column(1).mapv(|v| v - mean1),
+            epsilon = 1e-12
+        );
+        let scaled = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![2., 0.01 * std1, 1.]))
+            .fit(&ds)
+            .expect("GP fit");
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            unscaled.predict(&x).unwrap(),
+            scaled.predict(&x).unwrap(),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(
+            unscaled.predict_gradients(&x),
+            scaled.predict_gradients(&x),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_invalid_theta_groups_and_unscaled_columns() {
+        use linfa::ParamGuard;
+        let (xt, yt) = three_inputs_data(10);
+        let ds = Dataset::new(xt, yt);
+        // Exclusive with PLS, groups numbered from 0 with no gap, one theta
+        // initial value per group
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(1))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 2, 2]))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .theta_tuning(ThetaTuning::Fixed(array![1., 1., 1.]))
+                .check()
+                .is_err()
+        );
+        // One group per column, unscaled columns in range
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 1]))
+                .fit(&ds)
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .unscaled_columns(&[3])
+                .fit(&ds)
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_groups_save_load() {
+        // Training options are not saved: the model's weights and normalization
+        // hold them
+        let (xt, yt) = three_inputs_data(20);
+        let gp = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .unscaled_columns(&[1])
+            .fit(&Dataset::new(xt, yt))
+            .expect("GP fit");
+        let json = serde_json::to_string(&gp).unwrap();
+        assert!(!json.contains("theta_groups") && !json.contains("unscaled_columns"));
+        let loaded: GaussianProcess<f64, ConstantMean, SquaredExponentialCorr> =
+            serde_json::from_str(&json).unwrap();
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            loaded.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-12
+        );
+        assert_eq!(loaded.kpls_dim(), None);
+        assert_eq!(loaded.theta().len(), 2);
     }
 }

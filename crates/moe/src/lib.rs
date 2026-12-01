@@ -71,11 +71,20 @@
 //!                     .expect("MoE predictions");
 //! ```
 //!
-//! # Reference
+//! Hierarchical design spaces, where some variables are only included for some values
+//! of other variables, are described with [`DesignSpace`], and modeled with
+//! [`HierarchicalGpMixture`] which uses the algebraic kernel of Saves et al. (2026).
+//!
+//! # References
 //!
 //! Bettebghor, Dimitri, et al. [Surrogate modeling approximation using a mixture of
 //! experts based on EM joint estimation](https://hal.archives-ouvertes.fr/hal-01852300/document)
 //! Structural and multidisciplinary optimization 43.2 (2011): 243-259.
+//!
+//! Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+//! [Modeling hierarchical spaces: a review and unified framework for surrogate-based
+//! architecture design](https://doi.org/10.1007/s00158-026-04249-2).
+//! Structural and Multidisciplinary Optimization, 69, 65.
 //!
 #![warn(missing_docs)]
 #![warn(rustdoc::broken_intra_doc_links)]
@@ -89,6 +98,7 @@ mod types;
 
 mod affined_surrogate;
 mod algorithm;
+mod hierarchy;
 mod metrics;
 mod mixint;
 mod parameters;
@@ -105,6 +115,11 @@ pub use types::*;
 
 pub use affined_surrogate::*;
 pub use algorithm::*;
+pub use hierarchy::{
+    Condition, DesignSpace, HierarchicalGpMixture, HierarchicalGpMixtureParams,
+    HierarchicalGpMixtureValidParams, HierarchicalSampling, OrderRelation, Role, ValueConstraint,
+    Var, algebraic_kernel_unsupported_option,
+};
 pub use parameters::*;
 pub use persistence::{load_models, save_models, write_atomically};
 pub use xtypes::*;

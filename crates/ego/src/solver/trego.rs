@@ -20,6 +20,9 @@ use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
 use serde::{Serialize, de::DeserializeOwned};
 
+use super::configurations::{
+    continuous_meta_values, local_configuration_search, restricted_to_intervals,
+};
 use super::multistart::LocalLhsMultiStarter;
 use super::surrogate_set::SurrogateSet;
 
@@ -110,8 +113,19 @@ where
         // Optimize infill criterion
         let mut rng = new_state.take_rng().unwrap();
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
-        let multistarter =
-            LocalLhsMultiStarter::new(self.xlimits.clone(), xbest.to_owned(), max_dist, sub_rng);
+        // Hierarchical design space: continuous meta variables stay within the
+        // interval of the current best point, as its configuration
+        let xlimits = match &self.config.design_space {
+            Some(ds) => {
+                let xbest_folded = self
+                    .config
+                    .to_user_space(&xbest.view().insert_axis(Axis(0)));
+                let values = continuous_meta_values(ds, xbest_folded.row(0));
+                restricted_to_intervals(ds, &self.xlimits, &values)
+            }
+            None => self.xlimits.clone(),
+        };
+        let multistarter = LocalLhsMultiStarter::new(xlimits, xbest.to_owned(), max_dist, sub_rng);
 
         let viability_model = self.viability_model(&x_data, state.surrogate.x_fail.as_ref());
 
@@ -128,11 +142,30 @@ where
             None,
         );
 
-        let (infill_obj, x_opt) = search_solver.optimize_infill_criterion(
-            infill_optpb,
-            multistarter,
-            (xbest.to_owned(), ybest, cbest),
-        );
+        let current_best = (xbest.to_owned(), ybest, cbest);
+        let (infill_obj, x_opt) = match &self.config.design_space {
+            // Hierarchical design space: local search within the configuration
+            // of the current best point
+            Some(ds) => {
+                let xbest_folded = self
+                    .config
+                    .to_user_space(&xbest.view().insert_axis(Axis(0)));
+                let local_search = local_configuration_search(
+                    ds,
+                    &xbest,
+                    xbest_folded.row(0),
+                    Box::new(multistarter),
+                );
+                search_solver.optimize_infill_criterion_in_configurations(
+                    infill_optpb,
+                    vec![local_search],
+                    current_best,
+                )
+            }
+            None => {
+                search_solver.optimize_infill_criterion(infill_optpb, multistarter, current_best)
+            }
+        };
         // interrupted while optimizing: no point to evaluate, the iteration is dropped
         self.check_interrupted()?;
 

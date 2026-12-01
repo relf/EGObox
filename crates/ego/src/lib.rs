@@ -354,6 +354,9 @@
 //! * Mixture of experts and PLS dimension reduction is explained in \[[Bartoli2019](#Bartoli2019)\]
 //! * Parallel evaluation is available through the selection of a qei strategy. See in \[[Ginsbourger2010](#Ginsbourger2010)\]
 //! * Mixed integer approach is implemented using continuous relaxation. See \[[Garrido2018](#Garrido2018)\]
+//! * Hierarchical design spaces (decreed variables, value constraints, see `EgorBuilder::min_within_design_space`)
+//!   are handled by correcting points to valid ones, searching the infill within each configuration of the meta
+//!   variables, and using the algebraic kernel of hierarchical spaces. See \[[Saves2026](#Saves2026)\]
 //! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\]
 //! * CoEGO approach is implemented with CCBO setting where expensive evaluations are run after context vector update.
 //!   See \[[Zhan2024](#Zhan024)\] and \[[Pretsch2024](#Pretsch2024)\]
@@ -449,6 +452,10 @@
 //! [Single- and multiobjective evolutionary optimization assisted by Gaussian random field metamodels](https://doi.org/10.1109/TEVC.2005.859463).
 //! IEEE Transactions on Evolutionary Computation, 10(4), 421–439.
 //!
+//! \[<a id="Saves2026">Saves2026</a>\]: Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+//! [Modeling hierarchical spaces: a review and unified framework for surrogate-based architecture design](https://doi.org/10.1007/s00158-026-04249-2).
+//! Structural and Multidisciplinary Optimization, 69, 65.
+//!
 //! smtorg. (2018). Surrogate modeling toolbox. In [GitHub repository](https://github.com/SMTOrg/smt)
 //!
 #![warn(missing_docs)]
@@ -473,7 +480,7 @@ pub use crate::utils::{
     EGOBOX_LOG, EGOR_USE_GP_VAR_PORTFOLIO, HotStartMode, find_best_result_index,
     find_compromise_index, find_pareto_front_indices, load_gp_models,
 };
-pub use egobox_moe::{CorrelationSpec, ParamTuning, RegressionSpec, ThetaOptimizer};
+pub use egobox_moe::{CorrelationSpec, DesignSpace, ParamTuning, RegressionSpec, ThetaOptimizer};
 
 mod moo;
 mod optimizers;

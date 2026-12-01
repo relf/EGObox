@@ -276,6 +276,9 @@ where
         builder.set_noise_ratio(self.config.gp.noise_ratio.clone());
         builder.set_theta_optimizer(self.config.gp.theta_optimizer);
         builder.set_cancellation(self.cancellation.clone());
+        // With a hierarchical design space, the algebraic kernel when the GP
+        // options allow it (see `ValidEgorConfig::check`)
+        builder.set_design_space(self.config.design_space.clone());
         builder
     }
 

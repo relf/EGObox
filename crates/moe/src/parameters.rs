@@ -143,6 +143,14 @@ pub struct GpMixtureValidParams<F: Float> {
     /// Request to stop the training early (run-time hook, not serialized)
     #[serde(skip)]
     cancellation: Cancellation,
+    /// Groups of input columns sharing one theta in full GP experts
+    /// (training option, its effect is saved in the experts)
+    #[serde(skip)]
+    theta_groups: Option<Vec<usize>>,
+    /// Input columns centered but not scaled in full GP experts
+    /// (training option, its effect is saved in the experts)
+    #[serde(skip)]
+    unscaled_columns: Vec<usize>,
 }
 
 impl<F: Float> Default for GpMixtureValidParams<F> {
@@ -163,6 +171,8 @@ impl<F: Float> Default for GpMixtureValidParams<F> {
             gmx: None,
             rng: Xoshiro256Plus::from_entropy(),
             cancellation: Cancellation::default(),
+            theta_groups: None,
+            unscaled_columns: vec![],
         }
     }
 }
@@ -247,6 +257,16 @@ impl<F: Float> GpMixtureValidParams<F> {
     /// The request to stop the training early
     pub fn cancellation(&self) -> &Cancellation {
         &self.cancellation
+    }
+
+    /// The groups of input columns sharing one theta in full GP experts
+    pub fn theta_groups(&self) -> Option<&[usize]> {
+        self.theta_groups.as_deref()
+    }
+
+    /// The input columns centered but not scaled in full GP experts
+    pub fn unscaled_columns(&self) -> &[usize] {
+        &self.unscaled_columns
     }
 }
 
@@ -361,6 +381,22 @@ impl<F: Float> GpMixtureParams<F> {
     /// (wrapped in [`MoeError::GpError`](crate::MoeError::GpError))
     pub fn cancellation(mut self, cancellation: Cancellation) -> Self {
         self.0.cancellation = cancellation;
+        self
+    }
+
+    /// Sets groups of input columns sharing one theta in full GP experts
+    /// (see [GpParams::theta_groups](egobox_gp::GpParams::theta_groups)).
+    /// Not used by sparse GP experts.
+    pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
+        self.0.theta_groups = groups;
+        self
+    }
+
+    /// Sets input columns centered but not scaled in full GP experts
+    /// (see [GpParams::unscaled_columns](egobox_gp::GpParams::unscaled_columns)).
+    /// Not used by sparse GP experts.
+    pub fn unscaled_columns(mut self, columns: &[usize]) -> Self {
+        self.0.unscaled_columns = columns.to_vec();
         self
     }
 
