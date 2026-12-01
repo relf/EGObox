@@ -531,3 +531,86 @@ Rule of thumb:
 - TS is rejected (`ValueError`) with `trego`, `coego_n_coop`, `cstr_infill`, `feasible_infill_strategy`,
   `FailsafeStrategy.VIABILITY` or `GpConfig(n_clusters != 1)`.
 - Avoid it in high dimension: the candidate set (`min(100 * d, 1000)` points) gets sparse.
+
+## Recipe 14: Hierarchical (Conditional) Variables
+
+Use when:
+
+- some variables only exist for some values of others, e.g. the number of units of a layer only
+  exists with enough layers, or the hyperparameters of an optimizer only with that optimizer
+- some combinations of discrete values are not allowed
+
+Suggested setup:
+
+```python
+radius = egx.XSpec(egx.XType.FLOAT, [0.5, 2.0])
+ds = egx.DesignSpace(
+    [egx.XSpec(egx.XType.INT, [0, 2]), radius, radius],
+    names=["motors", "radius_1", "radius_2"],
+)
+ds.decreed_var("radius_1", "motors", [1, 2])
+ds.decreed_var("radius_2", "motors", [2])
+
+optim = egx.Egor(ds, seed=42)  # the DesignSpace in place of xspecs
+res = optim.minimize(fun, max_iters=30)
+```
+
+Why it helps:
+
+- `fun` is only evaluated at valid points: excluded variables are set to a default value and
+  forbidden combinations (`forbid`) are never proposed, so no evaluation is wasted on duplicates
+  of the same configuration.
+- The infill criterion is optimized within each configuration of the meta variables.
+- With decreed variables, the GP uses the algebraic kernel of hierarchical spaces: an excluded
+  variable does not bias the correlation as the imputed default value would.
+
+Rule of thumb:
+
+- Check the declarations first: `ds.n_valid()` gives the number of valid configurations and
+  `ds.to_dot()` the role graph (Graphviz); `ds.correct(x)` shows which variables a point includes.
+- Keep the default GP configuration (squared exponential, one cluster, no `kpls_dim`): other settings
+  fall back to the mixed-integer GP trained on corrected points, without the hierarchical kernel.
+- `coego_n_coop` is rejected with a `DesignSpace`.
+- A design space declared with SMT (or an adsg-core graph) is converted with `egx.from_smt(smt_ds)`.
+- See the [DesignSpace API](../python-api#designspace) and the
+  [hierarchical example](https://github.com/relf/EGObox/blob/master/python/examples/hierarchical_mlp.py).
+
+## Recipe 15: Gradient-Based L-BFGS-B Optimizers
+
+Use when:
+
+- you want to try a gradient-based optimizer for the GP hyperparameters or the infill criterion
+  (opt-in: COBYLA remains the default for both)
+
+Suggested setup:
+
+```python
+gp_cfg = egx.GpConfig(theta_optimizer=egx.ThetaOptimizer.LBFGSB)
+
+optim = egx.Egor(
+    xspecs,
+    gp_config=gp_cfg,
+    n_cstr=2,
+    cstr_infill=True,  # required by LBFGSB infill with constraints
+    infill_optimizer=egx.InfillOptimizer.LBFGSB,
+)
+res = optim.minimize(fun, max_iters=30, seed=42)
+```
+
+Why it helps:
+
+- Both use the analytic gradient: of the likelihood for the GP hyperparameters, of the infill
+  criterion for the infill optimization.
+- The L-BFGS-B hyperparameters training takes about the COBYLA time and usually reaches a higher
+  likelihood.
+
+Rule of thumb:
+
+- A higher likelihood does not always give a better surrogate with few training points: on Egor
+  benchmarks `ThetaOptimizer.LBFGSB` is mostly neutral, and worse on Styblinski-Tang 20D. Compare it
+  with the default on your problem, with at least two seeds.
+- `InfillOptimizer.LBFGSB` handles bound constraints only: with constraint surrogates it requires
+  `cstr_infill=True` (constraints are taken into account by the probability of feasibility), and it
+  is rejected (`ValueError`) with function constraints (`fcstrs`) or `FailsafeStrategy.VIABILITY`.
+  Use `InfillOptimizer.SLSQP` in these cases.
+- Sparse GPs keep COBYLA.

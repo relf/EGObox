@@ -9,7 +9,7 @@ Rust toolbox for Efficient Global Optimization method (arguably the most well-kn
 
 **EGObox** is twofold:
 
-1. for end-users: a [Python module](https://pypi.org/project/egobox/), the Python binding of the optimizer named **`Egor`** and the surrogate model **`Gpx`**, mixture of Gaussian processes, written in Rust.
+1. for end-users: a [Python module](https://pypi.org/project/egobox/), the Python binding of the optimizer named **`Egor`** and the surrogate model **`Gpx`**, mixture of Gaussian processes, written in Rust. Both handle continuous, discrete and hierarchical design spaces (variables included only for some values of others).
 2. for developers: a set of [Rust crates](https://github.com/relf/EGObox/tree/master/crates) useful to use or implement bayesian optimization (EGO-like) algorithms.
 
 ## Content
