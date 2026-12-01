@@ -2,6 +2,8 @@
 # Egobox demo: Multi-objective optimization of ZDT1 with Belfegor
 # =====================================================
 
+import os
+
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
@@ -44,12 +46,17 @@ print(f"Status {res.status.exit} in {res.status.elapsed_time}s")
 # Plot the front approximation against the true front
 # -----------------------------------------------------
 f1 = np.linspace(0.0, 1.0, 100)
+fig = plt.figure(figsize=(7, 5))
 plt.plot(f1, 1.0 - np.sqrt(f1), "k--", label="true front")
 plt.plot(res.y_doe[:, 0], res.y_doe[:, 1], ".", color="grey", label="evaluations")
 plt.plot(res.y_pareto[:, 0], res.y_pareto[:, 1], "o", label="Pareto front")
 plt.plot(res.y_opt[0], res.y_opt[1], "r*", markersize=12, label="compromise")
 plt.xlabel("f1")
 plt.ylabel("f2")
-plt.legend()
+plt.ylim(-0.05, 2.0)  # zoom on the front, far from most DOE points
+plt.legend(loc="upper right")
 plt.title("ZDT1 optimized with Belfegor")
 plt.show()
+
+os.makedirs("examples_out", exist_ok=True)
+fig.savefig("examples_out/zdt1.png", dpi=150)
