@@ -42,6 +42,36 @@ Best point (x*): [ 0.00415341 -0.00058284]
 Optimization f=[-5.50853583e+00  8.65985077e-04  3.83913510e-04] at [2.32948272 3.17905311]
 ```
 
+### Hierarchical design space: [MLP tuning](https://github.com/relf/EGObox/blob/master/python/examples/hierarchical_mlp.py)
+
+Some hyperparameters only exist for some values of others, see [DesignSpace](../python-api#designspace)
+and the [hierarchical tutorial](../tutorials).
+
+```python
+{{ < include_code 
+    url="https://raw.githubusercontent.com/relf/EGObox/master/python/examples/hierarchical_mlp.py" 
+    lang="python" /> 
+}}
+```
+
+```bash
+2250 declared configurations, 207 valid
+Minimum loss 0.0003 at
+       learning_rate: 0.2
+          activation: 1
+           optimizer: 1
+               decay: 0 (excluded)
+        power_update: 0 (excluded)
+       average_start: 0 (excluded)
+   running_average_1: 0.888
+   running_average_2: 0.89
+ numerical_stability: 0.104
+              layers: 2
+             units_1: 45
+             units_2: 45
+             units_3: 25 (excluded)
+```
+
 ## Surrogate modeling with _Gpx_
 
 ### Simple surrogate model: [Kriging](https://github.com/relf/EGObox/blob/master/python/examples/kriging.py)
