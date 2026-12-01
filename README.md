@@ -124,9 +124,11 @@ On `moe` and `ego`, `blas` enables the feature on `gp`, where the GP linear alge
 #### Optimizers
 
 [Basin](https://basin.rs) pure Rust optimizers are used: COBYLA for GP hyperparameters training (`gp`, `moe`)
-and COBYLA/SLSQP for infill criterion optimization (`ego`), which also uses Basin to execute the EGO loop.
+and COBYLA/SLSQP for infill criterion optimization (`ego`), which also uses Basin to execute the EGO loop and
+save its hot start checkpoints. L-BFGS-B, using analytic gradients, can be selected instead for both
+(`ThetaOptimizer::Lbfgsb`, `InfillOptimizer::Lbfgsb`).
 The `c-cobyla` and `c-slsqp` features, which selected the C-ported NLopt optimizers instead, are removed since
-`egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0. See [Basin integration](doc/basin.md) for checkpoint behavior and reproducible comparisons.
+`egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0.
 
 ### Examples
 
