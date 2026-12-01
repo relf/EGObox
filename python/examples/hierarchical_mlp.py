@@ -10,9 +10,16 @@ See Saves et al. (2026), Modeling hierarchical spaces: a review and unified
 framework for surrogate-based architecture design, SMO 69:65.
 """
 
+import os
+
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 
 import egobox as egx
+
+# Comment out the following line to display the plot in a window
+matplotlib.use("Agg")
 
 ASGD, ADAM = 0, 1  # category indices of the "optimizer" ENUM variable
 
@@ -79,10 +86,27 @@ def mlp_loss(x: np.ndarray) -> np.ndarray:
     return loss.reshape(-1, 1)
 
 
-egor = egx.Egor(ds, n_doe=30, seed=42)
+n_doe = 30
+egor = egx.Egor(ds, n_doe=n_doe, seed=42)
 res = egor.minimize(mlp_loss, max_iters=15)
 
 print(f"Minimum loss {res.y_opt[0]:.4f} at")
 _, included = ds.correct(res.x_opt.reshape(1, -1))
 for name, value, inc in zip(ds.names, res.x_opt, included[0]):
     print(f"{name:>20}: {value:.3g}{'' if inc else ' (excluded)'}")
+
+# Convergence: best loss so far along the evaluations
+y = res.y_doe[:, 0]
+fig = plt.figure(figsize=(7, 4.5))
+plt.plot(np.minimum.accumulate(y), label="best so far")
+plt.plot(y, ".", alpha=0.5, label="evaluations")
+plt.axvline(n_doe - 0.5, color="gray", linestyle="--", label="end of the initial DOE")
+plt.yscale("log")
+plt.title("MLP tuning over a hierarchical design space")
+plt.xlabel("evaluation")
+plt.ylabel("loss")
+plt.legend()
+plt.show()
+
+os.makedirs("examples_out", exist_ok=True)
+fig.savefig("examples_out/hierarchical_mlp.png", dpi=150)

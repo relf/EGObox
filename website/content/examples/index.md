@@ -72,6 +72,8 @@ Minimum loss 0.0003 at
              units_3: 25 (excluded)
 ```
 
+![Hierarchical MLP optimization convergence](img/hierarchical_mlp.png)
+
 ## Surrogate modeling with _Gpx_
 
 ### Simple surrogate model: [Kriging](https://github.com/relf/EGObox/blob/master/python/examples/kriging.py)
