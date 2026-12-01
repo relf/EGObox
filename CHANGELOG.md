@@ -1,7 +1,35 @@
 # Changes
 
-## Unreleased
+## Version 1.2.0 - 01/12/2026
 
+This release brings hierarchical design spaces, where some variables are only included for some values of others,
+to `Egor` and `Gpx`, an exact Thompson Sampling infill strategy, and opt-in L-BFGS-B optimizers of the GP
+hyperparameters and of the infill criterion. The Python API changes are additive; breaking changes are Rust only
+(crates: `egobox-ego` 0.45.0, `egobox-moe` 0.39.0, `egobox-gp` 0.39.0, `egobox-gpx` 0.8.0, `egobox-doe` 0.35.2
+unchanged). Binary GP model files and hot start checkpoints of 1.1.0 no longer load. See
+[release notes](doc/release-notes-1.2.0.md) for details.
+
+* **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
+  1.1.0 or earlier no longer load: `theta_optimizer` and `feasibility_first` are now saved with the configuration,
+  and a resumed run uses the checkpointed values like the other settings. JSON GP model files still load, with
+  COBYLA and `feasibility_first = false`
+  by @relf in <https://github.com/relf/EGObox/pull/580>
+* **Behaviour change**: `Egor` default theta bounds are `[1e-2, 1e1]` whatever the dimension. From 10
+  inputs upwards, they depended on the dimension (Appriou et al. 2024) with no benefit in paired benchmarks, the
+  fixed bounds doing better on Michalewicz 10D/20D, Rosenbrock and Ackley. Results with the default settings are
+  unchanged below 10 inputs. With `NbClusters::Auto`, the configured theta init and bounds are now used instead of
+  the GP defaults, and the theta init is clamped within the bounds. With about 100 inputs or more, a higher lower
+  bound such as `2e-2` may do better (`GpConfig(theta_bounds=...)`). Breaking change (`egobox-gp` 0.39.0):
+  `CorrelationModel::theta_influence_factors` is removed
+  by @relf in <https://github.com/relf/EGObox/pull/563>
+* **Breaking changes** (Rust crates `egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0, `egobox-gpx`
+  0.8.0): the `c-cobyla` and `c-slsqp` features (C-ported NLopt optimizers), deprecated in 1.1.0, are removed
+  from these crates and from the Python package build. The Basin optimizers, used by default since 0.38.0, are
+  the only ones
+  by @relf in <https://github.com/relf/EGObox/pull/575>
+* **Deprecation** (`egobox-gp`): `GP_COBYLA_MIN_EVAL` and `GP_COBYLA_MAX_EVAL` are renamed
+  `GP_OPTIM_MIN_EVAL` and `GP_OPTIM_MAX_EVAL` as they bound the evaluations budget of every GP hyperparameters optimizer. The former names are deprecated
+  by @relf in <https://github.com/relf/EGObox/pull/580>
 * Hierarchical design spaces (Saves et al. 2026, Modeling hierarchical spaces: a review and unified framework for
   surrogate-based architecture design, SMO 69:65, <https://doi.org/10.1007/s00158-026-04249-2>), where some
   variables are only included for some values of others. `egobox-moe`: `DesignSpace`, with variables given by name
@@ -24,16 +52,7 @@
   `sampling()`, and `from_smt()` converting a design space declared with SMT (`smt.design_space`,
   `smt_design_space_ext`) or an adsg-core graph. Without a design space, `Egor` and `Gpx` are unchanged. See
   `doc/hierarchical-design-space-roadmap.md` for the design and the remaining optional steps
-
-* Mixture of experts with a single cluster and smooth recombination (Egor's default): the gradients of the
-  predicted values and variances are no longer NaN away from the training points. The derivative of the constant
-  cluster probability was computed from the gaussian mixture densities, which underflow there (0/0), e.g. with
-  fewer training points than dimensions, giving NaN gradients to the infill criterion optimizer
-* Cargo manifests: unused dependencies removed (`env_logger` and `ndarray-npy` in `egobox-moe`, `typetag` in
-  `egobox-gp`, `argmin_testfunctions` in the Python bindings), `clap` (`egobox-ego` examples) and `ndarray-npy`
-  (`egobox-gp` tests and benches) moved to dev-dependencies, unused `workspace.package` fields and the `homepage`
-  fields redundant with `repository` removed.
-  Breaking change (`egobox-gp`): the implicit `typetag` feature is removed (no effect, `typetag` was not used)
+  by @relf in <https://github.com/relf/EGObox/pull/601>
 * Thompson Sampling infill strategy: `InfillStrategy::TS` (Python `InfillStrategy.TS`), exact on a discrete
   candidate set. At each iteration, joint samples of the surrogates posterior are drawn on a candidate set (a LHS of
   the domain completed with points around the best point, `ThompsonSampling::candidates`, `min(100 * nx, 1000)` by
@@ -51,25 +70,7 @@
   `EgorConfig::infill_criterion(Box::new(ThompsonSampling::default().draws(n).candidates(m)))`: they are saved
   with the criterion, the configuration layout of hot start checkpoints is unchanged.
   Breaking change (`egobox-ego`): new `InfillStrategy` variant
-* Mixed-integer optimization: points to evaluate are projected on discrete values before being added, so that a
-  discrete configuration already evaluated, or selected twice in a batch, is not evaluated again (all infill
-  strategies, TREGO local steps). It happened with WB2/WB2S, whose mean term does not vanish at evaluated points,
-  and with the GP variance portfolio, whose members are also made distinct before being selected
-* GP variance portfolio: with the `Imputation` failsafe strategy, points are selected from the portfolio among
-  the points found by the infill optimizations instead of the imputed failed points of the initial DOE
-* GP variance portfolio (`use_gp_var_portfolio` runtime flag): points are selected from the portfolio by clustering
-  them in the unit hypercube with a DBSCAN tolerance adapted to their spreading (1.1 times the median nearest
-  neighbor distance, within [0.15, 0.45]) instead of `sqrt(dim)` in the original space, which mostly gave one
-  cluster. Isolated points are kept, each cluster is represented by its point of best infill value, and at most
-  the 3 best points are added per iteration
-* L-BFGS-B infill optimizer: `InfillOptimizer::Lbfgsb` (Python `InfillOptimizer.LBFGSB`) optimizes the infill
-  criterion with the L-BFGS-B solver of basin and the analytic gradient of the criterion. Opt-in, handling bound
-  constraints only: with constraints, it requires the constrained infill criterion (`cstr_infill`) where constraint
-  surrogates are taken into account through the probability of feasibility. Configurations with function
-  constraints, the `Viability` failsafe strategy or with constraints but without `cstr_infill` are rejected
-  (`InvalidConfigError`, Python `ValueError`).
-  The TREGO local posterior mean search, which handles constraint surrogates as optimizer constraints, uses SLSQP
-  instead. Breaking change (`egobox-ego` 0.45.0): new `InfillOptimizer` variant
+  by @relf in <https://github.com/relf/EGObox/pull/584>
 * L-BFGS-B optimizer of GP hyperparameters: `ThetaOptimizer::Lbfgsb` (Python `ThetaOptimizer.LBFGSB`) maximizes
   the likelihood wrt theta, and the noise ratio when estimated, with the L-BFGS-B solver of basin and the analytic
   gradient of the likelihood (squared exponential, absolute exponential and Matern kernels). Opt-in, COBYLA remains
@@ -78,27 +79,54 @@
   budget, an evaluation also computing the gradient, and steps of at most half a decade per hyperparameter: it
   trains in about the COBYLA time and reaches a likelihood at least as high on the `theta_optimizer` bench. Sparse
   GPs keep COBYLA. The optimizer is saved with GP models and in hot start checkpoints
-* `egobox-gp`: `GP_COBYLA_MIN_EVAL` and `GP_COBYLA_MAX_EVAL` are renamed `GP_OPTIM_MIN_EVAL` and `GP_OPTIM_MAX_EVAL`
-  as they bound the evaluations budget of every GP hyperparameters optimizer. The former names are deprecated
-* **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
-  1.1.0 or earlier no longer load: `theta_optimizer` and `feasibility_first` are now saved with the configuration,
-  and a resumed run uses the checkpointed values like the other settings. JSON GP model files still load, with
-  COBYLA and `feasibility_first = false`
+  by @relf in <https://github.com/relf/EGObox/pull/580>
+* L-BFGS-B infill optimizer: `InfillOptimizer::Lbfgsb` (Python `InfillOptimizer.LBFGSB`) optimizes the infill
+  criterion with the L-BFGS-B solver of basin and the analytic gradient of the criterion. Opt-in, handling bound
+  constraints only: with constraints, it requires the constrained infill criterion (`cstr_infill`) where constraint
+  surrogates are taken into account through the probability of feasibility. Configurations with function
+  constraints, the `Viability` failsafe strategy or with constraints but without `cstr_infill` are rejected
+  (`InvalidConfigError`, Python `ValueError`).
+  The TREGO local posterior mean search, which handles constraint surrogates as optimizer constraints, uses SLSQP
+  instead. Breaking change (`egobox-ego` 0.45.0): new `InfillOptimizer` variant
+  by @relf in <https://github.com/relf/EGObox/pull/582>
+* GP variance portfolio (`use_gp_var_portfolio` runtime flag): points are selected from the portfolio by clustering
+  them in the unit hypercube with a DBSCAN tolerance adapted to their spreading (1.1 times the median nearest
+  neighbor distance, within [0.15, 0.45]) instead of `sqrt(dim)` in the original space, which mostly gave one
+  cluster. Isolated points are kept, each cluster is represented by its point of best infill value, and at most
+  the 3 best points are added per iteration
+  by @relf in <https://github.com/relf/EGObox/pull/583>
+* GP variance portfolio: with the `Imputation` failsafe strategy, points are selected from the portfolio among
+  the points found by the infill optimizations instead of the imputed failed points of the initial DOE
+  by @relf in <https://github.com/relf/EGObox/pull/584>
+* Mixed-integer optimization: points to evaluate are projected on discrete values before being added, so that a
+  discrete configuration already evaluated, or selected twice in a batch, is not evaluated again (all infill
+  strategies, TREGO local steps). It happened with WB2/WB2S, whose mean term does not vanish at evaluated points,
+  and with the GP variance portfolio, whose members are also made distinct before being selected
+  by @relf in <https://github.com/relf/EGObox/pull/584>
+* Mixture of experts with a single cluster and smooth recombination (Egor's default): the gradients of the
+  predicted values and variances are no longer NaN away from the training points. The derivative of the constant
+  cluster probability was computed from the gaussian mixture densities, which underflow there (0/0), e.g. with
+  fewer training points than dimensions, giving NaN gradients to the infill criterion optimizer
+  by @relf in <https://github.com/relf/EGObox/pull/594>
 * Binary GP model files (`.bin`, `save()`, Python `Gpx.save()`, `Egor` GP files, `gpx fit`) are encoded with
   postcard, as Basin checkpoints, instead of the unmaintained bincode. Breaking change (`egobox-moe` 0.39.0,
   `egobox-ego` 0.45.0): `MoeError` and `EgoError` `SaveBinaryError` and `LoadBinaryError` hold a `postcard::Error`
-* **Breaking changes** (Rust crates `egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0, `egobox-gpx`
-  0.8.0): the `c-cobyla` and `c-slsqp` features (C-ported NLopt optimizers), deprecated in 1.1.0, are removed
-  from these crates and from the Python package build. The Basin optimizers, used by default since 0.38.0, are
-  the only ones
-* `blas` feature confined to `egobox-gp` linear algebra:
+  by @relf in <https://github.com/relf/EGObox/pull/581>
+* `blas` feature confined to `egobox-gp` linear algebra by @relf in <https://github.com/relf/EGObox/pull/577>:
   * Fix: `blas` on `egobox-moe` and `egobox-ego` did not enable it on `egobox-gp`, so GP training used the pure
     Rust backend unless `egobox-gp/blas` was also requested; it is now forwarded
   * Breaking change (`egobox-moe` 0.39.0): `MoeError::LinalgBlasError` is removed, the Gaussian mixture uses
     `linfa-linalg` with either backend. GP LAPACK errors are reported as `MoeError::GpError`
   * `egobox-moe` and `egobox-ego` no longer depend on `ndarray-linalg`
+* Cargo manifests: unused dependencies removed (`env_logger` and `ndarray-npy` in `egobox-moe`, `typetag` in
+  `egobox-gp`, `argmin_testfunctions` in the Python bindings), `clap` (`egobox-ego` examples) and `ndarray-npy`
+  (`egobox-gp` tests and benches) moved to dev-dependencies, unused `workspace.package` fields and the `homepage`
+  fields redundant with `repository` removed.
+  Breaking change (`egobox-gp`): the implicit `typetag` feature is removed (no effect, `typetag` was not used)
+  by @relf in <https://github.com/relf/EGObox/pull/585>
 * Update dependencies: `linfa` 0.9 (`linfa-pls`, `linfa-clustering`), PyO3 0.30 and `numpy` 0.30, `basin` 3.5.
   `ndarray` stays at 0.16
+  by @relf in <https://github.com/relf/EGObox/pull/581>
 
 ## Version 1.1.0 - 19/11/2026
 
