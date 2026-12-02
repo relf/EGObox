@@ -52,8 +52,8 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 ///     With a hierarchical DesignSpace which has decreed variables, points are corrected
 ///     (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
-///     spaces, with one theta per variable: it requires the squared exponential correlation
-///     only, one cluster and no kpls_dim (ValueError is raised at fit otherwise). Without
+///     spaces, with one theta per variable and any correlation: it requires one cluster and
+///     no kpls_dim (ValueError is raised at fit otherwise). Without
 ///     decreed variables, all variables are always included and the mixture is the same as
 ///     with the variable specifications.
 /// regr_spec : int

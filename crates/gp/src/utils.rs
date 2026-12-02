@@ -169,6 +169,44 @@ pub fn differences<F: Float>(
     x.to_owned() - y
 }
 
+/// Euclidean norms of the differences `d` (n, nx) over each group of columns,
+/// `groups[j]` being the group of column `j` (groups numbered from 0 with no gap):
+/// returns a (n, n_groups) array
+pub(crate) fn group_distances<F: Float>(
+    d: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    groups: &[usize],
+) -> Array2<F> {
+    let mut dist: Array2<F> = Array2::zeros((d.nrows(), crate::parameters::n_groups(groups)));
+    for (j, &g) in groups.iter().enumerate() {
+        let mut col = dist.column_mut(g);
+        col.zip_mut_with(&d.column(j), |s, &v| *s += v * v);
+    }
+    dist.mapv_inplace(|v| v.sqrt());
+    dist
+}
+
+/// Derivatives (n, nx) of a function of the group distances `dist` (n, n_groups)
+/// of the differences `d` (n, nx) (see [`group_distances`]) wrt the differences,
+/// given its derivatives `jac_dist` (n, n_groups) wrt the group distances:
+/// `d_j / dist_g` times the derivative wrt `dist_g` where `g` is the group of
+/// column `j`, 0 when `dist_g` is 0
+pub(crate) fn group_jacobian<F: Float>(
+    jac_dist: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    d: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    dist: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    groups: &[usize],
+) -> Array2<F> {
+    Array2::from_shape_fn(d.raw_dim(), |(i, j)| {
+        let g = groups[j];
+        let dist_g = dist[[i, g]];
+        if dist_g > F::zero() {
+            jac_dist[[i, g]] * d[[i, j]] / dist_g
+        } else {
+            F::zero()
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

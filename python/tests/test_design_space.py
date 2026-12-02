@@ -360,9 +360,21 @@ class TestGpxDesignSpace(unittest.TestCase):
             updated.predict(x_new), motors(x_new).ravel(), atol=1e-6
         )
 
+    def test_any_correlation(self):
+        for corr_spec in [
+            egx.CorrelationSpec.ABSOLUTE_EXPONENTIAL,
+            egx.CorrelationSpec.MATERN32,
+            egx.CorrelationSpec.MATERN52,
+        ]:
+            gpx = egx.Gpx.builder(self.ds, corr_spec=corr_spec, seed=0).fit(
+                self.xt, self.yt
+            )
+            self.assertTrue(str(gpx).startswith("HierarchicalMixture"))
+            self.assertEqual(gpx.thetas.shape, (1, 3))
+            np.testing.assert_allclose(gpx.predict(self.xt), self.yt, atol=1e-6)
+
     def test_unsupported_options(self):
         for options in [
-            {"corr_spec": egx.CorrelationSpec.MATERN52},
             {"kpls_dim": 1},
             {"n_clusters": 2},
         ]:

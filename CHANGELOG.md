@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+* Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
+  absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
+  Only several clusters, KPLS and sparse GPs still fall back to the mixed-integer GP trained on corrected points.
+  `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
+  `GpParams::theta_groups`, whatever the model (it was column by column, which only the squared exponential one
+  combines Euclidean-wise). `algebraic_kernel_unsupported_option` keeps its signature, its correlation argument
+  being ignored
+* **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
+  1.2.0 or earlier no longer load: GP models now save their theta groups (`GpParams::theta_groups`), needed to
+  predict. JSON GP model files still load, hierarchical models of 1.2.0 included, and predict the same
+
 ## Version 1.2.0 - 01/12/2026
 
 This release brings hierarchical design spaces, where some variables are only included for some values of others,

@@ -4,8 +4,8 @@
 
 use egobox_doe::{Lhs, SamplingMethod};
 use egobox_ego::{
-    CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, HotStartMode,
-    InfillOptimizer, XType,
+    CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, GpConfig,
+    HotStartMode, InfillOptimizer, XType,
 };
 use egobox_moe::{HierarchicalSampling, as_continuous_limits};
 use ndarray::{Array2, ArrayView2, Zip, array};
@@ -317,7 +317,7 @@ fn test_hot_start_keeps_the_design_space() {
 
 #[test]
 fn test_surrogate_kind() {
-    let kind = |ds: &DesignSpace, correlation_spec: CorrelationSpec, tag: &str| {
+    let kind = |ds: &DesignSpace, gp_config: &dyn Fn(GpConfig) -> GpConfig, tag: &str| {
         let outdir = std::env::temp_dir().join(format!(
             "egobox-hierarchical-kind-{}-{tag}",
             std::process::id(),
@@ -330,7 +330,7 @@ fn test_surrogate_kind() {
                     .max_iters(1)
                     .seed(0)
                     .outdir(outdir.clone())
-                    .configure_gp(|gp| gp.correlation_spec(correlation_spec))
+                    .configure_gp(gp_config)
             })
             .min_within_design_space(ds)
             .expect("Egor configured")
@@ -340,14 +340,18 @@ fn test_surrogate_kind() {
         let _ = std::fs::remove_dir_all(&outdir);
         models[0].to_string()
     };
-    let se = CorrelationSpec::SQUAREDEXPONENTIAL;
-    // The algebraic kernel by default, imputation when the options don't allow it
+    let se = |gp: GpConfig| gp.correlation_spec(CorrelationSpec::SQUAREDEXPONENTIAL);
+    let matern = |gp: GpConfig| gp.correlation_spec(CorrelationSpec::MATERN52);
+    let kpls = |gp: GpConfig| gp.kpls_dim(Some(1));
+    // The algebraic kernel with any correlation model, imputation when the
+    // options don't allow it
     let ds = motors_space();
-    assert!(kind(&ds, se, "se").starts_with("Hierarchical"));
-    assert!(kind(&ds, CorrelationSpec::MATERN52, "matern").starts_with("MixInt"));
+    assert!(kind(&ds, &se, "se").starts_with("Hierarchical"));
+    assert!(kind(&ds, &matern, "matern").starts_with("Hierarchical"));
+    assert!(kind(&ds, &kpls, "kpls").starts_with("MixInt"));
     // Without decreed variables, the mixed-integer model
     let ds = DesignSpace::new(ds.xtypes());
-    assert!(kind(&ds, se, "neutral").starts_with("MixInt"));
+    assert!(kind(&ds, &se, "neutral").starts_with("MixInt"));
 }
 
 /// Pressures with `p_min <= p_input <= p_max` (Fig. 6 of the reference)

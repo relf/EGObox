@@ -687,7 +687,7 @@ class Egor:
         excluded variables at their default value, value constraints satisfied (see
         `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
         GP models use the algebraic kernel of hierarchical spaces when the GP configuration
-        allows it (squared exponential correlation only, one cluster, no kpls_dim), otherwise
+        allows it (one cluster, no kpls_dim, any correlation), otherwise
         they are trained on the corrected points, as without decreed variables.
         CoEGO (`coego_n_coop`) is not supported.
     gp_config : GpConfig or dict, optional
@@ -1254,8 +1254,8 @@ class GpMix:
     
         With a hierarchical DesignSpace which has decreed variables, points are corrected
         (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
-        spaces, with one theta per variable: it requires the squared exponential correlation
-        only, one cluster and no kpls_dim (ValueError is raised at fit otherwise). Without
+        spaces, with one theta per variable and any correlation: it requires one cluster and
+        no kpls_dim (ValueError is raised at fit otherwise). Without
         decreed variables, all variables are always included and the mixture is the same as
         with the variable specifications.
     regr_spec : int
