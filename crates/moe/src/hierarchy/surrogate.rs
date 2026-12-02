@@ -22,23 +22,17 @@ use serde::{Deserialize, Serialize};
 /// GP options which prevent the algebraic kernel of [`HierarchicalGpMixture`],
 /// if any.
 ///
-/// The algebraic kernel requires full GP experts with the squared exponential
-/// correlation only, a single cluster, and no PLS dimension reduction:
-/// - absolute exponential and Matérn correlations apply theta column by column,
-///   so that the distance between an included and an excluded value would
-///   depend on the included value;
-/// - PLS mixes the embedding columns of different variables.
+/// The algebraic kernel requires full GP experts, a single cluster, and no PLS
+/// dimension reduction, which mixes the embedding columns of different
+/// variables. Every correlation model is supported: the `_correlation_spec`
+/// argument is kept for compatibility and ignored.
 pub fn algebraic_kernel_unsupported_option(
-    correlation_spec: CorrelationSpec,
+    _correlation_spec: CorrelationSpec,
     n_clusters: &NbClusters,
     kpls_dim: Option<usize>,
     gp_type: &GpType<f64>,
 ) -> Option<String> {
-    if correlation_spec != CorrelationSpec::SQUAREDEXPONENTIAL {
-        Some(format!(
-            "correlation models {correlation_spec:?} other than squared exponential only"
-        ))
-    } else if !n_clusters.is_mono() {
+    if !n_clusters.is_mono() {
         Some(format!("{n_clusters:?} clusters instead of one"))
     } else if let Some(kpls_dim) = kpls_dim {
         Some(format!("PLS dimension reduction (kpls_dim = {kpls_dim})"))
@@ -286,12 +280,13 @@ impl From<HierarchicalGpMixtureValidParams> for HierarchicalGpMixtureParams {
 /// algebraic kernel (Saves et al. 2026, Eqs. 6–8).
 ///
 /// Points are corrected (see [`DesignSpace::correct_get_included`]), then
-/// embedded so that a squared exponential kernel with one theta per variable
-/// is the algebraic kernel: a decreed Float, Int or Ord variable takes two
-/// columns, the point of the unit circle at angle `2·atan(u)` when included
-/// (`u` being its value scaled to [0, 1] by its bounds) or `[0, 0]` when
-/// excluded; an Enum variable keeps its one-hot columns, all zeros when
-/// excluded; other variables keep their column.
+/// embedded so that the correlation model of the experts (any of them), applied
+/// to the Euclidean norm of the differences of the columns of each variable with
+/// one theta per variable, is the algebraic kernel: a decreed Float, Int or Ord
+/// variable takes two columns, the point of the unit circle at angle `2·atan(u)`
+/// when included (`u` being its value scaled to [0, 1] by its bounds) or
+/// `[0, 0]` when excluded; an Enum variable keeps its one-hot columns, all zeros
+/// when excluded; other variables keep their column.
 ///
 /// Unlike [`MixintGpMixture`](crate::MixintGpMixture) trained on corrected
 /// points, which can't tell an excluded variable from an included one at its
@@ -586,30 +581,54 @@ mod tests {
         crate::to_continuous_space(ds.xtypes(), x)
     }
 
+    /// One-dimensional correlation `k(θ, d)` of egobox correlation models at a
+    /// distance `d`
+    fn corr_1d(spec: CorrelationSpec) -> fn(f64, f64) -> f64 {
+        match spec {
+            CorrelationSpec::SQUAREDEXPONENTIAL => |t, d| (-0.5 * t * t * d * d).exp(),
+            CorrelationSpec::ABSOLUTEEXPONENTIAL => |t, d| (-t * d).exp(),
+            CorrelationSpec::MATERN32 => |t, d| {
+                let a = 3f64.sqrt() * t * d;
+                (1. + a) * (-a).exp()
+            },
+            CorrelationSpec::MATERN52 => |t, d| {
+                let a = 5f64.sqrt() * t * d;
+                (1. + a + a * a / 3.) * (-a).exp()
+            },
+            _ => unreachable!("a single correlation model"),
+        }
+    }
+
     /// Kernel of Eqs. 6–8 between two corrected points of folded space, with
-    /// the algebraic distance of App. C (Case 3) and egobox squared
-    /// exponential `exp(-½ Σ θ² d²)`
-    fn kernel(ds: &DesignSpace, theta: &[f64], a: &[f64], b: &[f64]) -> f64 {
+    /// the algebraic distance of App. C (Case 3): the product over the variables
+    /// of the one-dimensional correlation `k` at their distances
+    fn kernel(
+        ds: &DesignSpace,
+        k: fn(f64, f64) -> f64,
+        theta: &[f64],
+        a: &[f64],
+        b: &[f64],
+    ) -> f64 {
         let (_, inc) = ds
             .correct_get_included(&Array::from_shape_vec((2, 3), [a, b].concat()).unwrap())
             .unwrap();
-        let level = |x: f64, y: f64| if x == y { 0. } else { 2. };
+        // one-hot levels are √2 apart
+        let level = |x: f64, y: f64| if x == y { 0. } else { 2f64.sqrt() };
         let algebraic = |x: f64, y: f64| {
             let (u, v) = (x / 2., y / 2.);
-            let d = 2. * (u - v).abs() / ((1. + u * u).sqrt() * (1. + v * v).sqrt());
-            d * d
+            2. * (u - v).abs() / ((1. + u * u).sqrt() * (1. + v * v).sqrt())
         };
-        let hier = |i: usize, d2: f64| match (inc[[0, i]], inc[[1, i]]) {
-            (true, true) => d2,
+        let hier = |i: usize, d: f64| match (inc[[0, i]], inc[[1, i]]) {
+            (true, true) => d,
             (false, false) => 0.,
             _ => 1.,
         };
-        let d2 = [
+        let d = [
             level(a[0], b[0]),
             hier(1, algebraic(a[1], b[1])),
             hier(2, level(a[2], b[2])),
         ];
-        (-0.5 * (0..3).map(|i| theta[i] * theta[i] * d2[i]).sum::<f64>()).exp()
+        (0..3).map(|i| k(theta[i], d[i])).product()
     }
 
     /// Solve `m x = b` (Gaussian elimination with partial pivoting)
@@ -644,40 +663,51 @@ mod tests {
         let theta = [0.8, 1.3, 0.6];
         let xt = xfolded();
         let yt = f(&xt);
-        let gpmix = GpMixtureParams::new_with_rng(GpType::FullGp, Xoshiro256Plus::seed_from_u64(0))
-            .theta_tunings(&[ThetaTuning::Fixed(Array1::from(theta.to_vec()))]);
-        let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
-            .work_in_folded_space(true)
-            .check()
-            .unwrap()
-            .train(&xt, &yt)
-            .unwrap();
-        assert_eq!(model.experts()[0].theta().to_vec(), theta.to_vec());
+        for spec in [
+            CorrelationSpec::SQUAREDEXPONENTIAL,
+            CorrelationSpec::ABSOLUTEEXPONENTIAL,
+            CorrelationSpec::MATERN32,
+            CorrelationSpec::MATERN52,
+        ] {
+            let gpmix =
+                GpMixtureParams::new_with_rng(GpType::FullGp, Xoshiro256Plus::seed_from_u64(0))
+                    .correlation_spec(spec)
+                    .theta_tunings(&[ThetaTuning::Fixed(Array1::from(theta.to_vec()))]);
+            let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .work_in_folded_space(true)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap();
+            assert_eq!(model.experts()[0].theta().to_vec(), theta.to_vec());
 
-        // Kriging with a constant trend and the kernel of Eqs. 6–8
-        let n = xt.nrows();
-        let rows: Vec<Vec<f64>> = xt.rows().into_iter().map(|r| r.to_vec()).collect();
-        let r = Array2::from_shape_fn((n, n), |(i, j)| kernel(&ds, &theta, &rows[i], &rows[j]));
-        let ones = Array1::ones(n);
-        let rinv_y = solve(r.clone(), yt.clone());
-        let rinv_1 = solve(r.clone(), ones.clone());
-        let mu = ones.dot(&rinv_y) / ones.dot(&rinv_1);
-        let gamma = solve(r, &yt - mu);
+            // Kriging with a constant trend and the kernel of Eqs. 6–8
+            let k = corr_1d(spec);
+            let n = xt.nrows();
+            let rows: Vec<Vec<f64>> = xt.rows().into_iter().map(|r| r.to_vec()).collect();
+            let r =
+                Array2::from_shape_fn((n, n), |(i, j)| kernel(&ds, k, &theta, &rows[i], &rows[j]));
+            let ones = Array1::ones(n);
+            let rinv_y = solve(r.clone(), yt.clone());
+            let rinv_1 = solve(r.clone(), ones.clone());
+            let mu = ones.dot(&rinv_y) / ones.dot(&rinv_1);
+            let gamma = solve(r, &yt - mu);
 
-        let xtest = array![[1., 0.3, 1.], [1., 1.7, 2.], [0., 0., 0.], [1., 0.9, 0.]];
-        let expected: Array1<f64> = xtest
-            .rows()
-            .into_iter()
-            .map(|x| {
-                let rx: Array1<f64> = rows
-                    .iter()
-                    .map(|t| kernel(&ds, &theta, &x.to_vec(), t))
-                    .collect();
-                mu + rx.dot(&gamma)
-            })
-            .collect();
-        let pred = model.predict(&xtest.view()).unwrap();
-        assert_abs_diff_eq!(pred, expected, epsilon = 1e-6);
+            let xtest = array![[1., 0.3, 1.], [1., 1.7, 2.], [0., 0., 0.], [1., 0.9, 0.]];
+            let expected: Array1<f64> = xtest
+                .rows()
+                .into_iter()
+                .map(|x| {
+                    let rx: Array1<f64> = rows
+                        .iter()
+                        .map(|t| kernel(&ds, k, &theta, &x.to_vec(), t))
+                        .collect();
+                    mu + rx.dot(&gamma)
+                })
+                .collect();
+            let pred = model.predict(&xtest.view()).unwrap();
+            assert_abs_diff_eq!(pred, expected, epsilon = 1e-6);
+        }
     }
 
     #[test]
@@ -708,33 +738,39 @@ mod tests {
         let ds = design_space();
         let xt = relaxed(&ds, &xfolded());
         let yt = f(&xfolded());
-        let model = HierarchicalGpMixture::params(&ds)
-            .check()
-            .unwrap()
-            .train(&xt, &yt)
-            .unwrap();
+        for spec in [
+            CorrelationSpec::SQUAREDEXPONENTIAL,
+            CorrelationSpec::MATERN52,
+        ] {
+            let gpmix = GpMixtureParams::new().correlation_spec(spec);
+            let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap();
 
-        let x = relaxed(&ds, &array![[1., 0.55, 1.], [0., 0.5, 0.]]);
-        let grads = model.predict_gradients(&x.view()).unwrap();
-        let var_grads = model.predict_var_gradients(&x.view()).unwrap();
-        let h = 1e-6;
-        let fd = |pred: &dyn Fn(&Array2<f64>) -> Array1<f64>| {
-            let (mut xp, mut xm) = (x.clone(), x.clone());
-            xp[[0, 2]] += h;
-            xm[[0, 2]] -= h;
-            (pred(&xp)[0] - pred(&xm)[0]) / (2. * h)
-        };
-        // x1 included in the first point
-        let val = |x: &Array2<f64>| model.predict(&x.view()).unwrap();
-        let var = |x: &Array2<f64>| model.predict_var(&x.view()).unwrap();
-        assert_abs_diff_eq!(grads[[0, 2]], fd(&val), epsilon = 1e-5);
-        assert_abs_diff_eq!(var_grads[[0, 2]], fd(&var), epsilon = 1e-5);
-        // x1 and x2 excluded in the second point
-        assert_eq!(grads.row(1).slice(ndarray::s![2..]).to_vec(), vec![0.; 4]);
+            let x = relaxed(&ds, &array![[1., 0.55, 1.], [0., 0.5, 0.]]);
+            let grads = model.predict_gradients(&x.view()).unwrap();
+            let var_grads = model.predict_var_gradients(&x.view()).unwrap();
+            let h = 1e-6;
+            let fd = |pred: &dyn Fn(&Array2<f64>) -> Array1<f64>| {
+                let (mut xp, mut xm) = (x.clone(), x.clone());
+                xp[[0, 2]] += h;
+                xm[[0, 2]] -= h;
+                (pred(&xp)[0] - pred(&xm)[0]) / (2. * h)
+            };
+            // x1 included in the first point
+            let val = |x: &Array2<f64>| model.predict(&x.view()).unwrap();
+            let var = |x: &Array2<f64>| model.predict_var(&x.view()).unwrap();
+            assert_abs_diff_eq!(grads[[0, 2]], fd(&val), epsilon = 1e-5);
+            assert_abs_diff_eq!(var_grads[[0, 2]], fd(&var), epsilon = 1e-5);
+            // x1 and x2 excluded in the second point
+            assert_eq!(grads.row(1).slice(ndarray::s![2..]).to_vec(), vec![0.; 4]);
 
-        let (val_grads, var_grads2) = model.predict_valvar_gradients(&x.view()).unwrap();
-        assert_abs_diff_eq!(val_grads, grads, epsilon = 1e-12);
-        assert_abs_diff_eq!(var_grads2, var_grads, epsilon = 1e-12);
+            let (val_grads, var_grads2) = model.predict_valvar_gradients(&x.view()).unwrap();
+            assert_abs_diff_eq!(val_grads, grads, epsilon = 1e-12);
+            assert_abs_diff_eq!(var_grads2, var_grads, epsilon = 1e-12);
+        }
 
         // finite away from the training points, including out of bounds, even
         // with fewer training points than embedding columns (default smooth
@@ -808,30 +844,33 @@ mod tests {
         let ds = design_space();
         let xt = relaxed(&ds, &xfolded());
         let yt = f(&xfolded());
-        let model = HierarchicalGpMixture::params(&ds)
-            .check()
-            .unwrap()
-            .train(&xt, &yt)
-            .unwrap();
         let x = relaxed(&ds, &array![[1., 0.3, 1.], [0., 0., 0.]]);
-        let expected = model.predict(&x.view()).unwrap();
         let test_dir = "target/tests";
         std::fs::create_dir_all(test_dir).ok();
-        for (name, format) in [
-            ("hierarchical_moe.json", GpFileFormat::Json),
-            ("hierarchical_moe.bin", GpFileFormat::Binary),
+        for (spec, tag) in [
+            (CorrelationSpec::MATERN52, "_matern52"),
+            (CorrelationSpec::SQUAREDEXPONENTIAL, ""),
         ] {
-            let path = format!("{test_dir}/{name}");
-            model.save(&path, format).unwrap();
-            let loaded = crate::load_models(&path).unwrap();
-            // JSON doesn't round-trip floats exactly: compare the model type
-            // and the predictions within a tolerance
-            assert!(loaded[0].to_string().starts_with("HierarchicalMixture"));
-            assert_abs_diff_eq!(
-                loaded[0].predict(&x.view()).unwrap(),
-                expected,
-                epsilon = 1e-8
-            );
+            let gpmix = GpMixtureParams::new().correlation_spec(spec);
+            let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap();
+            let expected = model.predict(&x.view()).unwrap();
+            for (ext, format) in [("json", GpFileFormat::Json), ("bin", GpFileFormat::Binary)] {
+                let path = format!("{test_dir}/hierarchical_moe{tag}.{ext}");
+                model.save(&path, format).unwrap();
+                let loaded = crate::load_models(&path).unwrap();
+                // JSON doesn't round-trip floats exactly: compare the model type
+                // and the predictions within a tolerance
+                assert!(loaded[0].to_string().starts_with("HierarchicalMixture"));
+                assert_abs_diff_eq!(
+                    loaded[0].predict(&x.view()).unwrap(),
+                    expected,
+                    epsilon = 1e-8
+                );
+            }
         }
         let path = format!("{test_dir}/hierarchical_moe.json");
         let loaded = HierarchicalGpMixture::load(&path, GpFileFormat::Json).unwrap();
@@ -842,18 +881,21 @@ mod tests {
     #[test]
     fn test_unsupported_options() {
         let ds = design_space();
-        let gpmix = GpMixtureParams::new().correlation_spec(CorrelationSpec::MATERN52);
+        // Every correlation model is supported, all of them together too
+        for spec in [CorrelationSpec::MATERN52, CorrelationSpec::ALL] {
+            let gpmix = GpMixtureParams::new().correlation_spec(spec);
+            assert!(
+                HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                    .check()
+                    .is_ok()
+            );
+        }
+        let gpmix = GpMixtureParams::new().kpls_dim(Some(1));
         let err = HierarchicalGpMixtureParams::new(&ds, &gpmix)
             .check()
             .err()
             .unwrap();
-        assert!(err.to_string().contains("squared exponential"), "{err}");
-        let gpmix = GpMixtureParams::new().kpls_dim(Some(1));
-        assert!(
-            HierarchicalGpMixtureParams::new(&ds, &gpmix)
-                .check()
-                .is_err()
-        );
+        assert!(err.to_string().contains("PLS"), "{err}");
         let gpmix = GpMixtureParams::new().n_clusters(NbClusters::fixed(2));
         assert!(
             HierarchicalGpMixtureParams::new(&ds, &gpmix)
@@ -887,8 +929,15 @@ mod tests {
         assert!(model.to_string().starts_with("Hierarchical"), "{model}");
         assert_eq!(model.experts()[0].theta().len(), 3);
 
-        // fallback to imputation when the options don't allow the algebraic kernel
+        // any correlation model
         builder.set_correlation_spec(CorrelationSpec::MATERN52);
+        let model = builder.train(xt.view(), yt.view()).unwrap();
+        assert!(model.to_string().starts_with("Hierarchical"), "{model}");
+
+        // fallback to imputation when the options don't allow the algebraic kernel
+        // (initial thetas per PLS component)
+        builder.set_theta_tunings(&[ThetaTuning::default()]);
+        builder.set_kpls_dim(Some(1));
         let model = builder.train(xt.view(), yt.view()).unwrap();
         assert!(model.to_string().starts_with("MixInt"), "{model}");
     }

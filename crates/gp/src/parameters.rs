@@ -189,10 +189,11 @@ pub struct GpValidParams<F: Float, Mean: RegressionModel<F>, Corr: CorrelationMo
     /// Request to stop the training early (run-time hook, not serialized)
     #[cfg_attr(feature = "serializable", serde(skip))]
     pub(crate) cancellation: Cancellation,
-    /// Groups of input columns sharing one theta component: `groups[j]` is the
-    /// group of column `j` (training option, not serialized: the trained
-    /// model's weights hold the grouping)
-    #[cfg_attr(feature = "serializable", serde(skip))]
+    /// Groups of input columns measured together by the correlation model, with
+    /// the Euclidean norm of their differences: `groups[j]` is the group of
+    /// column `j` (saved with the trained model, which needs it to predict;
+    /// models saved without it have no groups)
+    #[cfg_attr(feature = "serializable", serde(default))]
     pub(crate) theta_groups: Option<Vec<usize>>,
     /// Input columns centered but not divided by their standard deviation
     /// (training option, not serialized: the trained model's normalization
@@ -350,9 +351,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     /// The model then has one theta component per group, and `theta_tuning`
     /// initial values and bounds are given per group.
     ///
-    /// The groups take the place of PLS weights: with the squared exponential
-    /// correlation, `theta_g^2` multiplies the squared distances of all the
-    /// columns of group `g`. Exclusive with [`kpls_dim`](Self::kpls_dim).
+    /// The correlation model is applied to the Euclidean norm of the differences
+    /// of each group instead of the difference of each column, whatever the
+    /// correlation model: with the squared exponential one,
+    /// `exp(-½ Σ_g theta_g² ‖d_g‖²)`, with the absolute exponential one,
+    /// `exp(-Σ_g theta_g ‖d_g‖)`. A group of one column is the same as no group.
+    /// The grouping is saved with the trained model.
+    /// Exclusive with [`kpls_dim`](Self::kpls_dim).
     pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
         self.0.theta_groups = groups;
         self

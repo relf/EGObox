@@ -7,9 +7,11 @@
 //! - a variable included in only one of them contributes 1;
 //! - a variable excluded in both contributes 0.
 //!
-//! These distances are Euclidean distances between embedded points, so that a
-//! squared exponential kernel on the embedding, with one theta per variable,
-//! is the algebraic kernel:
+//! These distances are Euclidean distances between embedded points. The columns
+//! of a variable form a theta group of the GP experts, which apply their
+//! correlation model (squared exponential, absolute exponential or Matérn) to
+//! the Euclidean norm of the differences of each group, with one theta per
+//! variable: this is the algebraic kernel. The embedding:
 //! - a decreed Float, Int or Ord variable takes two columns: the point of the
 //!   unit circle `[(1 − u²)/(1 + u²), 2u/(1 + u²)]` when included, the centre
 //!   `[0, 0]` when excluded;

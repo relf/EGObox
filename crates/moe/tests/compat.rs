@@ -10,10 +10,12 @@
 
 use egobox_doe::{Lhs, LhsKind, SamplingMethod};
 use egobox_moe::{
-    AffinedSurrogate, CorrelationSpec, GpFileFormat, GpMixture, GpMixtureParams, GpType, Inducings,
-    MixintContext, MixintGpMixture, MixtureGpSurrogate, NbClusters, Recombination, RegressionSpec,
-    SparseMethod, XType,
+    AffinedSurrogate, CorrelationSpec, DesignSpace, GpFileFormat, GpMixture, GpMixtureParams,
+    GpType, HierarchicalGpMixture, HierarchicalGpMixtureParams, Inducings, MixintContext,
+    MixintGpMixture, MixtureGpSurrogate, NbClusters, Recombination, RegressionSpec, SparseMethod,
+    XType, load_models,
 };
+use linfa::ParamGuard;
 use linfa::prelude::{Dataset, Fit};
 use ndarray::{Array1, Array2, ArrayView1, Axis, array, stack};
 use ndarray_npy::{read_npy, write_npy};
@@ -114,6 +116,62 @@ fn mixint() -> MixintGpMixture {
         .expect("mixed-integer mixture training")
 }
 
+/// x0 meta Enum(2) decreeing x1 Float(0, 2) and x2 Enum(3) at level 1, x3 Float(0, 1)
+/// always included
+fn hierarchical_space() -> DesignSpace {
+    let mut ds = DesignSpace::new(&[
+        XType::Enum(2),
+        XType::Float(0., 2.),
+        XType::Enum(3),
+        XType::Float(0., 1.),
+    ]);
+    ds.decreed_var(1, 0, &[1.]).expect("decreed x1");
+    ds.decreed_var(2, 0, &[1.]).expect("decreed x2");
+    ds
+}
+
+/// Training data and test points (folded space) of the hierarchical mixtures: both
+/// configurations of x0
+fn hierarchical_data() -> (Array2<f64>, Array1<f64>, Array2<f64>) {
+    let xt: Array2<f64> = array![
+        [0., 0., 0., 0.1],
+        [0., 0., 0., 0.8],
+        [0., 0., 0., 0.45],
+        [1., 0.1, 0., 0.3],
+        [1., 0.7, 1., 0.9],
+        [1., 1.2, 2., 0.2],
+        [1., 1.9, 0., 0.6],
+        [1., 0.4, 2., 0.7],
+        [1., 1.5, 1., 0.05],
+        [1., 1.0, 0., 0.5],
+    ];
+    let yt = xt.map_axis(Axis(1), |x| {
+        if x[0] == 0. {
+            x[3] * x[3]
+        } else {
+            (3. * x[1]).sin() + 0.5 * x[2] + x[3]
+        }
+    });
+    let xtest = array![
+        [0., 0., 0., 0.3],
+        [1., 0.3, 1., 0.4],
+        [1., 1.7, 2., 0.1],
+        [1., 0.9, 0., 0.95],
+    ];
+    (xt, yt, xtest)
+}
+
+fn hierarchical(corr: CorrelationSpec) -> HierarchicalGpMixture {
+    let (xt, yt, _) = hierarchical_data();
+    let gpmix = GpMixtureParams::new_with_rng(GpType::FullGp, seeded()).correlation_spec(corr);
+    HierarchicalGpMixtureParams::new(&hierarchical_space(), &gpmix)
+        .work_in_folded_space(true)
+        .check()
+        .expect("hierarchical mixture parameters")
+        .train(&xt, &yt)
+        .expect("hierarchical mixture training")
+}
+
 /// Predicted values and variances as columns
 fn predictions(model: &dyn MixtureGpSurrogate, x: &Array2<f64>) -> Array2<f64> {
     let (mean, var) = model.predict_valvar(&x.view()).expect("prediction");
@@ -171,6 +229,10 @@ fn load_mixint(path: &str, format: GpFileFormat) -> Box<dyn MixtureGpSurrogate> 
     MixintGpMixture::load(path, format).expect("mixed-integer mixture load")
 }
 
+fn load_hierarchical(path: &str, format: GpFileFormat) -> Box<dyn MixtureGpSurrogate> {
+    HierarchicalGpMixture::load(path, format).expect("hierarchical mixture load")
+}
+
 #[test]
 fn compat_gp_mixture_experts() {
     let (_, _, xtest) = continuous_data();
@@ -217,6 +279,27 @@ fn compat_sparse_gp_mixture() {
 fn compat_mixint_gp_mixture() {
     let (_, _, xtest) = mixint_data();
     check_model("mixint", &xtest, mixint, load_mixint);
+}
+
+/// Hierarchical mixtures (algebraic kernel), with the squared exponential correlation and
+/// with a Matérn one, whose GP experts save their theta groups
+#[test]
+fn compat_hierarchical_gp_mixture() {
+    let (_, _, xtest) = hierarchical_data();
+    for (name, corr) in [
+        (
+            "hierarchical_squared_exponential",
+            CorrelationSpec::SQUAREDEXPONENTIAL,
+        ),
+        ("hierarchical_matern52", CorrelationSpec::MATERN52),
+    ] {
+        check_model(name, &xtest, || hierarchical(corr), load_hierarchical);
+        // also loaded among the polymorphic models of `load_models`
+        for (ext, _) in formats() {
+            let models = load_models(fixture(&format!("{name}.{ext}"))).expect("models load");
+            assert!(models[0].to_string().starts_with("Hierarchical"));
+        }
+    }
 }
 
 /// List of mixtures as saved by the Egor optimizer (GP models of objective and constraints),

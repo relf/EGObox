@@ -23,6 +23,10 @@ that paper fixes.
 is not changed.
 
 ## Branch and PR workflow
+PRs 0 to 10 were developed on the `hierarchical` branch described below,
+merged into `master` (#601) and released in 1.2.0. The remaining optional PRs
+target `master`.
+
 The work happens on a reference branch, `hierarchical`, as EGMDO does with
 `egmdo`:
 - `hierarchical` starts from `master`. Each PR in this roadmap targets
@@ -390,10 +394,10 @@ places:
 - Abs-exp and Matérn apply θ column by column. On the two embedding columns,
   the distance between an included and an excluded value then depends on the
   included value, which breaks Eq. 6. Only SE qualifies, until those kernels
-  get a per-variable Euclidean norm.
+  get a per-variable Euclidean norm (done after 1.2.0, see PR 16).
 - Egor uses this surrogate when a design space is set and the GP options
-  allow it: SE, one cluster (`NbClusters::Fixed { nb: 1 }`),
-  `GpType::FullGp` and no `kpls_dim`.
+  allow it: SE (any correlation model since PR 16), one cluster
+  (`NbClusters::Fixed { nb: 1 }`), `GpType::FullGp` and no `kpls_dim`.
   - Otherwise it keeps PR 4's imputation surrogate (`MixintGpMixture` on
     corrected points). It logs the option that prevents the algebraic
     kernel, as `check()` already logs CoEGO with KPLS.
@@ -695,25 +699,32 @@ single field.
 - Tests: the existing suites unchanged (mixed-integer snapshots identical),
   plus a hot start resume test on a hierarchical problem without the
   restoration code.
+- PR 16 already breaks binary GP models and checkpoints after 1.2.0: shipping
+  this PR in the same release avoids a second break.
 
 ### 13. (optional) KPLS with a design space: PLS over variables
 The paper leaves KPLS with a hierarchy as future work. Plain KPLS gives
 column `j` the weight `Σ_l (θ_l w_jl)²`. The embedding columns of one variable
 then no longer share a length scale, and the distance between an included
 and an excluded value depends on the included value, which breaks Eq. 6.
-- `w_star = G · P_var`:
-  - `G` is PR 6's grouping (columns × variables);
-  - `P_var` (variables × h) is the `pls_rotation` of the embedded columns
-    (`crates/gp/src/optimization.rs`), aggregated per variable as the
-    root-sum-square of the variable's rows.
 
-  All columns of a variable get the same weights, so the per-variable
-  Euclidean norm, and Eq. 6, hold with `h` θ instead of one per variable.
-- `egobox-gp`: `theta_groups` combined with `kpls_dim` aggregates the
-  rotation by group, which lifts PR 6's exclusivity (`check_ref`,
-  `crates/gp/src/parameters.rs`). `kpls_dim()` stays `Some(h)`.
-- Egor: PR 7's surrogate accepts `kpls_dim`, and the imputation fallback for
-  it goes away.
+Since PR 16, a grouped GP applies its correlation model to the group
+distances (n_groups columns) with `w_star` as weights (n_groups × h), and
+saves its groups; the x-gradients, the likelihood gradient and `kpls_dim()`
+(`Some(h)` when `h < n_groups`) already handle any such weights. What remains:
+- `w_star = P_var` (variables × h): the `pls_rotation` of the embedded
+  columns (`crates/gp/src/optimization.rs`), aggregated per variable as the
+  root-sum-square of the variable's rows. Each variable keeps its Euclidean
+  norm, so Eq. 6 holds with `h` θ instead of one per variable, for every
+  correlation model.
+- `egobox-gp`: lift the exclusivity of `theta_groups` and `kpls_dim`
+  (`check_ref`, `crates/gp/src/parameters.rs`); `theta_dim` is then `h`.
+- `egobox-moe`: `algebraic_kernel_unsupported_option` ignores `kpls_dim`
+  (keeping its signature, as PR 16 did for the correlation), and
+  `per_variable` (`hierarchy/surrogate.rs`) keeps tunings given per PLS
+  component.
+- Egor: the imputation fallback for `kpls_dim` goes away, the viability
+  surrogate above 10 inputs included.
 - Tests:
   - identical `w_star` rows within a variable;
   - Eq. 6 distances under the reduced kernel;
@@ -739,8 +750,8 @@ levels behave alike.
   - one-hot with one θ is the case Θ = I.
 - Matérn also qualifies (Thm 11), applied to the whole distance
   `|v_c − v_c'|`, not column by column. As in PR 7, SE comes first. Matérn
-  and abs-exp, for both PRs, need one shared change: a per-variable Euclidean
-  norm in `egobox-gp`.
+  and abs-exp need a per-variable Euclidean norm in `egobox-gp`, which PR 16
+  added for θ groups.
 - Parameters:
   - the Θ entries, in [−0.95, 0.95];
   - made positive definite by the certified repair `(Θ + ηI)/(1 + η)`
@@ -800,6 +811,36 @@ reduces them to `ℓ(ℓ−1)/2`.
   - the gradient matches finite differences;
   - accuracy against PR 14's full Θ for L ≥ 10.
 
+### 16. Algebraic kernel with any correlation model (after 1.2.0)
+PR 7 required SE, the only egobox kernel combining the two embedding columns
+of a variable Euclidean-wise.
+- `egobox-gp`: with `theta_groups`, the differences of each group are reduced
+  to their Euclidean norm before the correlation model is applied
+  (`group_distances`, `crates/gp/src/utils.rs`), with `w_star` as weights of
+  the groups (identity without PLS). Each variable then contributes
+  `k(θ_v · d_alg)`, positive definite for SE, abs-exp (Matérn 1/2) and
+  Matérn 3/2 and 5/2, which are valid on Euclidean distances in any
+  dimension. SE results are unchanged.
+- x-gradients reuse each kernel's `jac` on the group distances, seen as
+  differences from the origin, then the chain rule `∂r/∂d_j = ∂r/∂D_g ·
+  d_j / D_g` (`group_jacobian`, 0 where `D_g = 0`). The likelihood gradient
+  works on the group distances unchanged. `predict_kth_derivatives` goes
+  through the gradients with groups.
+- The groups are saved with the model (`GpValidParams::theta_groups` is no
+  longer `#[serde(skip)]`): with PLS weights (PR 13), `w_star` can't hold the
+  grouping. Binary models and checkpoints of 1.2.0 no longer load (compat
+  fixtures re-recorded in a separate commit); JSON models still do,
+  hierarchical ones of 1.2.0 included: without groups, their 0/1 `w_star` is
+  applied column by column, which with SE gives the same predictions.
+- `algebraic_kernel_unsupported_option` keeps its signature (public in
+  `egobox-moe` 0.39.0) and ignores the correlation.
+- Side effect: Egor's viability surrogate (absolute exponential) gets the
+  algebraic kernel up to 10 inputs, KPLS keeping imputation above.
+- Tests: rotation invariance of a group for every kernel, x- and
+  likelihood-gradients against finite differences with groups (and with
+  PLS-like weights, for PR 13), the kriging reference of PR 7 for the 4
+  kernels, compat fixtures of hierarchical models.
+
 Dependencies:
 - 1 → 2 → 3 → 4 → 5;
 - 6 can start any time; 7 needs 4 and 6;
@@ -809,7 +850,8 @@ Dependencies:
 - 12 needs 4, best after 7;
 - 13 needs 6 and 7;
 - 14 needs 6, and 7 for excluded Enum values;
-- 15 needs 14, and shares its PLS fit with 13.
+- 15 needs 14, and shares its PLS fit with 13;
+- 16 needs 6 and 7; 13 builds on it.
 
 ## Out of scope
 - The arc kernel, SMT's other hierarchical kernel (`ARC_KERNEL`).
