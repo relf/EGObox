@@ -104,7 +104,8 @@ pub(crate) fn moe_err(e: egobox_moe::MoeError) -> PyErr {
         | MoeError::LoadBinaryError(_)
         | MoeError::SaveJsonError(_)
         | MoeError::SaveBinaryError(_)
-        | MoeError::InvalidValueError(_) => PyValueError::new_err(msg),
+        | MoeError::InvalidValueError(_)
+        | MoeError::GpError(egobox_gp::GpError::InvalidValueError(_)) => PyValueError::new_err(msg),
         _ => PyRuntimeError::new_err(msg),
     }
 }
