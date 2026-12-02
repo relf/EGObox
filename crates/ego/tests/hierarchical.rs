@@ -7,7 +7,7 @@ use egobox_ego::{
     CoegoStatus, CorrelationSpec, DesignSpace, EgorBuilder, EgorServiceFactory, GpConfig,
     HotStartMode, InfillOptimizer, XType,
 };
-use egobox_moe::{HierarchicalSampling, as_continuous_limits};
+use egobox_moe::{HierarchicalSampling, NbClusters, as_continuous_limits};
 use ndarray::{Array2, ArrayView2, Zip, array};
 use ndarray_rand::rand::SeedableRng;
 use rand_xoshiro::Xoshiro256Plus;
@@ -343,12 +343,14 @@ fn test_surrogate_kind() {
     let se = |gp: GpConfig| gp.correlation_spec(CorrelationSpec::SQUAREDEXPONENTIAL);
     let matern = |gp: GpConfig| gp.correlation_spec(CorrelationSpec::MATERN52);
     let kpls = |gp: GpConfig| gp.kpls_dim(Some(1));
-    // The algebraic kernel with any correlation model, imputation when the
-    // options don't allow it
+    let clusters = |gp: GpConfig| gp.n_clusters(NbClusters::fixed(2));
+    // The algebraic kernel with any correlation model and with PLS, imputation
+    // when the options don't allow it
     let ds = motors_space();
     assert!(kind(&ds, &se, "se").starts_with("Hierarchical"));
     assert!(kind(&ds, &matern, "matern").starts_with("Hierarchical"));
-    assert!(kind(&ds, &kpls, "kpls").starts_with("MixInt"));
+    assert!(kind(&ds, &kpls, "kpls").starts_with("Hierarchical"));
+    assert!(kind(&ds, &clusters, "clusters").starts_with("MixInt"));
     // Without decreed variables, the mixed-integer model
     let ds = DesignSpace::new(ds.xtypes());
     assert!(kind(&ds, &se, "neutral").starts_with("MixInt"));

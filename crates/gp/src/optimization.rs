@@ -51,6 +51,20 @@ pub(crate) fn pls_rotation<F: Float>(
     Ok(w_star)
 }
 
+/// Weights (n_groups, h) of groups of input columns from the weights `w` (nx, h)
+/// of the columns, `groups[j]` being the group of column `j`: the root sum of
+/// squares of the rows of the columns of each group, so that the columns of a
+/// group share a weight whose square is the sum of their squared weights
+pub(crate) fn group_rotation<F: Float>(w: &Array2<F>, groups: &[usize]) -> Array2<F> {
+    let mut wg: Array2<F> = Array2::zeros((crate::parameters::n_groups(groups), w.ncols()));
+    for (j, &g) in groups.iter().enumerate() {
+        let mut row = wg.row_mut(g);
+        row.zip_mut_with(&w.row(j), |s, &v| *s += v * v);
+    }
+    wg.mapv_inplace(|v| v.sqrt());
+    wg
+}
+
 /// Initial guess of theta of dimension `dim` given either one value for all components
 /// or one value per component
 pub(crate) fn broadcast_theta0<F: Float>(init: &Array1<F>, dim: usize) -> Array1<F> {

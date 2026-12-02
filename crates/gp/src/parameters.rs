@@ -289,12 +289,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpValidParam
         &self.unscaled_columns
     }
 
-    /// Number of theta components: the number of groups with theta groups,
-    /// the PLS dimension with KPLS, the input dimension `nx` otherwise
+    /// Number of theta components: the PLS dimension with KPLS (with or without
+    /// theta groups), the number of groups with theta groups alone, the input
+    /// dimension `nx` otherwise
     pub(crate) fn theta_dim(&self, nx: usize) -> usize {
         match (&self.theta_groups, self.kpls_dim) {
-            (Some(groups), _) => n_groups(groups),
-            (None, Some(d)) => d,
+            (_, Some(d)) => d,
+            (Some(groups), None) => n_groups(groups),
             (None, None) => nx,
         }
     }
@@ -340,7 +341,8 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     }
 
     /// Set the number of PLS components.
-    /// Should be 0 < n < pb size (i.e. x dimension)
+    /// Should be 0 < n < pb size (i.e. x dimension), or with
+    /// [`theta_groups`](Self::theta_groups), 0 < n <= number of groups.
     pub fn kpls_dim(mut self, kpls_dim: Option<usize>) -> Self {
         self.0.kpls_dim = kpls_dim;
         self
@@ -357,7 +359,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     /// `exp(-½ Σ_g theta_g² ‖d_g‖²)`, with the absolute exponential one,
     /// `exp(-Σ_g theta_g ‖d_g‖)`. A group of one column is the same as no group.
     /// The grouping is saved with the trained model.
-    /// Exclusive with [`kpls_dim`](Self::kpls_dim).
+    ///
+    /// With [`kpls_dim`](Self::kpls_dim) `h` (at most the number of groups), the
+    /// theta components are the `h` PLS components instead: the PLS rotation of
+    /// the input columns is reduced to one row per group, the root sum of squares
+    /// of the rows of its columns, so that the columns of a group keep a common
+    /// weight and their Euclidean norm. `theta_tuning` is then given per PLS
+    /// component.
     pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
         self.0.theta_groups = groups;
         self
@@ -492,21 +500,25 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> ParamGuard
 
     fn check_ref(&self) -> Result<&Self::Checked> {
         if let Some(groups) = &self.0.theta_groups {
-            if self.0.kpls_dim.is_some() {
-                return Err(GpError::InvalidValueError(
-                    "`theta_groups` and `kpls_dim` are exclusive".to_string(),
-                ));
-            }
             let n = n_groups(groups);
             if n == 0 || (0..n).any(|g| !groups.contains(&g)) {
                 return Err(GpError::InvalidValueError(format!(
                     "`theta_groups` should number groups from 0 with no gap, got {groups:?}"
                 )));
             }
-            let theta = self.0.theta_tuning().init();
-            if theta.len() > 1 && theta.len() != n {
+            if let Some(d) = self.0.kpls_dim
+                && d > n
+            {
                 return Err(GpError::InvalidValueError(format!(
-                    "Initial theta length ({}) should be the number of theta groups ({n})",
+                    "Dimension reduction ({d}) should not exceed the number of theta groups ({n})"
+                )));
+            }
+            // one theta component per group, or per PLS component with KPLS
+            let dim = self.0.kpls_dim.unwrap_or(n);
+            let theta = self.0.theta_tuning().init();
+            if theta.len() > 1 && theta.len() != dim {
+                return Err(GpError::InvalidValueError(format!(
+                    "Initial theta length ({}) should be the number of theta components ({dim})",
                     theta.len()
                 )));
             }

@@ -397,7 +397,8 @@ places:
   get a per-variable Euclidean norm (done after 1.2.0, see PR 16).
 - Egor uses this surrogate when a design space is set and the GP options
   allow it: SE (any correlation model since PR 16), one cluster
-  (`NbClusters::Fixed { nb: 1 }`), `GpType::FullGp` and no `kpls_dim`.
+  (`NbClusters::Fixed { nb: 1 }`), `GpType::FullGp` and no `kpls_dim` (KPLS
+  over the variables since PR 13).
   - Otherwise it keeps PR 4's imputation surrogate (`MixintGpMixture` on
     corrected points). It logs the option that prevents the algebraic
     kernel, as `check()` already logs CoEGO with KPLS.
@@ -730,6 +731,34 @@ saves its groups; the x-gradients, the likelihood gradient and `kpls_dim()`
   - Eq. 6 distances under the reduced kernel;
   - a comparison with PR 7, and with imputation plus KPLS, on a
     high-dimensional hierarchical problem (PR 11's MOPTA-like one).
+- As built:
+  - **`egobox-gp`.** `theta_groups` and `kpls_dim` combine, `kpls_dim` being
+    at most the number of groups (`check_ref`). `fit` reduces the `pls_rotation`
+    of the input columns to one row per group (`group_rotation`,
+    `crates/gp/src/optimization.rs`): the root sum of squares of the rows of
+    its columns. `theta_dim` is `h`, and `theta_tuning` is given per PLS
+    component.
+  - **`egobox-moe`.** `algebraic_kernel_unsupported_option` ignores
+    `kpls_dim`, keeping its signature. `HierarchicalGpMixture` drops a
+    `kpls_dim` not smaller than the number of variables (logged), nothing
+    being reduced, and keeps the tunings as given with PLS (`per_variable`
+    only applies without PLS).
+  - **Egor and Python.** No fallback for `kpls_dim` any more, the viability
+    surrogate above 10 inputs included. Python's `Gpx` passes `kpls_dim` to
+    the hierarchical mixture, which it didn't need to before.
+  - **Tests.**
+    - The weights of the groups against `group_rotation` of the PLS
+      rotation.
+    - With SE (resp. abs-exp), the model equals the grouped model without
+      PLS with `θ_g = ‖θ ⊙ w_g‖` (resp. `Σ_l θ_l |w_gl|`): each group's kernel
+      only depends on its Euclidean distance, which is Eq. 6 under the
+      reduced kernel.
+    - x-gradients against finite differences; save and load; invalid options.
+    - Hierarchical models with PLS: interpolation, invariance to excluded
+      values, gradients, PLS dropped from 3 components on 3 variables.
+    - Egor: `kpls_dim` gives the hierarchical surrogate.
+  - **Not done:** the comparison on a high-dimensional hierarchical problem;
+    no such problem is in the repository yet (PR 11).
 
 ### 14. (optional) Categorical correlation kernel for Enum variables
 Today an Enum variable goes through the one-hot relaxation: the GP sees one
@@ -835,7 +864,8 @@ of a variable Euclidean-wise.
 - `algebraic_kernel_unsupported_option` keeps its signature (public in
   `egobox-moe` 0.39.0) and ignores the correlation.
 - Side effect: Egor's viability surrogate (absolute exponential) gets the
-  algebraic kernel up to 10 inputs, KPLS keeping imputation above.
+  algebraic kernel up to 10 inputs, KPLS keeping imputation above (until
+  PR 13).
 - Tests: rotation invariance of a group for every kernel, x- and
   likelihood-gradients against finite differences with groups (and with
   PLS-like weights, for PR 13), the kriging reference of PR 7 for the 4
