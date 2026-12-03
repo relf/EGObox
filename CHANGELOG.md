@@ -31,6 +31,16 @@
   single value). `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients`: it computed
   the derivative of `exp(-θ d²)` instead of the squared exponential `exp(-½ θ² d²)` of egobox, ignoring PLS
   weights and other correlation models
+  by @relf in <https://github.com/relf/EGObox/pull/606>
+* **Fixes** (KPLS): the PLS weights apply to the coordinates the correlation model works in. With
+  `GpParams::unscaled_columns` (hierarchical design spaces with `kpls_dim`), the PLS of standardized inputs was
+  applied to columns only centered: PLS now scales the unscaled columns of each theta group together, to a unit total
+  variance, and the weights are expressed in their centered units, so that the weight of a variable doesn't depend on
+  how its embedding is oriented or scaled (hierarchical Goldstein: normalized test RMSE 3 to 7% lower, all PLS
+  dimensions). Sparse GPs, which don't normalize their inputs, applied the PLS weights of standardized inputs to raw
+  differences, weighting each input by its standard deviation: the weights are now expressed in input units, so that
+  the model doesn't depend on the scale of the inputs (10-D inputs with ranges from 1e-2 to 1e3: normalized test RMSE
+  0.83 to 0.27). Saved models load and predict as before; training gives different weights
 
 ## Version 1.2.0 - 01/12/2026
 

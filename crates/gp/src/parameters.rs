@@ -373,7 +373,10 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
 
     /// Set input columns that are centered but not divided by their standard
     /// deviation, keeping their scale relative to each other (e.g. the
-    /// coordinates of an embedding)
+    /// coordinates of an embedding). With [`GpParams::kpls_dim`], PLS scales
+    /// the unscaled columns of each theta group together, to a unit total
+    /// variance (each column alone without theta groups), and the PLS weights
+    /// are expressed in their centered units
     pub fn unscaled_columns(mut self, columns: &[usize]) -> Self {
         self.0.unscaled_columns = columns.to_vec();
         self

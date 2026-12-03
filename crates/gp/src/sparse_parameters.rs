@@ -215,7 +215,9 @@ impl<F: Float, Corr: CorrelationModel<F>> SgpParams<F, Corr> {
 
     /// Set number of PLS components.
     ///
-    /// Should be 0 < n < pb size (i.e. x dimension)
+    /// Should be 0 < n < pb size (i.e. x dimension). The PLS weights are
+    /// computed on the standardized inputs and expressed in input units (the
+    /// sparse GP working on the inputs as given)
     pub fn kpls_dim(mut self, kpls_dim: Option<usize>) -> Self {
         self.0.gp_params.kpls_dim = kpls_dim;
         self
