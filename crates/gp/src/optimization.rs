@@ -29,26 +29,61 @@ pub(crate) fn check_kpls_dim(kpls_dim: Option<&usize>, nx: usize) -> Result<()> 
 }
 
 /// Weights of the training inputs: PLS rotations reducing their dimension to `kpls_dim`
-/// when specified (zeros if PLS fails on constant residuals), identity otherwise
+/// when specified (zeros if PLS fails on constant residuals), identity otherwise.
+///
+/// PLS centers `x` and `y`, and with `scale` divides their columns by their
+/// standard deviations (ddof 1, as egobox normalizes its inputs); without it,
+/// `x` and `y` must already be scaled as wanted. The caller expresses the
+/// rotations in the coordinates the correlation model works in
 pub(crate) fn pls_rotation<F: Float>(
     x: &ArrayBase<impl Data<Elem = F>, Ix2>,
     y: &Array2<F>,
     kpls_dim: Option<&usize>,
+    scale: bool,
 ) -> Result<Array2<F>> {
     let Some(n_components) = kpls_dim else {
         return Ok(Array2::eye(x.ncols()));
     };
     let ds = Dataset::new(x.to_owned(), y.to_owned());
-    let w_star = PlsRegression::params(*n_components).fit(&ds).map_or_else(
-        |e| match e {
-            linfa_pls::PlsError::PowerMethodConstantResidualError() => {
-                Ok(Array2::zeros((x.ncols(), *n_components)))
-            }
-            err => Err(err),
-        },
-        |v| Ok(v.rotations().0.to_owned()),
-    )?;
+    let w_star = PlsRegression::params(*n_components)
+        .scale(scale)
+        .fit(&ds)
+        .map_or_else(
+            |e| match e {
+                linfa_pls::PlsError::PowerMethodConstantResidualError() => {
+                    Ok(Array2::zeros((x.ncols(), *n_components)))
+                }
+                err => Err(err),
+            },
+            |v| Ok(v.rotations().0.to_owned()),
+        )?;
     Ok(w_star)
+}
+
+/// Scales of the input columns `x` (nt, nx) before PLS: 1 for the columns
+/// already standardized, and for the `unscaled` ones, which are only centered,
+/// the square root of the total variance of the unscaled columns of their
+/// theta group (each column its own group without `groups`). Each variable then
+/// has a unit variance for PLS, while the columns of a group keep their
+/// relative scales, hence their Euclidean distance
+pub(crate) fn pls_column_scales<F: Float>(
+    x: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    unscaled: &[usize],
+    groups: Option<&[usize]>,
+) -> Array1<F> {
+    let var = x.var_axis(ndarray::Axis(0), F::one());
+    let group = |j: usize| groups.map_or(j, |g| g[j]);
+    let mut scales = Array1::ones(x.ncols());
+    for &j in unscaled {
+        let total = unscaled
+            .iter()
+            .filter(|&&k| group(k) == group(j))
+            .fold(F::zero(), |acc, &k| acc + var[k]);
+        if total > F::zero() {
+            scales[j] = total.sqrt();
+        }
+    }
+    scales
 }
 
 /// Weights (n_groups, h) of groups of input columns from the weights `w` (nx, h)

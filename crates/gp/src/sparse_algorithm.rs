@@ -6,7 +6,7 @@ use crate::optimization::{
 };
 use crate::parameters::ParamTuning;
 use crate::sparse_parameters::{Inducings, SgpParams, SgpValidParams, SparseMethod};
-use crate::utils::{check_training_size, pairwise_differences};
+use crate::utils::{NormalizedData, check_training_size, pairwise_differences};
 use crate::{GpSamplingMethod, correlation_models::*, sample};
 use finitediff::ndarr;
 use linfa::prelude::{DatasetBase, Fit, Float, PredictInplace};
@@ -433,7 +433,19 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
         let xtrain = x;
         let ytrain = y;
 
-        let w_star = pls_rotation(xtrain, &ytrain, self.kpls_dim())?;
+        // The correlation model works on the inputs as given: the PLS rotations of
+        // the standardized inputs are expressed in input units, row j divided by
+        // the standard deviation of input j, so that the projection of a
+        // difference d is the one of the standardized difference, sum_j w_j d_j / std_j
+        let w_star = match self.kpls_dim() {
+            Some(_) => {
+                let xnorm = NormalizedData::new(xtrain);
+                let ynorm = NormalizedData::new(&ytrain);
+                pls_rotation(&xnorm.data, &ynorm.data, self.kpls_dim(), false)?
+                    / &xnorm.std.insert_axis(Axis(1))
+            }
+            None => Array2::eye(xtrain.ncols()),
+        };
 
         let mut rng = match self.seed() {
             Some(seed) => Xoshiro256Plus::seed_from_u64(*seed),
@@ -1000,6 +1012,42 @@ mod tests {
             assert!(sgp.theta()[0] >= 1e-2 && sgp.theta()[0] <= 1e1);
             assert!(sgp.theta()[1] >= 1e-3 && sgp.theta()[1] <= 1e2);
         }
+    }
+
+    #[test]
+    fn test_sgp_kpls_input_scale_invariance() {
+        // PLS weights are expressed in input units: scaling an input scales its
+        // weight inversely, leaving the correlation model unchanged
+        let (xt, yt) = make_2d_test_data(60);
+        let fit = |xt: &Array2<f64>| {
+            SparseKriging::params(Inducings::Randomized(10))
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![0.8]))
+                .seed(Some(42))
+                .fit(&Dataset::new(xt.to_owned(), yt.clone()))
+                .expect("SGP fit")
+        };
+        let scale = |x: &Array2<f64>| {
+            let mut x = x.to_owned();
+            x.column_mut(0).mapv_inplace(|v| 100. * v);
+            x
+        };
+        let sgp = fit(&xt);
+        let sgp_scaled = fit(&scale(&xt));
+        assert_abs_diff_eq!(
+            sgp_scaled.w_star.row(0).mapv(|v| 100. * v),
+            sgp.w_star.row(0),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(sgp_scaled.w_star.row(1), sgp.w_star.row(1), epsilon = 1e-10);
+        // Same inducing points, scaled, and same covariances for a given variance
+        // (the variances, optimized, are left out: they depend on the optimizer)
+        assert_abs_diff_eq!(sgp_scaled.inducings, scale(&sgp.inducings), epsilon = 1e-12);
+        let x = array![[0.3, -0.6], [-0.8, 0.1], [0.05, 0.9]];
+        let k = |sgp: &SparseGaussianProcess<f64, SquaredExponentialCorr>, x: &Array2<f64>| {
+            sgp.compute_k(x, &sgp.inducings, &sgp.w_star, &sgp.theta, 1.)
+        };
+        assert_abs_diff_eq!(k(&sgp_scaled, &scale(&x)), k(&sgp, &x), epsilon = 1e-10);
     }
 
     #[test]

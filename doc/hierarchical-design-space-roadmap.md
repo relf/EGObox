@@ -738,6 +738,12 @@ saves its groups; the x-gradients, the likelihood gradient and `kpls_dim()`
     `crates/gp/src/optimization.rs`): the root sum of squares of the rows of
     its columns. `theta_dim` is `h`, and `theta_tuning` is given per PLS
     component.
+    PLS scales the circle and one-hot columns (`unscaled_columns`) of each
+    variable together, to a unit total variance (`pls_column_scales`), and
+    its weights are expressed in their centered units, which the correlation
+    model sees: a variable's weight doesn't depend on how its embedding is
+    oriented or scaled (fixed after #605, which standardized each column
+    separately; Goldstein test RMSE 3 to 7% lower).
   - **`egobox-moe`.** `algebraic_kernel_unsupported_option` ignores
     `kpls_dim`, keeping its signature. `HierarchicalGpMixture` drops a
     `kpls_dim` not smaller than the number of variables (logged), nothing

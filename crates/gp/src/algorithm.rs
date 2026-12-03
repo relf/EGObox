@@ -5,7 +5,8 @@ use crate::linalg::{
 use crate::mean_models::*;
 use crate::optimization::{
     Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_active, check_kpls_dim,
-    group_rotation, into_f64, multistart_minimize, pls_rotation, prepare_multistart,
+    group_rotation, into_f64, multistart_minimize, pls_column_scales, pls_rotation,
+    prepare_multistart,
 };
 use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer, n_groups};
 use crate::utils::{
@@ -891,13 +892,31 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
 
         // Weights of the inputs of the correlation model, the input columns or,
         // with theta groups, the groups of columns: PLS rotations (reduced to one
-        // row per group with groups) or identity
+        // row per group with groups) or identity. PLS works on the normalized
+        // inputs, the unscaled columns of each group scaled together to a unit
+        // total variance (`pls_column_scales`), and its weights are expressed in
+        // the coordinates the correlation model sees (unscaled columns centered).
+        // Without unscaled columns, PLS standardizes the inputs itself, as
+        // `xtrain` is (same results as before, to the last digit)
+        let pls = || -> Result<Array2<F>> {
+            if self.unscaled_columns().is_empty() {
+                return pls_rotation(x, &y, self.kpls_dim(), true);
+            }
+            let scales =
+                pls_column_scales(&xtrain.data, self.unscaled_columns(), self.theta_groups());
+            let w = pls_rotation(
+                &(&xtrain.data / &scales),
+                &ytrain.data,
+                self.kpls_dim(),
+                false,
+            )?;
+            Ok(w / &scales.insert_axis(Axis(1)))
+        };
         let w_star = match (self.theta_groups(), self.kpls_dim()) {
             (Some(groups), None) => Array2::eye(n_groups(groups)),
-            (Some(groups), Some(_)) => {
-                group_rotation(&pls_rotation(x, &y, self.kpls_dim())?, groups)
-            }
-            (None, _) => pls_rotation(x, &y, self.kpls_dim())?,
+            (None, None) => Array2::eye(x.ncols()),
+            (Some(groups), Some(_)) => group_rotation(&pls()?, groups),
+            (None, Some(_)) => pls()?,
         };
         let mut x_distances = DiffMatrix::new(&xtrain.data);
         let sums = x_distances
@@ -3276,7 +3295,7 @@ mod tests {
             .expect("GP fit");
         assert_eq!(gp.theta().len(), 2);
         assert_eq!(gp.kpls_dim(), Some(2));
-        let rotation = pls_rotation(&xt, &yt.insert_axis(Axis(1)), Some(&2)).unwrap();
+        let rotation = pls_rotation(&xt, &yt.insert_axis(Axis(1)), Some(&2), true).unwrap();
         let expected = group_rotation(&rotation, &FIVE_INPUTS_GROUPS);
         assert_eq!(gp.w_star.dim(), (3, 2));
         assert_abs_diff_eq!(gp.w_star, expected, epsilon = 1e-12);
@@ -3292,6 +3311,104 @@ mod tests {
             .fit(&Dataset::new(xt, five_inputs_data().1))
             .expect("GP fit");
         assert_eq!(gp.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_kpls_unscaled_column_alone() {
+        // An unscaled column alone in its group is standardized for PLS, its
+        // weight being expressed in its centered units: the model is the one
+        // where it is scaled
+        let (mut xt, yt) = five_inputs_data();
+        xt.column_mut(1).mapv_inplace(|v| 10. * v);
+        let fit = |unscaled: &[usize]| {
+            Kriging::params()
+                .unscaled_columns(unscaled)
+                .kpls_dim(Some(2))
+                .theta_tuning(ThetaTuning::Fixed(array![0.7, 1.3]))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fit")
+        };
+        let (gp, gp_scaled) = (fit(&[1]), fit(&[]));
+        let std = gp_scaled.xt_norm.std[1];
+        assert_abs_diff_eq!(
+            gp.w_star.row(1).mapv(|v| v * std),
+            gp_scaled.w_star.row(1),
+            epsilon = 1e-10
+        );
+        let x = xt.slice(s![..5, ..]).mapv(|v| v + 0.05);
+        assert_abs_diff_eq!(
+            gp.predict(&x).unwrap(),
+            gp_scaled.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_group_scale_invariance() {
+        // The unscaled columns of a group are scaled together for PLS, by the
+        // root of their total variance: scaling the variable doesn't change the
+        // model
+        let (xt, yt) = grouped_inputs_data();
+        let fit = |xt: &Array2<f64>| {
+            Kriging::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .unscaled_columns(&[0, 1])
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1.5]))
+                .fit(&Dataset::new(xt.to_owned(), yt.to_owned()))
+                .expect("GP fit")
+        };
+        let scale = |x: &Array2<f64>| {
+            let mut x = x.to_owned();
+            x.slice_mut(s![.., ..2]).mapv_inplace(|v| 10. * v);
+            x
+        };
+        let gp = fit(&xt);
+        let gp_scaled = fit(&scale(&xt));
+        let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+        assert_abs_diff_eq!(
+            gp_scaled.predict(&scale(&x)).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+        assert_abs_diff_eq!(
+            gp_scaled.predict_var(&scale(&x)).unwrap(),
+            gp.predict_var(&x).unwrap(),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_rotation_invariance() {
+        // Rotating the two columns of a group of unscaled columns rotates their
+        // PLS weights, leaving the weight of the group, hence the model, unchanged
+        let (xt, yt) = grouped_inputs_data();
+        let fit = |xt: &Array2<f64>| {
+            Kriging::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .unscaled_columns(&[0, 1])
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1.5]))
+                .fit(&Dataset::new(xt.to_owned(), yt.to_owned()))
+                .expect("GP fit")
+        };
+        let angle = 0.7;
+        let gp = fit(&xt);
+        let gp_rotated = fit(&rotate(&xt, angle));
+        assert_eq!(gp.kpls_dim(), Some(1));
+        assert_abs_diff_eq!(gp_rotated.w_star, gp.w_star, epsilon = 1e-10);
+        let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+        let x_rotated = rotate(&x, angle);
+        assert_abs_diff_eq!(
+            gp_rotated.predict(&x_rotated).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+        assert_abs_diff_eq!(
+            gp_rotated.predict_var(&x_rotated).unwrap(),
+            gp.predict_var(&x).unwrap(),
+            epsilon = 1e-8
+        );
     }
 
     #[test]
