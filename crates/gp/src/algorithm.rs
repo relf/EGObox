@@ -895,11 +895,21 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         // row per group with groups) or identity. PLS works on the normalized
         // inputs, the unscaled columns of each group scaled together to a unit
         // total variance (`pls_column_scales`), and its weights are expressed in
-        // the coordinates the correlation model sees (unscaled columns centered)
+        // the coordinates the correlation model sees (unscaled columns centered).
+        // Without unscaled columns, PLS standardizes the inputs itself, as
+        // `xtrain` is (same results as before, to the last digit)
         let pls = || -> Result<Array2<F>> {
+            if self.unscaled_columns().is_empty() {
+                return pls_rotation(x, &y, self.kpls_dim(), true);
+            }
             let scales =
                 pls_column_scales(&xtrain.data, self.unscaled_columns(), self.theta_groups());
-            let w = pls_rotation(&(&xtrain.data / &scales), &ytrain.data, self.kpls_dim())?;
+            let w = pls_rotation(
+                &(&xtrain.data / &scales),
+                &ytrain.data,
+                self.kpls_dim(),
+                false,
+            )?;
             Ok(w / &scales.insert_axis(Axis(1)))
         };
         let w_star = match (self.theta_groups(), self.kpls_dim()) {
@@ -3285,12 +3295,7 @@ mod tests {
             .expect("GP fit");
         assert_eq!(gp.theta().len(), 2);
         assert_eq!(gp.kpls_dim(), Some(2));
-        let rotation = pls_rotation(
-            &NormalizedData::new(&xt).data,
-            &NormalizedData::new(&yt.insert_axis(Axis(1))).data,
-            Some(&2),
-        )
-        .unwrap();
+        let rotation = pls_rotation(&xt, &yt.insert_axis(Axis(1)), Some(&2), true).unwrap();
         let expected = group_rotation(&rotation, &FIVE_INPUTS_GROUPS);
         assert_eq!(gp.w_star.dim(), (3, 2));
         assert_abs_diff_eq!(gp.w_star, expected, epsilon = 1e-12);

@@ -31,20 +31,22 @@ pub(crate) fn check_kpls_dim(kpls_dim: Option<&usize>, nx: usize) -> Result<()> 
 /// Weights of the training inputs: PLS rotations reducing their dimension to `kpls_dim`
 /// when specified (zeros if PLS fails on constant residuals), identity otherwise.
 ///
-/// `x` and `y` must already be scaled as wanted (e.g. standardized): PLS only
-/// centers them, the caller expressing the rotations in the coordinates the
-/// correlation model works in
+/// PLS centers `x` and `y`, and with `scale` divides their columns by their
+/// standard deviations (ddof 1, as egobox normalizes its inputs); without it,
+/// `x` and `y` must already be scaled as wanted. The caller expresses the
+/// rotations in the coordinates the correlation model works in
 pub(crate) fn pls_rotation<F: Float>(
     x: &ArrayBase<impl Data<Elem = F>, Ix2>,
     y: &Array2<F>,
     kpls_dim: Option<&usize>,
+    scale: bool,
 ) -> Result<Array2<F>> {
     let Some(n_components) = kpls_dim else {
         return Ok(Array2::eye(x.ncols()));
     };
     let ds = Dataset::new(x.to_owned(), y.to_owned());
     let w_star = PlsRegression::params(*n_components)
-        .scale(false)
+        .scale(scale)
         .fit(&ds)
         .map_or_else(
             |e| match e {

@@ -441,7 +441,7 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
             Some(_) => {
                 let xnorm = NormalizedData::new(xtrain);
                 let ynorm = NormalizedData::new(&ytrain);
-                pls_rotation(&xnorm.data, &ynorm.data, self.kpls_dim())?
+                pls_rotation(&xnorm.data, &ynorm.data, self.kpls_dim(), false)?
                     / &xnorm.std.insert_axis(Axis(1))
             }
             None => Array2::eye(xtrain.ncols()),
@@ -1017,7 +1017,7 @@ mod tests {
     #[test]
     fn test_sgp_kpls_input_scale_invariance() {
         // PLS weights are expressed in input units: scaling an input scales its
-        // weight inversely, leaving the model unchanged
+        // weight inversely, leaving the correlation model unchanged
         let (xt, yt) = make_2d_test_data(60);
         let fit = |xt: &Array2<f64>| {
             SparseKriging::params(Inducings::Randomized(10))
@@ -1040,12 +1040,14 @@ mod tests {
             epsilon = 1e-10
         );
         assert_abs_diff_eq!(sgp_scaled.w_star.row(1), sgp.w_star.row(1), epsilon = 1e-10);
+        // Same inducing points, scaled, and same covariances for a given variance
+        // (the variances, optimized, are left out: they depend on the optimizer)
+        assert_abs_diff_eq!(sgp_scaled.inducings, scale(&sgp.inducings), epsilon = 1e-12);
         let x = array![[0.3, -0.6], [-0.8, 0.1], [0.05, 0.9]];
-        assert_abs_diff_eq!(
-            sgp_scaled.predict(&scale(&x)).unwrap(),
-            sgp.predict(&x).unwrap(),
-            epsilon = 1e-6
-        );
+        let k = |sgp: &SparseGaussianProcess<f64, SquaredExponentialCorr>, x: &Array2<f64>| {
+            sgp.compute_k(x, &sgp.inducings, &sgp.w_star, &sgp.theta, 1.)
+        };
+        assert_abs_diff_eq!(k(&sgp_scaled, &scale(&x)), k(&sgp, &x), epsilon = 1e-10);
     }
 
     #[test]
