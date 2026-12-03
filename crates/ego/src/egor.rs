@@ -1145,6 +1145,44 @@ mod tests {
     }
 
     #[test]
+    fn test_theta_tuning_lengths() {
+        // Initial theta and bounds: one value, or one per input of the GP models
+        // (the 4 columns of the relaxed Float and Enum(3) variables) or per PLS
+        // component
+        let xtypes = [XType::Float(0., 25.), XType::Enum(3)];
+        use egobox_gp::ThetaTuning;
+        let config = |tuning: ThetaTuning<f64>, kpls_dim: Option<usize>| {
+            EgorBuilder::optimize(xsinx)
+                .configure(|cfg| cfg.configure_gp(|gp| gp.theta_tuning(tuning).kpls_dim(kpls_dim)))
+                .min_within_mixint_space(&xtypes)
+                .map(|_| ())
+        };
+        let full =
+            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
+        for (tuning, kpls_dim) in [
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), None),
+            (full(array![0.1], Array1::from_elem(2, (1e-2, 10.))), None),
+            (
+                full(Array1::from_elem(4, 0.1), array![(1e-2, 10.)]),
+                Some(2),
+            ),
+        ] {
+            let err = config(tuning, kpls_dim).expect_err("invalid theta tuning");
+            assert!(matches!(err, EgoError::InvalidConfigError(_)), "{err}");
+        }
+        for (tuning, kpls_dim) in [
+            (full(array![0.1], array![(1e-2, 10.)]), None),
+            (
+                full(Array1::from_elem(4, 0.1), Array1::from_elem(4, (1e-2, 10.))),
+                None,
+            ),
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), Some(2)),
+        ] {
+            assert!(config(tuning, kpls_dim).is_ok());
+        }
+    }
+
+    #[test]
     fn test_invalid_trego_config() {
         let res = EgorBuilder::optimize(xsinx)
             .configure(|cfg| cfg.configure_trego(|trego| trego.beta_uncertain(0.5)))

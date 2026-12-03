@@ -65,31 +65,56 @@ pub(crate) fn group_rotation<F: Float>(w: &Array2<F>, groups: &[usize]) -> Array
     wg
 }
 
+/// What the `dim` theta components are, for error messages
+const THETA_COMPONENTS: &str = "one per input, per theta group or per PLS component";
+
+/// Admissible numbers of theta values, for error messages
+fn theta_lengths(dim: usize) -> String {
+    if dim == 1 {
+        "1 value".to_string()
+    } else {
+        format!("1 or {dim} values ({THETA_COMPONENTS})")
+    }
+}
+
 /// Initial guess of theta of dimension `dim` given either one value for all components
 /// or one value per component
-pub(crate) fn broadcast_theta0<F: Float>(init: &Array1<F>, dim: usize) -> Array1<F> {
-    let theta0_dim = init.len();
-    if theta0_dim == 1 {
-        Array1::from_elem(dim, init[0])
-    } else if theta0_dim == dim {
-        init.to_owned()
-    } else {
-        panic!(
-            "Initial guess for theta should be either 1-dim or dim of xtrain (w_star.ncols()), got {theta0_dim}"
-        )
+pub(crate) fn broadcast_theta0<F: Float>(init: &Array1<F>, dim: usize) -> Result<Array1<F>> {
+    match init.len() {
+        1 => Ok(Array1::from_elem(dim, init[0])),
+        n if n == dim => Ok(init.to_owned()),
+        n => Err(GpError::InvalidValueError(format!(
+            "Initial theta should have {}, got {n}",
+            theta_lengths(dim)
+        ))),
     }
 }
 
 /// Bounds of theta of dimension `dim` given either one bounds for all components
 /// or one bounds per component
-pub(crate) fn broadcast_bounds<F: Float>(bounds: &Array1<(F, F)>, dim: usize) -> Vec<(F, F)> {
-    let bounds_dim = bounds.len();
-    if bounds_dim == 1 {
-        vec![bounds[0]; dim]
-    } else if bounds_dim == dim {
-        bounds.to_vec()
-    } else {
-        panic!("Bounds for theta should be either 1-dim or dim of xtrain ({dim}), got {bounds_dim}")
+pub(crate) fn broadcast_bounds<F: Float>(
+    bounds: &Array1<(F, F)>,
+    dim: usize,
+) -> Result<Vec<(F, F)>> {
+    match bounds.len() {
+        1 => Ok(vec![bounds[0]; dim]),
+        n if n == dim => Ok(bounds.to_vec()),
+        n => Err(GpError::InvalidValueError(format!(
+            "Theta bounds should have {}, got {n}",
+            theta_lengths(dim)
+        ))),
+    }
+}
+
+/// Check that the active components of a partial theta tuning are among the `dim`
+/// theta components
+pub(crate) fn check_active(active: &[usize], dim: usize) -> Result<()> {
+    match active.iter().find(|&&i| i >= dim) {
+        Some(i) => Err(GpError::InvalidValueError(format!(
+            "Active theta component {i} out of range: the model has {dim} theta components \
+             ({THETA_COMPONENTS})"
+        ))),
+        None => Ok(()),
     }
 }
 

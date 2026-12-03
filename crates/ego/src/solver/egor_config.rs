@@ -1076,6 +1076,29 @@ impl EgorConfig {
             )));
         }
 
+        // Initial theta and its bounds: one value, or one per input of the GP models
+        // (the columns of the continuous relaxation) or per PLS component
+        if !config.xtypes.is_empty() {
+            let dim = config
+                .gp
+                .kpls_dim
+                .unwrap_or_else(|| egobox_moe::as_continuous_limits::<f64>(&config.xtypes).nrows());
+            let init = config.gp.theta_tuning.init().len();
+            let bounds = crate::utils::theta_bounds(&config.gp.theta_tuning).len();
+            let expected = if dim == 1 {
+                "1 value".to_string()
+            } else {
+                format!("1 or {dim} values (one per input, or per PLS component with kpls_dim)")
+            };
+            for (what, n) in [("theta init", init), ("theta bounds", bounds)] {
+                if n != 1 && n != dim {
+                    return Err(crate::EgoError::InvalidConfigError(format!(
+                        "EgorConfig invalid: {what} should have {expected}, got {n}"
+                    )));
+                }
+            }
+        }
+
         // Fix theta tuning if n_start is 0
         if config.gp.n_start == 0 {
             log::info!(

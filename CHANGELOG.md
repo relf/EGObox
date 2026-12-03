@@ -21,6 +21,16 @@
   uses the algebraic kernel too. `egobox-gp`: `GpParams::theta_groups` and `kpls_dim` can be combined (`kpls_dim` at
   most the number of groups). `algebraic_kernel_unsupported_option` keeps its signature, its `kpls_dim` argument
   being ignored. Python: `Gpx` passes `kpls_dim` to the hierarchical mixture
+  by @relf in <https://github.com/relf/EGObox/pull/605>
+* **Fixes** (GP hyperparameters): a theta init or bounds of the wrong length (neither one value nor one per input,
+  theta group or PLS component), or a `ThetaTuning::Partial` active component out of range, is an error instead
+  of a panic, in `egobox-gp` (full and sparse GPs) and in `Egor`, whose configuration check now validates them
+  (e.g. one theta init per input with `kpls_dim` was a panic). Python raises `ValueError` for them, including GP
+  errors on invalid values (`RuntimeError` before). A fixed theta given as one value, and the initial value of a
+  partial tuning, are used for every component: the model's `theta()` has one value per component (it kept the
+  single value). `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients`: it computed
+  the derivative of `exp(-θ d²)` instead of the squared exponential `exp(-½ θ² d²)` of egobox, ignoring PLS
+  weights and other correlation models
 
 ## Version 1.2.0 - 01/12/2026
 

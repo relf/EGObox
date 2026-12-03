@@ -464,7 +464,7 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
 
         // Initial guess for theta
         let theta0_dim = self.theta_tuning().init().len();
-        let theta0 = broadcast_theta0(self.theta_tuning().init(), w_star.ncols());
+        let theta0 = broadcast_theta0(self.theta_tuning().init(), w_star.ncols())?;
 
         // Initial guess for variance
         let y_std = ytrain.std_axis(Axis(0), F::one());
@@ -535,7 +535,7 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
         let bounds = if let Some(theta_bounds) = theta_bounds {
             // Bounds of theta, then variance and optionally noise variance slots: the latter
             // take the first theta bounds to seed the multistart and are set right after
-            let mut bounds = broadcast_bounds(theta_bounds, w_star.ncols());
+            let mut bounds = broadcast_bounds(theta_bounds, w_star.ncols())?;
             bounds.resize(params_0.len(), bounds[0]);
             bounds
         } else {
@@ -999,6 +999,29 @@ mod tests {
             assert_eq!(sgp.theta().len(), 2);
             assert!(sgp.theta()[0] >= 1e-2 && sgp.theta()[0] <= 1e1);
             assert!(sgp.theta()[1] >= 1e-3 && sgp.theta()[1] <= 1e2);
+        }
+    }
+
+    #[test]
+    fn test_sgp_theta_tuning_lengths() {
+        // Theta values given with the wrong length are errors, not panics
+        let (xt, yt) = make_2d_test_data(30);
+        for tuning in [
+            ThetaTuning::Fixed(array![0.5, 0.5, 0.5]),
+            ThetaTuning::Full {
+                init: array![0.1],
+                bounds: Array1::from_elem(3, (1e-3, 10.)),
+            },
+        ] {
+            let err = SparseKriging::params(Inducings::Randomized(5))
+                .theta_tuning(tuning)
+                .seed(Some(42))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect_err("invalid theta tuning");
+            assert!(
+                err.to_string().contains("should have 1 or 2 values"),
+                "{err}"
+            );
         }
     }
 

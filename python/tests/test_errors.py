@@ -73,6 +73,25 @@ class TestErrors(unittest.TestCase):
             self.yt,
         )
 
+    def test_bad_theta_lengths(self):
+        # one theta value, or one per input (or per PLS component)
+        xt = np.random.default_rng(0).random((12, 3))
+        yt = xt[:, 0] + xt[:, 1] * xt[:, 2]
+        for options in [
+            {"theta_init": [0.1, 0.1]},
+            {"theta_bounds": [[1e-3, 10.0], [1e-3, 10.0]]},
+            {"theta_init": [0.1, 0.1, 0.1], "kpls_dim": 1},
+        ]:
+            self.assertRaisesStd(ValueError, egx.Gpx.builder(**options).fit, xt, yt)
+        egor = egx.Egor(
+            [[0.0, 1.0], [0.0, 1.0]],
+            gp_config=egx.GpConfig(theta_init=[0.1, 0.1, 0.1]),
+            seed=0,
+        )
+        self.assertRaisesStd(
+            ValueError, egor.minimize, lambda x: x[:, :1] ** 2, max_iters=1
+        )
+
     def test_bad_trego(self):
         self.assertRaisesStd(TypeError, egx.Egor, [[0.0, 1.0]], trego=3.5)
 

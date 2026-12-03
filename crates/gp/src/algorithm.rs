@@ -4,8 +4,8 @@ use crate::linalg::{
 };
 use crate::mean_models::*;
 use crate::optimization::{
-    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, group_rotation,
-    into_f64, multistart_minimize, pls_rotation, prepare_multistart,
+    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_active, check_kpls_dim,
+    group_rotation, into_f64, multistart_minimize, pls_rotation, prepare_multistart,
 };
 use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer, n_groups};
 use crate::utils::{
@@ -635,74 +635,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
 
     /// Predict derivatives of the output prediction
     /// wrt the kxth component at a set of n points `x` specified as a (n, nx) matrix where x has nx components.
+    /// This is the `kx` column of [`predict_gradients`](Self::predict_gradients).
     pub fn predict_kth_derivatives(
         &self,
         x: &ArrayBase<impl Data<Elem = F>, Ix2>,
         kx: usize,
     ) -> Array1<F> {
-        // The direct computation below applies a theta component per column
-        // (squared exponential, no weights)
-        if self.params.theta_groups.is_some() {
-            return self.predict_gradients(x).column(kx).to_owned();
-        }
-        let xnorm = (x - &self.xt_norm.mean) / &self.xt_norm.std;
-        let corr = self._compute_correlation(&xnorm);
-
-        let beta = &self.inner_params.beta;
-        let gamma = &self.inner_params.gamma;
-
-        let df_dx_kx = if self.inner_params.beta.nrows() <= 1 + self.xt_norm.data.ncols() {
-            // for constant or linear: df/dx = cst ([0] or [1]) for all x, so takes use x[0] to get the constant
-            let df = self.params.mean.jac(&x.row(0));
-            let df_dx = df.t().row(kx).dot(beta);
-            df_dx.broadcast((x.nrows(), 1)).unwrap().to_owned()
-        } else {
-            // for quadratic df/dx really depends on x
-            let mut dfdx = Array2::zeros((x.nrows(), 1));
-            Zip::from(dfdx.rows_mut())
-                .and(xnorm.rows())
-                .for_each(|mut dfxi, xi| {
-                    let df = self.params.mean.jac(&xi);
-                    let df_dx = (df.t().row(kx)).dot(beta);
-                    dfxi.assign(&df_dx);
-                });
-            dfdx
-        };
-
-        let nr = x.nrows();
-        let nc = self.xt_norm.data.nrows();
-        let d_dx_1 = &xnorm
-            .column(kx)
-            .to_owned()
-            .into_shape_with_order((nr, 1))
-            .unwrap()
-            .broadcast((nr, nc))
-            .unwrap()
-            .to_owned();
-
-        let d_dx_2 = self
-            .xt_norm
-            .data
-            .column(kx)
-            .to_owned()
-            .as_standard_layout()
-            .into_shape_with_order((1, nc))
-            .unwrap()
-            .to_owned();
-
-        let d_dx = d_dx_1 - d_dx_2;
-
-        // Get pairwise componentwise L1-distances to the input training set
-        let theta = &self.theta.to_owned();
-        let d_dx_corr = d_dx * corr;
-
-        // (df(xnew)/dx).beta + (dr(xnew)/dx).R^-1(ytrain - f.beta)
-        // gamma = R^-1(ytrain - f.beta)
-        // Warning: squared exponential only
-        let res = (df_dx_kx - d_dx_corr.dot(gamma).map(|v| F::cast(2.) * theta[kx] * *v))
-            * self.yt_norm.std[0]
-            / self.xt_norm.std[kx];
-        res.column(0).to_owned()
+        self.predict_gradients(x).column(kx).to_owned()
     }
 
     /// Predict derivatives at a set of point `x` specified as a (n, nx) matrix where x has nx components.
@@ -938,11 +877,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         let dim = self.theta_dim(x.ncols());
 
         let active = match self.theta_tuning() {
-            ThetaTuning::Partial { active, .. } => active.to_vec(),
+            ThetaTuning::Partial { active, .. } => {
+                check_active(active, dim)?;
+                active.to_vec()
+            }
             ThetaTuning::Fixed(_) | ThetaTuning::Full { .. } => (0..dim).collect::<Vec<_>>(),
         };
-        // Initial guess for theta
-        let theta0 = broadcast_theta0(self.theta_tuning().init(), dim);
+        // Initial guess for theta, also the fixed theta, with one value per component
+        let theta0 = broadcast_theta0(self.theta_tuning().init(), dim)?;
 
         let xtrain = NormalizedData::new_with_unscaled(x, self.unscaled_columns());
         let ytrain = NormalizedData::new(&y);
@@ -983,14 +925,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
 
         // Theta base value, components to optimize (none when theta is fixed) and their bounds
         let (theta_base, active, theta_bounds) = match self.theta_tuning() {
-            ThetaTuning::Fixed(init) => (init.to_owned(), vec![], vec![]),
+            ThetaTuning::Fixed(_) => (theta0.to_owned(), vec![], vec![]),
             ThetaTuning::Full { init: _, bounds }
             | ThetaTuning::Partial {
                 init: _,
                 bounds,
                 active: _,
             } => {
-                let bounds = broadcast_bounds(bounds, w_star.ncols());
+                let bounds = broadcast_bounds(bounds, dim)?;
 
                 // Select bounds wrt to activity
                 let active_bounds = bounds
@@ -1113,15 +1055,15 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
 
         // Set optimized theta components
         let opt_theta = match self.theta_tuning() {
-            ThetaTuning::Fixed(init) => init.to_owned(),
+            ThetaTuning::Fixed(_) => theta0,
             ThetaTuning::Full { init: _, bounds: _ } => opt_active,
             ThetaTuning::Partial {
-                init,
+                init: _,
                 bounds: _,
                 active,
             } => {
                 // In case of partial optimization we set only active components
-                let mut opt_theta = init.to_owned();
+                let mut opt_theta = theta0;
                 std::iter::zip(active.clone(), opt_active)
                     .for_each(|(i, xi)| opt_theta[i] = F::cast(xi));
                 opt_theta
@@ -2981,6 +2923,78 @@ mod tests {
             scaled.predict_gradients(&x),
             epsilon = 1e-8
         );
+    }
+
+    #[test]
+    fn test_theta_tuning_lengths() {
+        // Theta values given with the wrong length are errors, not panics: one
+        // value, or one per theta component (input, group or PLS component)
+        let (xt, yt) = three_inputs_data(12);
+        let ds = Dataset::new(xt, yt);
+        let full =
+            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
+        let invalid = [
+            (
+                Kriging::params()
+                    .kpls_dim(Some(1))
+                    .theta_tuning(full(array![0.1, 0.1, 0.1], array![(1e-3, 10.)])),
+                "Initial theta should have 1 value, got 3",
+            ),
+            (
+                Kriging::params().theta_tuning(full(array![0.1, 0.1], array![(1e-3, 10.)])),
+                "Initial theta should have 1 or 3 values",
+            ),
+            (
+                Kriging::params().theta_tuning(full(array![0.1], array![(1e-3, 10.), (1e-3, 10.)])),
+                "Theta bounds should have 1 or 3 values",
+            ),
+            (
+                Kriging::params()
+                    .kpls_dim(Some(1))
+                    .theta_tuning(full(array![0.1], Array1::from_elem(3, (1e-3, 10.)))),
+                "Theta bounds should have 1 value, got 3",
+            ),
+            (
+                Kriging::params().theta_tuning(ThetaTuning::Fixed(array![0.5, 0.5])),
+                "Initial theta should have 1 or 3 values",
+            ),
+            (
+                Kriging::params().theta_tuning(ThetaTuning::Partial {
+                    init: array![0.1, 0.1, 0.1],
+                    bounds: array![(1e-3, 10.)],
+                    active: vec![5],
+                }),
+                "Active theta component 5 out of range",
+            ),
+        ];
+        for (params, message) in invalid {
+            let err = params.fit(&ds).expect_err("invalid theta tuning");
+            assert!(err.to_string().contains(message), "{err}");
+        }
+
+        // One fixed value is used for every component
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![0.5]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(gp.theta(), &array![0.5, 0.5, 0.5]);
+        let x = array![[0.3, 12., -0.5]];
+        assert_abs_diff_eq!(
+            gp.predict_kth_derivatives(&x, 2),
+            gp.predict_gradients(&x).column(2),
+            epsilon = 1e-10
+        );
+        // Partial optimization from one initial value: the other components keep it
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Partial {
+                init: array![0.5],
+                bounds: array![(1e-3, 10.)],
+                active: vec![2],
+            })
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(gp.theta().len(), 3);
+        assert_eq!((gp.theta()[0], gp.theta()[1]), (0.5, 0.5));
     }
 
     #[test]
