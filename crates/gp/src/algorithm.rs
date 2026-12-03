@@ -4,8 +4,8 @@ use crate::linalg::{
 };
 use crate::mean_models::*;
 use crate::optimization::{
-    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, into_f64,
-    multistart_minimize, pls_rotation, prepare_multistart,
+    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, group_rotation,
+    into_f64, multistart_minimize, pls_rotation, prepare_multistart,
 };
 use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer, n_groups};
 use crate::utils::{
@@ -948,10 +948,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         let ytrain = NormalizedData::new(&y);
 
         // Weights of the inputs of the correlation model, the input columns or,
-        // with theta groups, the groups of columns: PLS rotations or identity
-        let w_star = match self.theta_groups() {
-            Some(groups) => Array2::eye(n_groups(groups)),
-            None => pls_rotation(x, &y, self.kpls_dim())?,
+        // with theta groups, the groups of columns: PLS rotations (reduced to one
+        // row per group with groups) or identity
+        let w_star = match (self.theta_groups(), self.kpls_dim()) {
+            (Some(groups), None) => Array2::eye(n_groups(groups)),
+            (Some(groups), Some(_)) => {
+                group_rotation(&pls_rotation(x, &y, self.kpls_dim())?, groups)
+            }
+            (None, _) => pls_rotation(x, &y, self.kpls_dim())?,
         };
         let mut x_distances = DiffMatrix::new(&xtrain.data);
         let sums = x_distances
@@ -2984,12 +2988,28 @@ mod tests {
         use linfa::ParamGuard;
         let (xt, yt) = three_inputs_data(10);
         let ds = Dataset::new(xt, yt);
-        // Exclusive with PLS, groups numbered from 0 with no gap, one theta
+        // With PLS, at most one component per group and one theta initial
+        // value per component; groups numbered from 0 with no gap, one theta
         // initial value per group
         assert!(
             Kriging::<f64>::params()
                 .theta_groups(Some(vec![0, 0, 1]))
                 .kpls_dim(Some(1))
+                .check()
+                .is_ok()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(3))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1., 1.]))
                 .check()
                 .is_err()
         );
@@ -3215,4 +3235,137 @@ mod tests {
     test_theta_groups_any_corr!(AbsoluteExponential);
     test_theta_groups_any_corr!(Matern32);
     test_theta_groups_any_corr!(Matern52);
+
+    /// Training data of a function of five inputs, in three groups `[0, 0, 1, 2, 2]`
+    fn five_inputs_data() -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[-1., 1.], [-1., 1.], [-1., 1.], [-1., 1.], [0., 1.]];
+        let xt: Array2<f64> = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(1))
+            .sample(25);
+        let yt = xt.map_axis(Axis(1), |x| {
+            (3. * x[0]).sin() + x[1] * x[2] + x[3] * x[3] + 0.5 * x[4]
+        });
+        (xt, yt)
+    }
+
+    const FIVE_INPUTS_GROUPS: [usize; 5] = [0, 0, 1, 2, 2];
+
+    #[test]
+    fn test_theta_groups_kpls_weights() {
+        // With PLS, the weights of the groups are the root sums of squares of the
+        // PLS rotation rows of their columns, one theta component per PLS component
+        let (xt, yt) = five_inputs_data();
+        let gp = Kriging::params()
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(2))
+            .fit(&Dataset::new(xt.clone(), yt.clone()))
+            .expect("GP fit");
+        assert_eq!(gp.theta().len(), 2);
+        assert_eq!(gp.kpls_dim(), Some(2));
+        let rotation = pls_rotation(&xt, &yt.insert_axis(Axis(1)), Some(&2)).unwrap();
+        let expected = group_rotation(&rotation, &FIVE_INPUTS_GROUPS);
+        assert_eq!(gp.w_star.dim(), (3, 2));
+        assert_abs_diff_eq!(gp.w_star, expected, epsilon = 1e-12);
+        assert_abs_diff_eq!(
+            expected.row(0).mapv(|v| v * v),
+            rotation.row(0).mapv(|v| v * v) + rotation.row(1).mapv(|v| v * v),
+            epsilon = 1e-12
+        );
+        // as many components as groups: no reduction
+        let gp = Kriging::params()
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(3))
+            .fit(&Dataset::new(xt, five_inputs_data().1))
+            .expect("GP fit");
+        assert_eq!(gp.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_as_theta_per_group() {
+        // The kernel of each group only depends on its distance: with the squared
+        // exponential (resp. absolute exponential) correlation, the PLS components
+        // `theta_l` give group `g` the theta `‖theta ⊙ w_g‖` (resp. `Σ_l theta_l |w_gl|`)
+        fn check<Corr: CorrelationModel<f64>>(corr: Corr, per_group: fn(&Array1<f64>) -> f64) {
+            let (xt, yt) = five_inputs_data();
+            let theta = array![1.3, 0.4];
+            let gp = GpParams::new(ConstantMean(), corr)
+                .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                .kpls_dim(Some(2))
+                .theta_tuning(ThetaTuning::Fixed(theta.clone()))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fit");
+            let theta_groups: Array1<f64> = gp
+                .w_star
+                .rows()
+                .into_iter()
+                .map(|w| per_group(&(&theta * &w)))
+                .collect();
+            let gp_groups = GpParams::new(ConstantMean(), corr)
+                .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                .theta_tuning(ThetaTuning::Fixed(theta_groups))
+                .fit(&Dataset::new(xt, yt))
+                .expect("GP fit");
+            let x = array![[0.3, -0.6, 0.5, 0.1, 0.9], [-0.8, 0.1, 0.2, -0.4, 0.3]];
+            assert_abs_diff_eq!(
+                gp.predict(&x).unwrap(),
+                gp_groups.predict(&x).unwrap(),
+                epsilon = 1e-10
+            );
+            assert_abs_diff_eq!(
+                gp.predict_var(&x).unwrap(),
+                gp_groups.predict_var(&x).unwrap(),
+                epsilon = 1e-10
+            );
+        }
+        check(SquaredExponentialCorr(), |tw| {
+            tw.mapv(|v| v * v).sum().sqrt()
+        });
+        check(AbsoluteExponentialCorr(), |tw| tw.mapv(f64::abs).sum());
+    }
+
+    macro_rules! test_theta_groups_kpls_gradients {
+        ($corr:ident) => {
+            paste! {
+                #[test]
+                fn [<test_theta_groups_kpls_gradients_ $corr:snake>]() {
+                    let (xt, yt) = five_inputs_data();
+                    let gp = GpParams::new(ConstantMean(), [<$corr Corr>]())
+                        .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                        .kpls_dim(Some(2))
+                        .fit(&Dataset::new(xt.clone(), yt))
+                        .expect("GP fit");
+                    let x = array![[0.3, -0.6, 0.5, 0.1, 0.9], [-0.8, 0.1, 0.2, -0.4, 0.3]];
+                    let dvals = gp.predict_gradients(&x);
+                    let dvars = gp.predict_var_gradients(&x);
+                    assert_fdiff_close(|x| gp.predict(x).unwrap(), &x, &dvals, 1.);
+                    assert_fdiff_close(|x| gp.predict_var(x).unwrap(), &x, &dvars, gp.variance());
+                    assert!(gp.predict_gradients(&xt).iter().all(|g| g.is_finite()));
+                }
+            }
+        };
+    }
+
+    test_theta_groups_kpls_gradients!(SquaredExponential);
+    test_theta_groups_kpls_gradients!(AbsoluteExponential);
+    test_theta_groups_kpls_gradients!(Matern52);
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_groups_kpls_save_load() {
+        let (xt, yt) = five_inputs_data();
+        let gp = GpParams::new(ConstantMean(), Matern52Corr())
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(2))
+            .fit(&Dataset::new(xt.clone(), yt))
+            .expect("GP fit");
+        let json = serde_json::to_string(&gp).unwrap();
+        let loaded: GaussianProcess<f64, ConstantMean, Matern52Corr> =
+            serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.kpls_dim(), Some(2));
+        assert_abs_diff_eq!(
+            loaded.predict(&xt).unwrap(),
+            gp.predict(&xt).unwrap(),
+            epsilon = 1e-12
+        );
+    }
 }

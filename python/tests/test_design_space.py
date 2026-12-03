@@ -373,13 +373,19 @@ class TestGpxDesignSpace(unittest.TestCase):
             self.assertEqual(gpx.thetas.shape, (1, 3))
             np.testing.assert_allclose(gpx.predict(self.xt), self.yt, atol=1e-6)
 
+    def test_kpls(self):
+        # PLS over the variables: one theta per PLS component
+        gpx = egx.Gpx.builder(self.ds, kpls_dim=2, seed=0).fit(self.xt, self.yt)
+        self.assertTrue(str(gpx).startswith("HierarchicalMixture"))
+        self.assertEqual(gpx.thetas.shape, (1, 2))
+        np.testing.assert_allclose(gpx.predict(self.xt), self.yt, atol=1e-6)
+        # as many components as variables: no reduction
+        gpx = egx.Gpx.builder(self.ds, kpls_dim=3, seed=0).fit(self.xt, self.yt)
+        self.assertEqual(gpx.thetas.shape, (1, 3))
+
     def test_unsupported_options(self):
-        for options in [
-            {"kpls_dim": 1},
-            {"n_clusters": 2},
-        ]:
-            with self.assertRaises(ValueError):
-                egx.Gpx.builder(self.ds, **options).fit(self.xt, self.yt)
+        with self.assertRaises(ValueError):
+            egx.Gpx.builder(self.ds, n_clusters=2).fit(self.xt, self.yt)
 
     def test_without_decreed_variables(self):
         # value constraints only: a mixed-integer model, Matern allowed

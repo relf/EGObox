@@ -22,20 +22,19 @@ use serde::{Deserialize, Serialize};
 /// GP options which prevent the algebraic kernel of [`HierarchicalGpMixture`],
 /// if any.
 ///
-/// The algebraic kernel requires full GP experts, a single cluster, and no PLS
-/// dimension reduction, which mixes the embedding columns of different
-/// variables. Every correlation model is supported: the `_correlation_spec`
-/// argument is kept for compatibility and ignored.
+/// The algebraic kernel requires full GP experts and a single cluster. Every
+/// correlation model and PLS dimension reduction (over the variables, see
+/// [`GpParams::theta_groups`](egobox_gp::GpParams::theta_groups)) are
+/// supported: the `_correlation_spec` and `_kpls_dim` arguments are kept for
+/// compatibility and ignored.
 pub fn algebraic_kernel_unsupported_option(
     _correlation_spec: CorrelationSpec,
     n_clusters: &NbClusters,
-    kpls_dim: Option<usize>,
+    _kpls_dim: Option<usize>,
     gp_type: &GpType<f64>,
 ) -> Option<String> {
     if !n_clusters.is_mono() {
         Some(format!("{n_clusters:?} clusters instead of one"))
-    } else if let Some(kpls_dim) = kpls_dim {
-        Some(format!("PLS dimension reduction (kpls_dim = {kpls_dim})"))
     } else if !matches!(gp_type, GpType::FullGp) {
         Some("sparse GP experts".to_string())
     } else {
@@ -108,17 +107,36 @@ impl HierarchicalGpMixtureValidParams {
         }
     }
 
-    /// Mixture parameters for training on the embedding: one theta per
-    /// variable, and initial thetas and bounds given per column of the relaxed
-    /// space reduced to their first column of each variable. The options are
-    /// already checked to allow the algebraic kernel.
+    /// Mixture parameters for training on the embedding: the columns of each
+    /// variable form a theta group. Without PLS, one theta per variable, and
+    /// initial thetas and bounds given per column of the relaxed space reduced
+    /// to their first column of each variable. With PLS, one theta per PLS
+    /// component (tunings kept as given), the PLS rotation being reduced to one
+    /// row per variable; PLS with as many components as variables or more is
+    /// dropped, there being nothing to reduce. The options are already checked
+    /// to allow the algebraic kernel.
     fn embedding_gpmix_params(&self, embedding: &Embedding) -> Result<GpMixtureParams<f64>> {
         let gpmix = self.gpmix_params.check_ref()?;
-        let tunings: Vec<_> = gpmix
-            .theta_tunings()
-            .iter()
-            .map(|tuning| per_variable(tuning, embedding))
-            .collect();
+        let n_vars = self.design_space.xtypes().len();
+        let kpls_dim = gpmix.kpls_dim().filter(|&d| {
+            let reduces = d < n_vars;
+            if !reduces {
+                log::info!(
+                    "PLS dimension reduction (kpls_dim = {d}) dropped: \
+                     the hierarchical design space has {n_vars} variables"
+                );
+            }
+            reduces
+        });
+        let tunings: Vec<_> = if kpls_dim.is_some() {
+            gpmix.theta_tunings().to_vec()
+        } else {
+            gpmix
+                .theta_tunings()
+                .iter()
+                .map(|tuning| per_variable(tuning, embedding))
+                .collect()
+        };
         // A single cluster, whose prediction is the expert's: hard recombination
         // gives the same predictions as a smooth one, whose gradients go through
         // the gaussian mixture density, which can underflow in the embedding
@@ -127,6 +145,7 @@ impl HierarchicalGpMixtureValidParams {
             .gpmix_params
             .clone()
             .recombination(Recombination::Hard)
+            .kpls_dim(kpls_dim)
             .theta_tunings(&tunings)
             .theta_groups(Some(embedding.theta_groups()))
             .unscaled_columns(&embedding.unscaled_columns()))
@@ -890,13 +909,26 @@ mod tests {
                     .is_ok()
             );
         }
+        // PLS too
         let gpmix = GpMixtureParams::new().kpls_dim(Some(1));
+        assert!(
+            HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .check()
+                .is_ok()
+        );
+        let gpmix = GpMixtureParams::new().n_clusters(NbClusters::fixed(2));
         let err = HierarchicalGpMixtureParams::new(&ds, &gpmix)
             .check()
             .err()
             .unwrap();
-        assert!(err.to_string().contains("PLS"), "{err}");
-        let gpmix = GpMixtureParams::new().n_clusters(NbClusters::fixed(2));
+        assert!(err.to_string().contains("clusters"), "{err}");
+        let gpmix = GpMixtureParams::new_with_rng(
+            GpType::SparseGp {
+                sparse_method: crate::SparseMethod::Fitc,
+                inducings: crate::Inducings::Randomized(4),
+            },
+            Xoshiro256Plus::seed_from_u64(0),
+        );
         assert!(
             HierarchicalGpMixtureParams::new(&ds, &gpmix)
                 .check()
@@ -934,12 +966,69 @@ mod tests {
         let model = builder.train(xt.view(), yt.view()).unwrap();
         assert!(model.to_string().starts_with("Hierarchical"), "{model}");
 
-        // fallback to imputation when the options don't allow the algebraic kernel
-        // (initial thetas per PLS component)
+        // PLS over the variables (initial thetas per PLS component)
         builder.set_theta_tunings(&[ThetaTuning::default()]);
         builder.set_kpls_dim(Some(1));
         let model = builder.train(xt.view(), yt.view()).unwrap();
+        assert!(model.to_string().starts_with("Hierarchical"), "{model}");
+        assert_eq!(model.experts()[0].theta().len(), 1);
+
+        // fallback to imputation when the options don't allow the algebraic kernel
+        builder.set_kpls_dim(None);
+        builder.set_n_clusters(NbClusters::fixed(2));
+        let model = builder.train(xt.view(), yt.view()).unwrap();
         assert!(model.to_string().starts_with("MixInt"), "{model}");
+    }
+
+    #[test]
+    fn test_kpls() {
+        // PLS over the variables: one theta per PLS component, each variable
+        // keeping its Euclidean distance
+        let ds = design_space();
+        let xt = relaxed(&ds, &xfolded());
+        let yt = f(&xfolded());
+        for spec in [
+            CorrelationSpec::SQUAREDEXPONENTIAL,
+            CorrelationSpec::MATERN52,
+        ] {
+            let gpmix = GpMixtureParams::new()
+                .correlation_spec(spec)
+                .kpls_dim(Some(2));
+            let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap();
+            assert_eq!(model.experts()[0].theta().len(), 2);
+            assert_abs_diff_eq!(model.predict(&xt.view()).unwrap(), yt, epsilon = 1e-6);
+            // values of excluded variables don't matter
+            let x = relaxed(&ds, &array![[0., 0.3, 1.], [0., 1.8, 2.]]);
+            let pred = model.predict(&x.view()).unwrap();
+            assert_abs_diff_eq!(pred[0], pred[1], epsilon = 1e-12);
+            // gradients
+            let x = relaxed(&ds, &array![[1., 0.55, 1.], [0., 0.5, 0.]]);
+            let grads = model.predict_gradients(&x.view()).unwrap();
+            let h = 1e-6;
+            let (mut xp, mut xm) = (x.clone(), x.clone());
+            xp[[0, 2]] += h;
+            xm[[0, 2]] -= h;
+            let fd = (model.predict(&xp.view()).unwrap()[0]
+                - model.predict(&xm.view()).unwrap()[0])
+                / (2. * h);
+            assert_abs_diff_eq!(grads[[0, 2]], fd, epsilon = 1e-5);
+            assert_eq!(grads.row(1).slice(ndarray::s![2..]).to_vec(), vec![0.; 4]);
+        }
+
+        // as many PLS components as variables or more: no reduction
+        for kpls_dim in [3, 10] {
+            let gpmix = GpMixtureParams::new().kpls_dim(Some(kpls_dim));
+            let model = HierarchicalGpMixtureParams::new(&ds, &gpmix)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap();
+            assert_eq!(model.experts()[0].theta().len(), 3);
+        }
     }
 
     #[test]

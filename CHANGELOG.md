@@ -4,14 +4,23 @@
 
 * Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
   absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
-  Only several clusters, KPLS and sparse GPs still fall back to the mixed-integer GP trained on corrected points.
   `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
   `GpParams::theta_groups`, whatever the model (it was column by column, which only the squared exponential one
   combines Euclidean-wise). `algebraic_kernel_unsupported_option` keeps its signature, its correlation argument
   being ignored
+  by @relf in <https://github.com/relf/EGObox/pull/604>
 * **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
   1.2.0 or earlier no longer load: GP models now save their theta groups (`GpParams::theta_groups`), needed to
   predict. JSON GP model files still load, hierarchical models of 1.2.0 included, and predict the same
+  by @relf in <https://github.com/relf/EGObox/pull/604>
+* Hierarchical design spaces: the algebraic kernel works with KPLS (`kpls_dim`), the PLS reduction being applied
+  over the variables: one theta per PLS component, and the PLS rotation reduced to one weight per variable (root
+  sum of squares of the rows of its columns), so that each variable keeps its Euclidean distance. A `kpls_dim` not
+  smaller than the number of variables is ignored. Only several clusters and sparse GPs still fall back to the
+  mixed-integer GP trained on corrected points; `Egor`'s viability surrogate, which uses KPLS from 10 inputs, now
+  uses the algebraic kernel too. `egobox-gp`: `GpParams::theta_groups` and `kpls_dim` can be combined (`kpls_dim` at
+  most the number of groups). `algebraic_kernel_unsupported_option` keeps its signature, its `kpls_dim` argument
+  being ignored. Python: `Gpx` passes `kpls_dim` to the hierarchical mixture
 
 ## Version 1.2.0 - 01/12/2026
 

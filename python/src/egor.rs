@@ -94,7 +94,7 @@ fn parse_run_info(py: Python, value: Py<PyAny>) -> PyResult<RunInfo> {
 ///     excluded variables at their default value, value constraints satisfied (see
 ///     `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
 ///     GP models use the algebraic kernel of hierarchical spaces when the GP configuration
-///     allows it (one cluster, no kpls_dim, any correlation), otherwise
+///     allows it (one cluster, any correlation, kpls_dim applied over the variables), otherwise
 ///     they are trained on the corrected points, as without decreed variables.
 ///     CoEGO (`coego_n_coop`) is not supported.
 /// gp_config : GpConfig or dict, optional

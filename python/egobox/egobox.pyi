@@ -687,7 +687,7 @@ class Egor:
         excluded variables at their default value, value constraints satisfied (see
         `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
         GP models use the algebraic kernel of hierarchical spaces when the GP configuration
-        allows it (one cluster, no kpls_dim, any correlation), otherwise
+        allows it (one cluster, any correlation, kpls_dim applied over the variables), otherwise
         they are trained on the corrected points, as without decreed variables.
         CoEGO (`coego_n_coop`) is not supported.
     gp_config : GpConfig or dict, optional
@@ -1254,8 +1254,9 @@ class GpMix:
     
         With a hierarchical DesignSpace which has decreed variables, points are corrected
         (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
-        spaces, with one theta per variable and any correlation: it requires one cluster and
-        no kpls_dim (ValueError is raised at fit otherwise). Without
+        spaces, with one theta per variable (or per PLS component with kpls_dim, PLS being
+        applied over the variables) and any correlation: it requires one cluster
+        (ValueError is raised at fit otherwise). Without
         decreed variables, all variables are always included and the mixture is the same as
         with the variable specifications.
     regr_spec : int
@@ -1269,6 +1270,8 @@ class GpMix:
         any bit-wise union of these values (e.g. CorrelationSpec.MATERN32 | CorrelationSpec.MATERN52)
     kpls_dim : int, optional
         Number of components to be used when PLS projection is used (a.k.a KPLS method), 0 < kpls_dim < nx.
+        With a hierarchical DesignSpace, PLS is applied over the variables, and ignored when
+        kpls_dim is not smaller than their number.
         This is used to address high-dimensional problems typically when nx > 9.
     n_clusters : int
         Number of clusters used by the mixture of surrogate experts (default is 1).

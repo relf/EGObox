@@ -52,8 +52,9 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 ///     With a hierarchical DesignSpace which has decreed variables, points are corrected
 ///     (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
-///     spaces, with one theta per variable and any correlation: it requires one cluster and
-///     no kpls_dim (ValueError is raised at fit otherwise). Without
+///     spaces, with one theta per variable (or per PLS component with kpls_dim, PLS being
+///     applied over the variables) and any correlation: it requires one cluster
+///     (ValueError is raised at fit otherwise). Without
 ///     decreed variables, all variables are always included and the mixture is the same as
 ///     with the variable specifications.
 /// regr_spec : int
@@ -67,6 +68,8 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///     any bit-wise union of these values (e.g. CorrelationSpec.MATERN32 | CorrelationSpec.MATERN52)
 /// kpls_dim : int, optional
 ///     Number of components to be used when PLS projection is used (a.k.a KPLS method), 0 < kpls_dim < nx.
+///     With a hierarchical DesignSpace, PLS is applied over the variables, and ignored when
+///     kpls_dim is not smaller than their number.
 ///     This is used to address high-dimensional problems typically when nx > 9.
 /// n_clusters : int
 ///     Number of clusters used by the mixture of surrogate experts (default is 1).
@@ -265,8 +268,8 @@ impl GpMix {
             )
         }) {
             return Err(PyValueError::new_err(format!(
-                "with a hierarchical DesignSpace, the GP mixture requires the squared \
-                 exponential correlation only, one cluster and no kpls_dim, got {option}"
+                "with a hierarchical DesignSpace, the GP mixture requires one cluster, \
+                 got {option}"
             )));
         }
 
@@ -288,6 +291,7 @@ impl GpMix {
                     .regression_spec(self.gp_config.regression_spec())
                     .correlation_spec(self.gp_config.correlation_spec())
                     .theta_tunings(&theta_tunings)
+                    .kpls_dim(self.gp_config.kpls_dim)
                     .n_start(n_start)
                     .max_eval(self.gp_config.theta_max_eval)
                     .theta_optimizer(self.gp_config.theta_optimizer.into());
