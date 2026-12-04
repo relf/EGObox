@@ -186,29 +186,7 @@ impl ActivityStrategy for CooperativeActivity {
     }
 
     fn adjust_theta_tuning(&self, active: &[usize], theta_tunings: &mut [ThetaTuning<f64>]) {
-        theta_tunings.iter_mut().for_each(|theta| {
-            *theta = match theta {
-                ThetaTuning::Fixed(init) => ThetaTuning::Partial {
-                    init: init.clone(),
-                    bounds: Array1::from_vec(vec![ThetaTuning::<f64>::DEFAULT_BOUNDS; init.len()]),
-                    active: super::coego::strip(active, init.len()),
-                },
-                ThetaTuning::Full { init, bounds } => ThetaTuning::Partial {
-                    init: init.clone(),
-                    bounds: bounds.clone(),
-                    active: super::coego::strip(active, init.len()),
-                },
-                ThetaTuning::Partial {
-                    init,
-                    bounds,
-                    active: _,
-                } => ThetaTuning::Partial {
-                    init: init.clone(),
-                    bounds: bounds.clone(),
-                    active: super::coego::strip(active, init.len()),
-                },
-            };
-        });
+        super::coego::partial_tunings(active, theta_tunings);
     }
 
     fn supports_auto_clustering(&self) -> bool {

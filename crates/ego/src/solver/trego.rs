@@ -6,13 +6,13 @@ use crate::InfillObjData;
 use crate::SurrogateBuilder;
 use crate::solver::solver_infill_optim::InfillOptProblem;
 use crate::types::Constraints;
-use crate::utils::{find_best_result_index_from, is_feasible, is_update_ok};
+use crate::utils::is_update_ok;
 
 use basin::{CostFunction, Problem};
 
 use egobox_moe::MixtureGpSurrogate;
 
-use log::{debug, info};
+use log::debug;
 use ndarray::{Array2, ArrayBase, Axis, Data, Ix1, Ix2, Zip};
 use ndarray_stats::DeviationExt;
 
@@ -26,9 +26,16 @@ use super::configurations::{
 use super::multistart::LocalLhsMultiStarter;
 use super::surrogate_set::SurrogateSet;
 
-/// Overrides used to select the candidate point of a local step: the objective model
-/// (e.g. a local GP) and the solver, hence the infill criterion (e.g. posterior mean)
+/// Local search of a local step: trust region around the best point, infill criterion data,
+/// and overrides of the objective model (e.g. a local GP) and of the solver, hence of the
+/// infill criterion (e.g. posterior mean), used to select the candidate point
 pub(crate) struct LocalSearch<'a, SB: SurrogateBuilder, C: CstrFn> {
+    /// Trust region radius (infinity norm) around the best point
+    pub max_dist: f64,
+    /// Minimal distance (L1 norm) to the best point for a candidate point to be evaluated
+    pub min_acceptance_distance: f64,
+    /// Data of the infill criterion optimization
+    pub infill_data: &'a InfillObjData<f64>,
     /// Objective model used instead of the global one
     pub obj_model: Option<&'a dyn MixtureGpSurrogate>,
     /// Solver used to optimize the infill criterion instead of the current one
@@ -75,9 +82,8 @@ where
     /// Local step where infill criterion is optimized within trust region.
     /// `models` are expected to be trained on the current state data, they
     /// are updated with the evaluated point and persisted in the returned state.
-    /// `search` gives the objective model and the solver used to select the candidate point
-    /// when they differ from the global ones.
-    #[allow(clippy::too_many_arguments)]
+    /// `search` gives the trust region, the infill data, and the objective model and the
+    /// solver used to select the candidate point when they differ from the global ones.
     pub(crate) fn trego_step_with<
         O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = crate::EgoError>
             + Constraints<C>,
@@ -86,9 +92,6 @@ where
         problem: &mut Problem<O>,
         state: EgorState<f64>,
         models: Vec<Box<dyn MixtureGpSurrogate>>,
-        infill_data: &InfillObjData<f64>,
-        max_dist: f64,
-        min_acceptance_distance: f64,
         search: LocalSearch<'_, SB, C>,
     ) -> crate::errors::Result<EgorState<f64>> {
         let mut new_state = state.clone();
@@ -113,43 +116,43 @@ where
         // Optimize infill criterion
         let mut rng = new_state.take_rng().unwrap();
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
+        // Hierarchical design space: the best point as the user sees it (folded space)
+        let xbest_folded = self.config.design_space.as_ref().map(|_| {
+            self.config
+                .to_user_space(&xbest.view().insert_axis(Axis(0)))
+        });
         // Hierarchical design space: continuous meta variables stay within the
         // interval of the current best point, as its configuration
-        let xlimits = match &self.config.design_space {
-            Some(ds) => {
-                let xbest_folded = self
-                    .config
-                    .to_user_space(&xbest.view().insert_axis(Axis(0)));
+        let xlimits = match (&self.config.design_space, &xbest_folded) {
+            (Some(ds), Some(xbest_folded)) => {
                 let values = continuous_meta_values(ds, xbest_folded.row(0));
                 restricted_to_intervals(ds, &self.xlimits, &values)
             }
-            None => self.xlimits.clone(),
+            _ => self.xlimits.clone(),
         };
-        let multistarter = LocalLhsMultiStarter::new(xlimits, xbest.to_owned(), max_dist, sub_rng);
+        let multistarter =
+            LocalLhsMultiStarter::new(xlimits, xbest.clone(), search.max_dist, sub_rng);
 
         let viability_model = self.viability_model(&x_data, state.surrogate.x_fail.as_ref());
 
         let search_solver: &Self = search.solver.unwrap_or(self);
-        let infill_optpb = InfillOptProblem::new(
+        let infill_optpb = InfillOptProblem {
             obj_model,
             cstr_models,
-            &infill_fcstrs,
-            &cstr_tols,
+            cstr_funcs: &infill_fcstrs,
+            cstr_tols: &cstr_tols,
             viability_model,
-            search_solver.config.feasibility_infill.alpha(),
-            infill_data,
-            &state.coego.activity,
-            None,
-        );
+            alpha: search_solver.config.feasibility_infill.alpha(),
+            infill_data: search.infill_data,
+            actives: &state.coego.activity,
+            moo_criterion: None,
+        };
 
-        let current_best = (xbest.to_owned(), ybest, cbest);
-        let (infill_obj, x_opt) = match &self.config.design_space {
+        let current_best = (xbest.clone(), ybest, cbest);
+        let (infill_obj, x_opt) = match (&self.config.design_space, &xbest_folded) {
             // Hierarchical design space: local search within the configuration
             // of the current best point
-            Some(ds) => {
-                let xbest_folded = self
-                    .config
-                    .to_user_space(&xbest.view().insert_axis(Axis(0)));
+            (Some(ds), Some(xbest_folded)) => {
                 let local_search = local_configuration_search(
                     ds,
                     &xbest,
@@ -162,24 +165,13 @@ where
                     current_best,
                 )
             }
-            None => {
-                search_solver.optimize_infill_criterion(infill_optpb, multistarter, current_best)
-            }
+            _ => search_solver.optimize_infill_criterion(infill_optpb, multistarter, current_best),
         };
         // interrupted while optimizing: no point to evaluate, the iteration is dropped
         self.check_interrupted()?;
 
         let mut new_state = new_state.infill_value(-infill_obj);
-        info!(
-            "{} criterion {} max found = {}",
-            if search_solver.config.cstr_infill {
-                "Constrained infill"
-            } else {
-                "Infill"
-            },
-            search_solver.config.infill_criterion.name(),
-            state.get_infill_value()
-        );
+        search_solver.log_infill_value(new_state.get_infill_value());
 
         // Mixed-integer: point projected on discrete values, as the objective sees it,
         // so that an already evaluated configuration is not evaluated again
@@ -187,7 +179,7 @@ where
         debug!("x_old={} x_new={}", x_data.row(best_index), x_new.row(0));
 
         let (add_count, valid_count, x_fail_points) = if xbest.l1_dist(&x_new.row(0)).unwrap()
-            > min_acceptance_distance
+            > search.min_acceptance_distance
             && is_update_ok(&self.projected(&x_data), &x_new.row(0))
         {
             // Penalized values are used in case of failed evaluation
@@ -218,55 +210,32 @@ where
             (0, 0, None)
         };
 
-        new_state = new_state
-            .store_failed_points(x_fail_points.clone())
-            .count_added_points(add_count);
-        info!(
-            "+{} point, total: {} points",
-            add_count, new_state.doe.added
-        );
-
         // A failed point with imputed values is never a candidate for the best
-        let new_best_index = if valid_count == 0 {
-            best_index
-        } else {
-            find_best_result_index_from(
-                best_index,
-                y_data.nrows() - valid_count,
-                &y_data,
-                &c_data,
-                &new_state.doe.cstr_tol,
-            )
-        };
-
-        new_state.feasibility = state.feasibility
-            || is_feasible(
-                &y_data.row(new_best_index),
-                &c_data.row(new_best_index),
-                &new_state.doe.cstr_tol,
-            );
+        new_state = self.record_evaluation(
+            &state,
+            new_state,
+            x_fail_points,
+            (add_count, valid_count),
+            (&x_data, &y_data, &c_data),
+        );
 
         new_state.surrogate.models = models;
         if add_count > 0 {
             // Incorporate the evaluated point into the persisted models
             // (fast incremental update unless full retraining is required)
             let mut surrogates = SurrogateSet::take(&mut new_state)?;
-            let point_index = state.get_iter() as usize * self.config.qei_config.batch;
             new_state = self.update_after_evaluation(
                 &mut surrogates,
                 (&x_data, &y_data),
                 &state.coego.activity,
                 false,
-                point_index,
+                self.point_index(state.get_iter()),
                 new_state,
             );
             new_state = surrogates.put(new_state);
         }
 
-        new_state = new_state.data((x_data, y_data, c_data)).rng(rng);
-        new_state.surrogate.prev_best_index = new_state.surrogate.best_index;
-        new_state.surrogate.best_index = Some(new_best_index);
-        Ok(new_state)
+        Ok(new_state.data((x_data, y_data, c_data)).rng(rng))
     }
 }
 

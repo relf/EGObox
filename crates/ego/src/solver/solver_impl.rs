@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use crate::errors::{EgoError, Result};
 use crate::moo::scalarization::compromise_index;
 use crate::solver::coego;
-use crate::solver::egor_solver::exit_on_training_failure;
+use crate::solver::egor_solver::{exit_on_training_failure, on_training_error};
 use crate::solver::point_selection::SelectionInputs;
 use crate::solver::surrogate_set::{DataClustering, SurrogateSet, ThetaOptimization, TrainSpec};
 use crate::utils::{find_best_result_index_from, is_feasible_at, usable_data};
@@ -148,13 +148,7 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
         };
         let candidates = self
             .select_candidates(&inputs, &mut surrogates, &mut rng)
-            .map_err(|err| {
-                if err.is_interruption() {
-                    EgoError::Interrupted
-                } else {
-                    err
-                }
-            })?;
+            .map_err(EgoError::or_interrupted)?;
         // interrupted while optimizing the infill criterion
         self.check_interrupted()?;
         Ok(candidates.x)
@@ -295,11 +289,7 @@ where
         let theta_tuning = if self.config.gp.theta_tuning.is_fixed() {
             self.config.gp.theta_tuning.clone()
         } else {
-            let bounds = crate::utils::theta_bounds(&self.config.gp.theta_tuning);
-            ThetaTuning::Full {
-                init: crate::utils::clamp_theta_init(self.config.gp.theta_tuning.init(), &bounds),
-                bounds,
-            }
+            self.configured_theta_tuning(ThetaOptimization::Enabled)
         };
         builder.set_theta_tunings(&[theta_tuning]);
         match builder.train(xt.view(), yt.view()) {
@@ -328,20 +318,58 @@ where
         solver
     }
 
-    /// Build surrogate given training data and surrogate builder.
+    /// Theta tuning from the configured initial theta: optimized within the configured
+    /// bounds, or fixed
+    fn configured_theta_tuning(&self, theta: ThetaOptimization) -> ThetaTuning<f64> {
+        match theta {
+            ThetaOptimization::Enabled => {
+                let bounds = crate::utils::theta_bounds(&self.config.gp.theta_tuning);
+                ThetaTuning::Full {
+                    init: crate::utils::clamp_theta_init(
+                        self.config.gp.theta_tuning.init(),
+                        &bounds,
+                    ),
+                    bounds,
+                }
+            }
+            ThetaOptimization::Disabled => self.config.gp.theta_tuning.to_fixed(),
+        }
+    }
+
+    /// Theta tunings of the clusters from their theta `inits` (one row per cluster):
+    /// optimized within the configured `bounds` from the inits, or fixed to them
+    fn theta_tunings(
+        inits: &Array2<f64>,
+        theta: ThetaOptimization,
+        bounds: &Array1<(f64, f64)>,
+    ) -> Vec<ThetaTuning<f64>> {
+        inits
+            .outer_iter()
+            .map(|init| match theta {
+                ThetaOptimization::Enabled => ThetaTuning::Full {
+                    init: crate::utils::clamp_theta_init(&init.to_owned(), bounds),
+                    bounds: bounds.to_owned(),
+                },
+                ThetaOptimization::Disabled => ThetaTuning::Fixed(init.to_owned()),
+            })
+            .collect()
+    }
+
+    /// Build the `k`-th surrogate model given training data and surrogate builder.
     /// Clustering is regenerated when `spec.clustering` asks for it, otherwise the
     /// previous `clustering` is reused. `theta_inits` allows to reuse previous theta
     /// without fully retraining the surrogates, when `spec.theta` does not require
     /// their optimization (faster execution at the cost of surrogate quality)
     fn make_clustered_surrogate(
         &self,
-        model_name: &str,
+        k: usize,
         xt: &ArrayBase<impl Data<Elem = f64>, Ix2>,
         yt: &ArrayBase<impl Data<Elem = f64>, Ix1>,
         spec: TrainSpec,
         clustering: Option<&Clustering>,
         theta_inits: Option<&Array2<f64>>,
     ) -> Result<(Box<dyn MixtureGpSurrogate>, Array2<f64>)> {
+        let model_name = self.model_name(k);
         let mut builder = self.configured_builder(
             self.config.gp.n_clusters.clone(),
             self.config.gp.recombination,
@@ -362,19 +390,33 @@ where
 
         let theta_bounds = crate::utils::theta_bounds(&self.config.gp.theta_tuning);
 
-        let actives = if self.config.gp.kpls_dim.is_some() {
-            // KPLS takes priority: use full theta optimization in PLS-reduced space
+        // KPLS takes priority: full theta optimization in PLS-reduced space,
+        // otherwise the activity strategy determines the variables whose theta are optimized
+        let kpls = self.config.gp.kpls_dim.is_some();
+        let actives = if kpls {
             FullActivity.activity(spec.actives.len())
         } else {
-            // Otherwise, use activity strategy to determine active variables for theta optimization
             spec.actives.to_owned()
         };
+        let partial_optim = spec.theta == ThetaOptimization::Enabled && !kpls;
 
         for (i, active) in actives.outer_iter().enumerate() {
-            let gp = match spec.clustering {
-                DataClustering::Regenerate => {
-                    /* init || recluster */
-                    match self.config.gp.n_clusters {
+            // Hyperparameters of the first objective model are logged
+            let log_tunings = |tunings: &[ThetaTuning<f64>]| {
+                if i == 0 && k == 0 {
+                    match spec.theta {
+                        ThetaOptimization::Enabled => {
+                            info!("{model_name} model hyperparameters optim init >>> {tunings:?}")
+                        }
+                        ThetaOptimization::Disabled => {
+                            info!("{model_name} model hyperparameters reused >>> {tunings:?}")
+                        }
+                    }
+                }
+            };
+            let gp = match (spec.clustering, clustering) {
+                (DataClustering::Regenerate, _) => {
+                    let theta_tunings = match self.config.gp.n_clusters {
                         NbClusters::Auto { max: _ } => {
                             if !self.config.activity_strategy.supports_auto_clustering() {
                                 log::warn!(
@@ -383,67 +425,19 @@ where
                             }
                             // The number of clusters is not known yet: a single tuning,
                             // used for all clusters, from the configured initial theta
-                            let theta_tuning = match spec.theta {
-                                ThetaOptimization::Enabled => ThetaTuning::Full {
-                                    init: crate::utils::clamp_theta_init(
-                                        self.config.gp.theta_tuning.init(),
-                                        &theta_bounds,
-                                    ),
-                                    bounds: theta_bounds.to_owned(),
-                                },
-                                ThetaOptimization::Disabled => {
-                                    self.config.gp.theta_tuning.to_fixed()
-                                }
-                            };
-                            builder.set_theta_tunings(&[theta_tuning]);
+                            vec![self.configured_theta_tuning(spec.theta)]
                         }
                         NbClusters::Fixed { nb: _ } => {
-                            let theta_tunings = match spec.theta {
-                                ThetaOptimization::Enabled => {
-                                    // set hyperparameters optimization
-                                    if self.config.gp.kpls_dim.is_some() {
-                                        // KPLS takes priority: use full theta optimization
-                                        // in PLS-reduced space
-                                        best_theta_inits
-                                            .outer_iter()
-                                            .map(|init| ThetaTuning::Full {
-                                                init: crate::utils::clamp_theta_init(
-                                                    &init.to_owned(),
-                                                    &theta_bounds,
-                                                ),
-                                                bounds: theta_bounds.to_owned(),
-                                            })
-                                            .collect::<Vec<_>>()
-                                    } else {
-                                        best_theta_inits
-                                            .outer_iter()
-                                            .map(|init| ThetaTuning::Partial {
-                                                init: crate::utils::clamp_theta_init(
-                                                    &init.to_owned(),
-                                                    &theta_bounds,
-                                                ),
-                                                bounds: theta_bounds.to_owned(),
-                                                active: coego::strip(&active.to_vec(), init.len()),
-                                            })
-                                            .collect::<Vec<_>>()
-                                    }
-                                }
-                                ThetaOptimization::Disabled => {
-                                    // just use previous hyperparameters
-                                    best_theta_inits
-                                        .outer_iter()
-                                        .map(|init| ThetaTuning::Fixed(init.to_owned()))
-                                        .collect::<Vec<_>>()
-                                }
-                            };
-                            builder.set_theta_tunings(&theta_tunings);
-                            if i == 0 && model_name == "Objective" {
-                                info!(
-                                    "Objective model hyperparameters optim init >>> {theta_tunings:?}"
-                                );
+                            let mut tunings =
+                                Self::theta_tunings(&best_theta_inits, spec.theta, &theta_bounds);
+                            if partial_optim {
+                                coego::partial_tunings(&active.to_vec(), &mut tunings);
                             }
+                            log_tunings(&tunings);
+                            tunings
                         }
-                    }
+                    };
+                    builder.set_theta_tunings(&theta_tunings);
 
                     if i == 0 {
                         info!("{model_name} clustering and training...");
@@ -460,50 +454,22 @@ where
                     }
                     gp
                 }
-                DataClustering::Fixed => {
-                    let clustering = clustering.unwrap();
-
-                    let theta_tunings = match spec.theta {
-                        ThetaOptimization::Enabled => {
-                            // set hyperparameters optimization
-                            let mut inits = best_theta_inits
-                                .outer_iter()
-                                .map(|init| ThetaTuning::Full {
-                                    init: crate::utils::clamp_theta_init(
-                                        &init.to_owned(),
-                                        &theta_bounds,
-                                    ),
-                                    bounds: theta_bounds.to_owned(),
-                                })
-                                .collect::<Vec<_>>();
-                            // When KPLS is active, keep full theta optimization
-                            // in PLS-reduced space instead of partial optimization
-                            if self.config.gp.kpls_dim.is_none() {
-                                self.config
-                                    .activity_strategy
-                                    .adjust_theta_tuning(&active.to_vec(), &mut inits);
-                            }
-                            if i == 0 && model_name == "Objective" {
-                                info!("Objective model hyperparameters optim init >>> {inits:?}");
-                            }
-                            inits
-                        }
-                        ThetaOptimization::Disabled => {
-                            // just use previous hyperparameters
-                            let inits = best_theta_inits
-                                .outer_iter()
-                                .map(|init| ThetaTuning::Fixed(init.to_owned()))
-                                .collect::<Vec<_>>();
-                            if i == 0 && model_name == "Objective" {
-                                info!("Objective model hyperparameters reused >>> {inits:?}");
-                            }
-                            inits
-                        }
-                    };
-
-                    builder.set_theta_tunings(&theta_tunings);
-
+                (DataClustering::Fixed, Some(clustering)) => {
+                    let mut tunings =
+                        Self::theta_tunings(&best_theta_inits, spec.theta, &theta_bounds);
+                    if partial_optim {
+                        self.config
+                            .activity_strategy
+                            .adjust_theta_tuning(&active.to_vec(), &mut tunings);
+                    }
+                    log_tunings(&tunings);
+                    builder.set_theta_tunings(&tunings);
                     builder.train_on_clusters(xt.view(), yt.view(), clustering)?
+                }
+                (DataClustering::Fixed, None) => {
+                    return Err(EgoError::InternalError(format!(
+                        "{model_name}: no clustering to reuse"
+                    )));
                 }
             };
 
@@ -633,12 +599,7 @@ where
             return;
         };
 
-        let best_index = find_best_result_index(&y_est, c_data, &state.doe.cstr_tol);
-        debug!(
-            "Estimated best fun(x[{best_index}])={} (observed {})",
-            y_est.row(best_index),
-            y_data.row(best_index)
-        );
+        let best_index = Self::estimated_best_index(&y_est, y_data, c_data, &state.doe.cstr_tol);
         state.surrogate.best_index = Some(best_index);
         state.surrogate.y_estimate = Some(y_est);
     }
@@ -703,15 +664,26 @@ where
             return None;
         }
         let y_est = Self::estimate_values(&surrogates.models, x_data, y_data, &[])?;
-        let best_index = find_best_result_index(&y_est, c_data, cstr_tol);
+        let best_index = Self::estimated_best_index(&y_est, y_data, c_data, cstr_tol);
         let feasibility =
             is_feasible_at(&y_est.row(best_index), &c_data.row(best_index), 1, cstr_tol);
+        Some((best_index, feasibility))
+    }
+
+    /// Index of the best point from the estimated values `y_est` of the observed `y_data`
+    fn estimated_best_index(
+        y_est: &Array2<f64>,
+        y_data: &Array2<f64>,
+        c_data: &Array2<f64>,
+        cstr_tol: &Array1<f64>,
+    ) -> usize {
+        let best_index = find_best_result_index(y_est, c_data, cstr_tol);
         debug!(
             "Estimated best fun(x[{best_index}])={} (observed {})",
             y_est.row(best_index),
             y_data.row(best_index)
         );
-        Some((best_index, feasibility))
+        best_index
     }
 
     /// Data of the infill criterion optimization shared by global and local steps:
@@ -776,25 +748,16 @@ where
         let pb = problem.inner();
         let mut rng = state.take_rng().unwrap();
         let (x_data, y_data, c_data) = state.surrogate.data.as_ref().unwrap();
-        let inputs = SelectionInputs {
-            init: false,
-            iter: state.get_iter(),
-            recluster: false,
-            activity: &state.coego.activity,
-            x_data: x_data.view(),
-            y_data: y_data.view(),
-            c_data: c_data.view(),
-            x_fail: state.surrogate.x_fail.as_ref(),
-            cstr_tol: &state.doe.cstr_tol,
-            best_index: state.surrogate.best_index.unwrap(),
-            feasibility: state.feasibility,
-            fcstrs: pb.constraints(),
-            fcstr_specs: pb.constraint_specs(),
-        };
+        let inputs = SelectionInputs::from_state(
+            state,
+            (x_data.view(), y_data.view(), c_data.view()),
+            state.surrogate.best_index.unwrap(),
+            (pb.constraints(), pb.constraint_specs()),
+        );
         // FIXME: TREGO does not use sigma weighting portfolio
         let (infill_data, _) =
             self.infill_obj_data(&inputs, obj_model.as_ref(), cstr_models, 1., &mut rng);
-        *state = state.clone().rng(rng);
+        state.rng = Some(rng);
         infill_data
     }
 
@@ -810,7 +773,7 @@ where
             .into_par_iter()
             .map(|k| {
                 self.make_clustered_surrogate(
-                    &self.model_name(k),
+                    k,
                     xt,
                     &yt.slice(s![.., k]).to_owned(),
                     spec,
@@ -843,7 +806,7 @@ where
                 .into_par_iter()
                 .map(|k| {
                     let (model, inits) = self.make_clustered_surrogate(
-                        &self.model_name(k),
+                        k,
                         xt,
                         &yt.slice(s![.., k]).to_owned(),
                         spec,
@@ -887,7 +850,6 @@ where
     /// * Train surrogates
     /// * Find next promising location(s) of optimum
     /// * Update state: Evaluate true function, update doe and optimum
-    #[allow(clippy::type_complexity)]
     pub(crate) fn global_step<
         O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = crate::EgoError>
             + Constraints<C>,
@@ -964,18 +926,13 @@ where
 
             let inputs = SelectionInputs {
                 init,
-                iter: state.get_iter(),
                 recluster,
-                activity: &state.coego.activity,
-                x_data: x_data.view(),
-                y_data: y_train.view(),
-                c_data: c_data.view(),
-                x_fail: state.surrogate.x_fail.as_ref(),
-                cstr_tol: &state.doe.cstr_tol,
-                best_index: train_best_index,
-                feasibility: state.feasibility,
-                fcstrs,
-                fcstr_specs,
+                ..SelectionInputs::from_state(
+                    &state,
+                    (x_data.view(), y_train.view(), c_data.view()),
+                    train_best_index,
+                    (fcstrs, fcstr_specs),
+                )
             };
             let mut candidates = self.select_candidates(&inputs, &mut surrogates, &mut rng)?;
             // interrupted while selecting (models training, infill optimization):
@@ -998,16 +955,7 @@ where
                 .infill_value(candidates.infill_value)
                 .rng(rng.clone());
 
-            info!(
-                "{} criterion {} max found = {}",
-                if self.config.cstr_infill {
-                    "Constrained infill"
-                } else {
-                    "Infill"
-                },
-                self.config.infill_criterion.name(),
-                new_state.get_infill_value()
-            );
+            self.log_infill_value(new_state.get_infill_value());
 
             Self::log_rejections(&candidates.x, &usable_indices);
             if usable_indices.is_empty() {
@@ -1037,43 +985,20 @@ where
         new_state = new_state
             .param(accepted.x.row(0).to_owned())
             .cost(evaluation.y.row(0).to_owned());
-        let (add_count, valid_count, x_fail_points) = (
-            evaluation.add_count,
-            evaluation.valid_count,
-            evaluation.x_fail,
-        );
-
         let new_fails = self.new_failed_points(
             state.get_iter(),
-            x_fail_points,
+            evaluation.x_fail,
             new_state.surrogate.x_fail.as_ref(),
         );
-        new_state = new_state
-            .store_failed_points(new_fails)
-            .count_added_points(add_count);
-        info!(
-            "+{} point(s), total: {} points",
-            add_count, new_state.doe.added
+        new_state = self.record_evaluation(
+            &state,
+            new_state,
+            new_fails,
+            (evaluation.add_count, evaluation.valid_count),
+            (&x_data, &y_data, &c_data),
         );
         new_state.doe.no_point_added_retries = self.config.max_point_addition_retries();
-
-        let best_index = self.updated_best_index(
-            &new_state,
-            state.surrogate.best_index.unwrap(),
-            (&x_data, &y_data, &c_data),
-            valid_count,
-        );
-        new_state =
-            new_state
-                .best_index(best_index)
-                .data((x_data.clone(), y_data.clone(), c_data.clone()));
-        new_state.feasibility = state.feasibility
-            || is_feasible_at(
-                &y_data.row(best_index),
-                &c_data.row(best_index),
-                n_obj,
-                &new_state.doe.cstr_tol,
-            );
+        new_state = new_state.data((x_data.clone(), y_data.clone(), c_data.clone()));
         if self.hypervolume_converged(state.get_iter(), &new_state, (&x_data, &y_data, &c_data)) {
             new_state = new_state.terminate_with(crate::TerminationReason::SolverConverged);
         }
@@ -1083,13 +1008,12 @@ where
             // models (never the virtual/Kriging-believer values used only for
             // the batch search above, see `persisted_models`): see
             // `must_optimize_theta` for the full-retrain-vs-fast-path decision.
-            let point_index = state.get_iter() as usize * self.config.qei_config.batch;
             new_state = self.update_after_evaluation(
                 &mut surrogates,
                 (&x_data, &y_data),
                 &state.coego.activity,
                 init || recluster,
-                point_index,
+                self.point_index(state.get_iter()),
                 new_state,
             );
         }
@@ -1180,8 +1104,7 @@ where
             pending.point_index,
         ) {
             Ok(()) => Ok(surrogates.put(state)),
-            Err(err) if err.is_interruption() => Err(EgoError::Interrupted),
-            Err(err) => Ok(exit_on_training_failure(err, surrogates.put(state))),
+            Err(err) => on_training_error(err, surrogates.put(state)),
         }
     }
 
@@ -1234,6 +1157,56 @@ where
             }
             (x_fail_points, _) => x_fail_points,
         }
+    }
+
+    /// Log the infill criterion value found by this solver
+    pub(crate) fn log_infill_value(&self, value: f64) {
+        info!(
+            "{} criterion {} max found = {value}",
+            if self.config.cstr_infill {
+                "Constrained infill"
+            } else {
+                "Infill"
+            },
+            self.config.infill_criterion.name(),
+        );
+    }
+
+    /// Record in `new_state` the points evaluated by an iteration which started from
+    /// `state`, given the evaluated points data `(x_data, y_data, c_data)`: the new failed
+    /// points `new_fails`, the number of added points `add_count`, the index of the best
+    /// point (the previous one or one of the last `valid_count` points of the data) and
+    /// whether a feasible point is found.
+    pub(crate) fn record_evaluation(
+        &self,
+        state: &EgorState<f64>,
+        new_state: EgorState<f64>,
+        new_fails: Option<Array2<f64>>,
+        (add_count, valid_count): (usize, usize),
+        (x_data, y_data, c_data): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
+    ) -> EgorState<f64> {
+        let new_state = new_state
+            .store_failed_points(new_fails)
+            .count_added_points(add_count);
+        info!(
+            "+{} point(s), total: {} points",
+            add_count, new_state.doe.added
+        );
+        let best_index = self.updated_best_index(
+            &new_state,
+            state.surrogate.best_index.unwrap(),
+            (x_data, y_data, c_data),
+            valid_count,
+        );
+        let mut new_state = new_state.best_index(best_index);
+        new_state.feasibility = state.feasibility
+            || is_feasible_at(
+                &y_data.row(best_index),
+                &c_data.row(best_index),
+                self.config.n_obj(),
+                &new_state.doe.cstr_tol,
+            );
+        new_state
     }
 
     /// Index of the best point once the last `n_valid` evaluated points are appended to the
@@ -1382,6 +1355,11 @@ where
         false
     }
 
+    /// Global index of the first point of iteration `iter` (`iter * batch`)
+    pub(crate) fn point_index(&self, iter: u64) -> usize {
+        iter as usize * self.config.qei_config.batch
+    }
+
     /// Whether theta hyperparameters must be fully (re)optimized (as opposed to
     /// reused as-is / via the fast incremental-update path), given the current
     /// training set size and clustering state.
@@ -1425,16 +1403,28 @@ where
         do_clustering: DataClustering,
         point_index: usize,
     ) -> Result<()> {
-        let dim = self.config.gp.kpls_dim.unwrap_or(x_data.ncols());
-        let optimize_theta: ThetaOptimization = self
-            .must_optimize_theta(do_clustering, x_data.nrows(), dim, point_index)
-            .into();
-        let spec = TrainSpec {
-            clustering: do_clustering,
-            theta: optimize_theta,
-            actives,
-        };
+        let spec = self.train_spec(do_clustering, x_data, actives, point_index, true);
         self.update_surrogates(surrogates, x_data, y_data, spec)
+    }
+
+    /// Specification of the training of the models on `x_data`: theta hyperparameters are
+    /// optimized when `theta_optim_allowed` and required (see [`Self::must_optimize_theta`])
+    pub(crate) fn train_spec<'a>(
+        &self,
+        clustering: DataClustering,
+        x_data: &Array2<f64>,
+        actives: &'a Array2<usize>,
+        point_index: usize,
+        theta_optim_allowed: bool,
+    ) -> TrainSpec<'a> {
+        let dim = self.config.gp.kpls_dim.unwrap_or(x_data.ncols());
+        let optimize_theta = theta_optim_allowed
+            && self.must_optimize_theta(clustering, x_data.nrows(), dim, point_index);
+        TrainSpec {
+            clustering,
+            theta: optimize_theta.into(),
+            actives,
+        }
     }
 
     /// Train `surrogates` models on `(xt, yt)` as specified by `spec`, then sync their

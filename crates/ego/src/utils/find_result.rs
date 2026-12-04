@@ -175,17 +175,8 @@ pub fn find_compromise_index(
     crate::moo::scalarization::compromise_index(y_data, c_data, n_obj, cstr_tol, &[])
 }
 
-/// Check if the sum of constraints above tolerance is zero
-/// meaning the given point do not violate any constraint
-pub(crate) fn is_feasible<F: Float>(
-    y: &ArrayBase<impl Data<Elem = F>, Ix1>,
-    c: &ArrayBase<impl Data<Elem = F>, Ix1>,
-    cstr_tol: &Array1<F>,
-) -> bool {
-    is_feasible_at(y, c, 1, cstr_tol)
-}
-
-/// Same as [`is_feasible`] where y is [obj_1, ..., obj_n_obj, cstr1, ..., cstrn]
+/// Check if the sum of constraints above tolerance is zero, meaning the given point does not
+/// violate any constraint, where y is [obj_1, ..., obj_n_obj, cstr1, ..., cstrn]
 pub(crate) fn is_feasible_at<F: Float>(
     y: &ArrayBase<impl Data<Elem = F>, Ix1>,
     c: &ArrayBase<impl Data<Elem = F>, Ix1>,
