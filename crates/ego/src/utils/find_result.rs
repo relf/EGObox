@@ -1,7 +1,6 @@
 use ndarray::{Array1, Array2, ArrayBase, Axis, Data, Ix1, Ix2, Zip, concatenate};
 use ndarray_stats::QuantileExt;
 
-use crate::utils::sort_axis::*;
 use linfa::Float;
 use ndarray::{array, s};
 use std::iter::zip;
@@ -26,7 +25,7 @@ pub(crate) fn cstr_sum_at<F: Float>(
 
 /// This method compare y1 and y2 coming as the second component of a couple (index, y)
 /// where y consits in [obj, cstr1, cstr2, ..., cstrn]
-pub fn cstr_min<F: Float>(
+pub(crate) fn cstr_min<F: Float>(
     (_, y1): (usize, &ArrayBase<impl Data<Elem = F>, Ix1>),
     (_, y2): (usize, &ArrayBase<impl Data<Elem = F>, Ix1>),
     cstr_tol: &Array1<F>,
@@ -54,7 +53,7 @@ pub fn cstr_min<F: Float>(
 /// the starting index of the new data to compare  
 ///
 /// This method supposes indexes consistency: current_index < offset_index < ydata.nrows()
-pub fn find_best_result_index_from<F: Float>(
+pub(crate) fn find_best_result_index_from<F: Float>(
     current_index: usize, /* current best index */
     offset_index: usize,
     ydata: &ArrayBase<impl Data<Elem = F>, Ix2>, /* the whole data so far */
@@ -92,64 +91,43 @@ pub fn find_best_result_index<F: Float>(
 ) -> usize {
     if y_data.ncols() > 1 || c_data.ncols() > 0 {
         // Merge metamodelised constraints and function constraints
-        let alldata = concatenate![Axis(1), y_data.to_owned(), c_data.to_owned()];
-        let alltols = cstr_tol.clone();
+        let alldata = concatenate![Axis(1), *y_data, *c_data];
 
-        // Compute sum of violated constraints
-        let cstrs = &alldata.slice(s![.., 1..]);
+        // Sum of violated constraints and objective of each point
         let mut c_obj = Array2::zeros((y_data.nrows(), 2));
-
         Zip::from(c_obj.rows_mut())
-            .and(cstrs.rows())
-            .and(alldata.slice(s![.., 0]))
-            .for_each(|mut c_obj_row, c_row, obj| {
-                if obj.is_finite() && c_row.iter().all(|c| c.is_finite()) {
-                    let c_sum = zip(c_row, &alltols)
+            .and(alldata.rows())
+            .for_each(|mut c_obj_row, row| {
+                if row.iter().all(|v| v.is_finite()) {
+                    let c_sum = zip(row.slice(s![1..]), cstr_tol)
                         .filter(|(c, ctol)| *c > ctol)
                         .fold(F::zero(), |acc, (c, ctol)| acc + (*c - *ctol).abs());
-                    c_obj_row.assign(&array![c_sum, *obj]);
+                    c_obj_row.assign(&array![c_sum, row[0]]);
                 } else {
                     // Points with non finite values (e.g. failed evaluations) are never the best
                     c_obj_row.fill(F::infinity());
                 }
             });
-        let min_csum_index = c_obj.slice(s![.., 0]).argmin().ok();
+        // Sums are finite or infinite, never NaN: only empty data has no minimum
+        let min_index = c_obj
+            .column(0)
+            .argmin()
+            .expect("best result index of non empty data");
 
-        if let Some(min_index) = min_csum_index {
-            if c_obj[[min_index, 0]] > F::zero() {
-                // There is no feasible point take minimal cstr sum as the best one
-                min_index
-            } else {
-                // There is at least one or several point feasible, take the minimal objective among them
-                let mut index = 0;
-                let mut y_best = F::infinity();
-                Zip::indexed(c_obj.rows()).for_each(|i, c_o| {
-                    if c_o[0] == F::zero() && c_o[1] < y_best {
-                        y_best = c_o[1];
-                        index = i;
-                    }
-                });
-                index
-            }
+        if c_obj[[min_index, 0]] > F::zero() {
+            // There is no feasible point take minimal cstr sum as the best one
+            min_index
         } else {
-            // Take min obj without looking at constraints
+            // There is at least one or several point feasible, take the minimal objective among them
             let mut index = 0;
-
-            // sort regarding minimal objective
-            let perm = alldata.sort_axis_by(Axis(0), |i, j| alldata[[i, 0]] < alldata[[j, 0]]);
-            let y_sort = alldata.to_owned().permute_axis(Axis(0), &perm);
-
-            // Take the first one which do not violate constraints
-            for (i, row) in y_sort.axis_iter(Axis(0)).enumerate() {
-                let success =
-                    zip(row.slice(s![1..]), &alltols).fold(true, |acc, (c, tol)| acc && c < tol);
-
-                if success {
+            let mut y_best = F::infinity();
+            Zip::indexed(c_obj.rows()).for_each(|i, c_o| {
+                if c_o[0] == F::zero() && c_o[1] < y_best {
+                    y_best = c_o[1];
                     index = i;
-                    break;
                 }
-            }
-            perm.indices[index]
+            });
+            index
         }
     } else {
         // unconstrained optimization, points with non finite values are never the best
@@ -199,7 +177,7 @@ pub fn find_compromise_index(
 
 /// Check if the sum of constraints above tolerance is zero
 /// meaning the given point do not violate any constraint
-pub fn is_feasible<F: Float>(
+pub(crate) fn is_feasible<F: Float>(
     y: &ArrayBase<impl Data<Elem = F>, Ix1>,
     c: &ArrayBase<impl Data<Elem = F>, Ix1>,
     cstr_tol: &Array1<F>,

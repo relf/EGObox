@@ -156,9 +156,6 @@ pub fn update_data(
     (add_count, valid_idx.len(), x_fail_points)
 }
 
-// Re-export from egobox_moe for backward compatibility
-pub use egobox_moe::discrete;
-
 #[cfg(test)]
 mod tests {
     use super::*;

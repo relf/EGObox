@@ -29,7 +29,7 @@ impl InfillComposition {
     }
 }
 
-/// A trait for infill criterion which maximmum location will
+/// A trait for infill criterion which maximum location will
 /// determine the next most promising point expected to be the
 /// optimum location of the objective function
 #[clonable]

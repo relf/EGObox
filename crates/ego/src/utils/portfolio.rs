@@ -5,7 +5,7 @@ use linfa::traits::Transformer;
 use linfa_clustering::Dbscan;
 
 use crate::types::Candidates;
-use ndarray::{Array1, Array2, ArrayBase, Data, Ix2};
+use ndarray::{Array2, ArrayBase, Data, Ix2};
 
 /// Maximum number of points selected from the GP variance portfolio
 pub(crate) const GP_VAR_PORTFOLIO_MAX_POINTS: usize = 3;
@@ -20,21 +20,6 @@ const DBSCAN_TOLERANCE_MIN: f64 = 0.15;
 const DBSCAN_TOLERANCE_MAX: f64 = 0.45;
 /// Distance (in the unit hypercube) below which points are duplicates when filling a batch
 const DUPLICATE_TOLERANCE: f64 = 1e-3;
-
-/// Generate `num` points spaced evenly on a log scale between `start` and `end`.
-#[allow(dead_code)]
-pub fn logspace(start: f64, end: f64, num: usize) -> Array1<f64> {
-    assert!(start > 0.0, "logspace requires start > 0");
-    assert!(end > 0.0, "logspace requires end > 0");
-    assert!(num >= 2, "logspace requires at least 2 points");
-
-    let log_start = start.log10();
-    let log_end = end.log10();
-    Array1::from_iter((0..num).map(|i| {
-        let t = i as f64 / (num as f64 - 1.0);
-        10f64.powf(log_start + t * (log_end - log_start))
-    }))
-}
 
 /// `xdat` rows mapped to the unit hypercube wrt `xlimits`
 fn normalize(
@@ -438,30 +423,5 @@ mod tests {
         // all points duplicate evaluated points: kept
         let x_data = x.clone();
         assert_eq!(batch_indices(&x, &xlimits, &ranks, 1, &x_data), vec![0]);
-    }
-
-    #[test]
-    fn test_logspace_endpoints() {
-        let vals = logspace(0.1, 100.0, 5);
-        assert!((vals[0] - 0.1).abs() < 1e-12);
-        assert!((vals[4] - 100.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_logspace_monotonic_increasing() {
-        let vals = logspace(1e-3, 1e3, 20);
-        for i in 1..vals.len() {
-            assert!(vals[i] > vals[i - 1], "Values must be strictly increasing");
-        }
-    }
-
-    #[test]
-    fn test_logspace_known_values() {
-        // logspace(1, 100, 3) should give [1, 10, 100]
-        let vals = logspace(1.0, 100.0, 3);
-        let expected = [1.0, 10.0, 100.0];
-        for (v, e) in vals.iter().zip(expected.iter()) {
-            assert!((*v - *e).abs() < 1e-12);
-        }
     }
 }

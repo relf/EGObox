@@ -166,7 +166,6 @@ mod tests {
         let xt = array![[0.], [2.], [5.], [10.], [25.]];
         let yt1 = array![0., 0.2, -0.3, 0.5, -1.];
         let yt2 = array![1., -0.5, 0.3, -0.2, 0.8];
-        // let yt2 = array![0., 0.2, -0.3, 0.5, -1.];
         let ds1 = Dataset::new(xt.clone(), yt1);
         let ds2 = Dataset::new(xt, yt2);
         let mixi_moe1 = mixi
