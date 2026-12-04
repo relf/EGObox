@@ -1,7 +1,8 @@
 //! Scalarization of multiple objectives (ParEGO, Knowles 2006)
 
 use super::pareto::{ideal_and_nadir, pareto_front_indices};
-use ndarray::{Array1, ArrayBase, Data, Ix1, Ix2, s};
+use crate::utils::first_argmin;
+use ndarray::{Array1, Array2, ArrayBase, Data, Ix1, Ix2, s};
 
 /// Default `rho` coefficient of the augmented Tchebycheff function
 pub(crate) const PAREGO_RHO: f64 = 0.05;
@@ -26,6 +27,14 @@ impl Normalization {
         Self::new(ideal, nadir)
     }
 
+    /// Normalization from the observed bounds of the rows of `objs` with finite values
+    pub(crate) fn from_finite_rows(objs: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Self {
+        let finite: Vec<usize> = (0..objs.nrows())
+            .filter(|&i| objs.row(i).iter().all(|v| v.is_finite()))
+            .collect();
+        Self::from_rows(objs, &finite)
+    }
+
     /// Ranges used to normalize the objectives
     pub(crate) fn range(&self) -> &Array1<f64> {
         &self.range
@@ -34,6 +43,19 @@ impl Normalization {
     /// Normalized objectives
     pub(crate) fn apply(&self, f: &ArrayBase<impl Data<Elem = f64>, Ix1>) -> Array1<f64> {
         (f - &self.lower) / &self.range
+    }
+
+    /// Normalized objectives of the given rows of `objs`
+    pub(crate) fn apply_rows(
+        &self,
+        objs: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+        rows: &[usize],
+    ) -> Array2<f64> {
+        let mut normalized = Array2::zeros((rows.len(), objs.ncols()));
+        for (k, &i) in rows.iter().enumerate() {
+            normalized.row_mut(k).assign(&self.apply(&objs.row(i)));
+        }
+        normalized
     }
 }
 
@@ -95,17 +117,10 @@ pub(crate) fn compromise_index(
     let objs = y_data.slice(s![.., ..n_obj]);
     let normalization = Normalization::from_rows(&objs, &front);
     let weights = Array1::from_elem(n_obj, 1. / n_obj as f64);
-    front
-        .iter()
-        .map(|&i| {
-            let f = normalization.apply(&objs.row(i));
-            (i, augmented_tchebycheff(&f, &weights, PAREGO_RHO))
-        })
-        .fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
-            Some((_, bv)) if bv <= v => best,
-            _ => Some((i, v)),
-        })
-        .map(|(i, _)| i)
+    first_argmin(front.iter().map(|&i| {
+        let f = normalization.apply(&objs.row(i));
+        (i, augmented_tchebycheff(&f, &weights, PAREGO_RHO))
+    }))
 }
 
 #[cfg(test)]

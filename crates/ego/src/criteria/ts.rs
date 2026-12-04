@@ -4,6 +4,11 @@ use ndarray::Array1;
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum default number of global candidate points
+const MAX_DEFAULT_GLOBAL_CANDIDATES: usize = 1000;
+/// Default number of global candidate points per input dimension
+const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
+
 /// Thompson Sampling (TS) infill strategy, exact on a discrete candidate set.
 ///
 /// At each iteration, `Egor` draws joint samples of the objective surrogate posterior on
@@ -91,7 +96,7 @@ impl ThompsonSampling {
     /// Number of global candidate points for `nx` input dimensions
     pub(crate) fn n_candidates(&self, nx: usize) -> usize {
         self.candidates
-            .unwrap_or_else(|| crate::solver::default_ts_candidates(nx))
+            .unwrap_or((DEFAULT_GLOBAL_CANDIDATES_PER_DIM * nx).min(MAX_DEFAULT_GLOBAL_CANDIDATES))
     }
 }
 

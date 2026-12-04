@@ -603,7 +603,7 @@ where
             None
         };
         if let Some(criterion) = moo_criterion.as_ref() {
-            let npts = (100 * self.xlimits.nrows()).min(1000);
+            let npts = self.scaling_sample_size();
             let scale = criterion.scaling(&sampling.sample(npts));
             info!(
                 "{} criterion ({} front points) scaling is updated to {scale}",

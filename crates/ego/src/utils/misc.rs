@@ -27,6 +27,22 @@ pub fn compute_cstr_scales(
     Array1::from_shape_vec(cstr_models.len(), scales).unwrap()
 }
 
+/// Index of the first minimum value of the `(index, value)` pairs, `None` when there is none
+pub(crate) fn first_argmin(pairs: impl IntoIterator<Item = (usize, f64)>) -> Option<usize> {
+    pairs
+        .into_iter()
+        .fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
+            Some((_, bv)) if bv <= v => best,
+            _ => Some((i, v)),
+        })
+        .map(|(i, _)| i)
+}
+
+/// Point `x` as a one-row matrix, as expected by surrogate predictions
+pub(crate) fn as_row(x: &[f64]) -> ArrayView2<'_, f64> {
+    ArrayView2::from_shape((1, x.len()), x).unwrap()
+}
+
 /// Cumulative distribution function of Standard Normal at x
 pub fn norm_cdf(x: f64) -> f64 {
     0.5 * erfc(-x / std::f64::consts::SQRT_2)
@@ -160,6 +176,13 @@ pub fn update_data(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn test_first_argmin() {
+        assert_eq!(first_argmin([(3, 2.), (5, 1.), (7, 1.), (9, 4.)]), Some(5));
+        assert_eq!(first_argmin([(3, 2.)]), Some(3));
+        assert_eq!(first_argmin(std::iter::empty()), None);
+    }
 
     #[test]
     fn test_is_update_ok() {

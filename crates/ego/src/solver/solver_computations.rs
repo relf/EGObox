@@ -67,7 +67,7 @@ where
         fmin: f64,
         sigma_weight: f64,
     ) -> (f64, Array1<f64>, Array1<f64>, f64) {
-        let npts = (100 * self.xlimits.nrows()).min(1000);
+        let npts = self.scaling_sample_size();
         debug!("Use {npts} points to evaluate scalings");
         let scaling_points = sampling.sample(npts);
 
@@ -333,6 +333,11 @@ where
         } else {
             scale
         }
+    }
+
+    /// Number of points of the sample the infill criterion scalings are computed on
+    pub(crate) fn scaling_sample_size(&self) -> usize {
+        (100 * self.xlimits.nrows()).min(1000)
     }
 
     /// Mono-objective acquisition of the configured infill criterion
