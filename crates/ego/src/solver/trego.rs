@@ -4,15 +4,20 @@ use crate::EgorState;
 use crate::FailsafeStrategy;
 use crate::InfillObjData;
 use crate::SurrogateBuilder;
+use crate::errors::{EgoError, Result};
+use crate::solver::egor_solver::{exit_on_objective_error, on_training_error};
+use crate::solver::point_selection::SelectionInputs;
 use crate::solver::solver_infill_optim::InfillOptProblem;
+use crate::solver::surrogate_set::{DataClustering, ThetaOptimization};
 use crate::types::Constraints;
 use crate::utils::is_update_ok;
+use crate::{FeasibleInfillStrategy, InfillOptimizer};
 
 use basin::{CostFunction, Problem};
 
-use egobox_moe::MixtureGpSurrogate;
+use egobox_moe::{MixtureGpSurrogate, NbClusters};
 
-use log::debug;
+use log::{debug, info};
 use ndarray::{Array2, ArrayBase, Axis, Data, Ix1, Ix2, Zip};
 use ndarray_stats::DeviationExt;
 
@@ -93,7 +98,7 @@ where
         state: EgorState<f64>,
         models: Vec<Box<dyn MixtureGpSurrogate>>,
         search: LocalSearch<'_, SB, C>,
-    ) -> crate::errors::Result<EgorState<f64>> {
+    ) -> Result<EgorState<f64>> {
         let mut new_state = state.clone();
         let (mut x_data, mut y_data, mut c_data) = new_state.take_data().expect("DOE data");
 
@@ -236,6 +241,159 @@ where
         }
 
         Ok(new_state.data((x_data, y_data, c_data)).rng(rng))
+    }
+
+    /// Iteration of TREGO/local algorithm using trust region bounds.
+    ///
+    /// Performs a local search within the trust region defined by `max_dist`
+    /// around the current best point. Uses `min_acceptance_distance` to
+    /// decide whether a candidate point is sufficiently far from the best.
+    pub(crate) fn local_iteration<
+        O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = EgoError> + Constraints<C>,
+    >(
+        &mut self,
+        problem: &mut Problem<O>,
+        state: EgorState<f64>,
+        max_dist: f64,
+        min_acceptance_distance: f64,
+    ) -> Result<EgorState<f64>> {
+        // Local step
+        let mut local_state = state;
+        // Persisted models are usually up to date (or lag by the point added
+        // by a previous local step), hence reused as-is or incrementally updated.
+        let mut surrogates = SurrogateSet::take(&mut local_state)?;
+        {
+            let (x_data, y_data, _) = local_state
+                .surrogate
+                .data
+                .as_ref()
+                .ok_or_else(|| EgoError::InternalError("EgorSolver: No data!".to_string()))?;
+            if let Err(err) = self.refresh_models(
+                &mut surrogates,
+                x_data,
+                y_data,
+                &local_state.coego.activity,
+                DataClustering::Fixed,
+                self.point_index(local_state.get_iter()),
+            ) {
+                return on_training_error(err, surrogates.put(local_state));
+            }
+        }
+        // Models are moved along the local step, kept out of the state meanwhile
+        let models = std::mem::take(&mut surrogates.models);
+        let mut local_state = surrogates.put(local_state);
+
+        // Optional local objective model trained around the best point
+        let local_step = self.config.iteration_strategy.local_step_config();
+        let local_obj_model = local_step.local_gp_min_points.and_then(|n_min| {
+            let (x_data, y_data, _) = local_state.surrogate.data.as_ref()?;
+            let xbest = x_data.row(local_state.surrogate.best_index?);
+            let rows = local_training_rows(x_data, &xbest, max_dist, n_min);
+            info!("Local GP training with {} points...", rows.len());
+            self.train_local_obj_model(
+                &x_data.select(Axis(0), &rows),
+                &y_data.column(0).select(Axis(0), &rows),
+            )
+        });
+        // interrupted while training the local model: the iteration is dropped
+        self.check_interrupted()?;
+        // Optional posterior mean minimization instead of the infill criterion
+        let mean_solver = local_step.local_mean.then(|| self.with_mean_criterion());
+
+        let search_models_with_local;
+        let search_models = match &local_obj_model {
+            Some(local_model) => {
+                search_models_with_local = std::iter::once(local_model.clone())
+                    .chain(models[1..].iter().cloned())
+                    .collect::<Vec<_>>();
+                &search_models_with_local
+            }
+            None => &models,
+        };
+        let infill_data = mean_solver.as_ref().unwrap_or(self).local_infill_data(
+            problem,
+            &mut local_state,
+            search_models,
+        );
+        let fallback_state = local_state.clone();
+        let search = LocalSearch {
+            max_dist,
+            min_acceptance_distance,
+            infill_data: &infill_data,
+            obj_model: local_obj_model.as_deref(),
+            solver: mean_solver.as_ref(),
+        };
+        let result = self.trego_step_with(problem, local_state, models, search);
+        exit_on_objective_error(result, fallback_state)
+    }
+
+    /// Train a single-cluster objective surrogate on the given (local) training data
+    /// with the configured GP settings and hyperparameters optimization.
+    /// Returns `None` when the training fails.
+    pub(crate) fn train_local_obj_model(
+        &self,
+        xt: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+        yt: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+    ) -> Option<Box<dyn MixtureGpSurrogate>> {
+        let mut builder =
+            self.configured_builder(NbClusters::Fixed { nb: 1 }, egobox_moe::Recombination::Hard);
+        let theta_tuning = if self.config.gp.theta_tuning.is_fixed() {
+            self.config.gp.theta_tuning.clone()
+        } else {
+            self.configured_theta_tuning(ThetaOptimization::Enabled)
+        };
+        builder.set_theta_tunings(&[theta_tuning]);
+        match builder.train(xt.view(), yt.view()) {
+            Ok(model) => Some(model),
+            Err(err) => {
+                log::warn!("Local GP training failure, global model used instead: {err:?}");
+                None
+            }
+        }
+    }
+
+    /// Copy of this solver optimizing the objective posterior mean instead of the
+    /// configured infill criterion. Probability of feasibility and feasibility enhanced
+    /// infill criteria are not used with a mean: surrogated constraints are handled as
+    /// optimizer constraints, hence SLSQP replaces L-BFGS-B which handles bounds only.
+    pub(crate) fn with_mean_criterion(&self) -> Self {
+        let mut solver = self.clone();
+        solver.config.infill_criterion = Box::new(crate::criteria::PosteriorMean);
+        solver.config.cstr_infill = false;
+        solver.config.feasibility_infill = FeasibleInfillStrategy::None;
+        if solver.config.infill_optimizer == InfillOptimizer::Lbfgsb
+            && solver.config.n_internal_cstr() > 0
+        {
+            solver.config.infill_optimizer = InfillOptimizer::Slsqp;
+        }
+        solver
+    }
+
+    /// Refresh infill data used to optimize infill criterion
+    pub(crate) fn local_infill_data<
+        O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = crate::EgoError>
+            + Constraints<C>,
+    >(
+        &self,
+        problem: &mut Problem<O>,
+        state: &mut EgorState<f64>,
+        models: &[Box<dyn egobox_moe::MixtureGpSurrogate>],
+    ) -> InfillObjData<f64> {
+        let (obj_model, cstr_models) = models.split_first().unwrap();
+        let pb = problem.inner();
+        let mut rng = state.take_rng().unwrap();
+        let (x_data, y_data, c_data) = state.surrogate.data.as_ref().unwrap();
+        let inputs = SelectionInputs::from_state(
+            state,
+            (x_data.view(), y_data.view(), c_data.view()),
+            state.surrogate.best_index.unwrap(),
+            (pb.constraints(), pb.constraint_specs()),
+        );
+        // FIXME: TREGO does not use sigma weighting portfolio
+        let (infill_data, _) =
+            self.infill_obj_data(&inputs, obj_model.as_ref(), cstr_models, 1., &mut rng);
+        state.rng = Some(rng);
+        infill_data
     }
 }
 

@@ -93,8 +93,6 @@
 //!
 use crate::outputs::{DOE_FILE, DOE_INITIAL_FILE};
 use crate::solver::iteration_strategy::IterationMode;
-use crate::solver::surrogate_set::{DataClustering, SurrogateSet};
-use crate::solver::trego::{LocalSearch, local_training_rows};
 use crate::utils::{
     EGOR_USE_GP_VAR_PORTFOLIO, EGOR_USE_STATE_RECORDING, filter_nans, is_feasible_at,
 };
@@ -171,7 +169,7 @@ pub(crate) fn on_training_error(err: EgoError, state: EgorState<f64>) -> Result<
 }
 
 /// Terminate with the `fallback` state when the objective function failed
-fn exit_on_objective_error(
+pub(crate) fn exit_on_objective_error(
     result: Result<EgorState<f64>>,
     fallback: EgorState<f64>,
 ) -> Result<EgorState<f64>> {
@@ -523,89 +521,5 @@ where
             Err(err @ EgoError::MoeError(_)) => Ok(exit_on_training_failure(err, state)),
             result => exit_on_objective_error(result, state),
         }
-    }
-
-    /// Iteration of TREGO/local algorithm using trust region bounds.
-    ///
-    /// Performs a local search within the trust region defined by `max_dist`
-    /// around the current best point. Uses `min_acceptance_distance` to
-    /// decide whether a candidate point is sufficiently far from the best.
-    fn local_iteration<
-        O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = EgoError> + Constraints<C>,
-    >(
-        &mut self,
-        problem: &mut Problem<O>,
-        state: EgorState<f64>,
-        max_dist: f64,
-        min_acceptance_distance: f64,
-    ) -> Result<EgorState<f64>> {
-        // Local step
-        let mut local_state = state;
-        // Persisted models are usually up to date (or lag by the point added
-        // by a previous local step), hence reused as-is or incrementally updated.
-        let mut surrogates = SurrogateSet::take(&mut local_state)?;
-        {
-            let (x_data, y_data, _) = local_state
-                .surrogate
-                .data
-                .as_ref()
-                .ok_or_else(|| EgoError::InternalError("EgorSolver: No data!".to_string()))?;
-            if let Err(err) = self.refresh_models(
-                &mut surrogates,
-                x_data,
-                y_data,
-                &local_state.coego.activity,
-                DataClustering::Fixed,
-                self.point_index(local_state.get_iter()),
-            ) {
-                return on_training_error(err, surrogates.put(local_state));
-            }
-        }
-        // Models are moved along the local step, kept out of the state meanwhile
-        let models = std::mem::take(&mut surrogates.models);
-        let mut local_state = surrogates.put(local_state);
-
-        // Optional local objective model trained around the best point
-        let local_step = self.config.iteration_strategy.local_step_config();
-        let local_obj_model = local_step.local_gp_min_points.and_then(|n_min| {
-            let (x_data, y_data, _) = local_state.surrogate.data.as_ref()?;
-            let xbest = x_data.row(local_state.surrogate.best_index?);
-            let rows = local_training_rows(x_data, &xbest, max_dist, n_min);
-            info!("Local GP training with {} points...", rows.len());
-            self.train_local_obj_model(
-                &x_data.select(Axis(0), &rows),
-                &y_data.column(0).select(Axis(0), &rows),
-            )
-        });
-        // interrupted while training the local model: the iteration is dropped
-        self.check_interrupted()?;
-        // Optional posterior mean minimization instead of the infill criterion
-        let mean_solver = local_step.local_mean.then(|| self.with_mean_criterion());
-
-        let search_models_with_local;
-        let search_models = match &local_obj_model {
-            Some(local_model) => {
-                search_models_with_local = std::iter::once(local_model.clone())
-                    .chain(models[1..].iter().cloned())
-                    .collect::<Vec<_>>();
-                &search_models_with_local
-            }
-            None => &models,
-        };
-        let infill_data = mean_solver.as_ref().unwrap_or(self).local_infill_data(
-            problem,
-            &mut local_state,
-            search_models,
-        );
-        let fallback_state = local_state.clone();
-        let search = LocalSearch {
-            max_dist,
-            min_acceptance_distance,
-            infill_data: &infill_data,
-            obj_model: local_obj_model.as_deref(),
-            solver: mean_solver.as_ref(),
-        };
-        let result = self.trego_step_with(problem, local_state, models, search);
-        exit_on_objective_error(result, fallback_state)
     }
 }
