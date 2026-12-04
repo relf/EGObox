@@ -45,6 +45,9 @@
 * `egobox-ego`: remove dead code (the vendored `sort_axis` module, the unused infill optimizer constraint tolerance)
   and unused dependencies (`linfa-pls`, `rawpointer`; `anyhow`, `finitediff` and `linfa-linalg` are dev-dependencies)
   by @relf in <https://github.com/relf/EGObox/pull/608>
+* `egobox-ego`: one copy of the solver step logic duplicated by the global and TREGO local steps (bookkeeping of the
+  evaluated points, infill value log which TREGO printed with the value of the previous iteration)
+  by @relf in <https://github.com/relf/EGObox/pull/609>
 
 ## Version 1.2.0 - 01/12/2026
 

@@ -161,6 +161,15 @@ pub(crate) fn exit_on_training_failure(err: EgoError, state: EgorState<f64>) -> 
     state.terminate_with(TerminationReason::SolverExit(GP_TRAINING_ERROR.to_string()))
 }
 
+/// Outcome of a models training error before any new point is evaluated: the iteration is
+/// dropped when interrupted, otherwise the optimization terminates with `state`
+pub(crate) fn on_training_error(err: EgoError, state: EgorState<f64>) -> Result<EgorState<f64>> {
+    match err.or_interrupted() {
+        EgoError::Interrupted => Err(EgoError::Interrupted),
+        err => Ok(exit_on_training_failure(err, state)),
+    }
+}
+
 /// Terminate with the `fallback` state when the objective function failed
 fn exit_on_objective_error(
     result: Result<EgorState<f64>>,
@@ -541,20 +550,15 @@ where
                 .data
                 .as_ref()
                 .ok_or_else(|| EgoError::InternalError("EgorSolver: No data!".to_string()))?;
-            let point_index = local_state.get_iter() as usize * self.config.qei_config.batch;
             if let Err(err) = self.refresh_models(
                 &mut surrogates,
                 x_data,
                 y_data,
                 &local_state.coego.activity,
                 DataClustering::Fixed,
-                point_index,
+                self.point_index(local_state.get_iter()),
             ) {
-                if err.is_interruption() {
-                    return Err(EgoError::Interrupted);
-                }
-                let state = surrogates.put(local_state);
-                return Ok(exit_on_training_failure(err, state));
+                return on_training_error(err, surrogates.put(local_state));
             }
         }
         // Models are moved along the local step, kept out of the state meanwhile
@@ -595,18 +599,13 @@ where
         );
         let fallback_state = local_state.clone();
         let search = LocalSearch {
+            max_dist,
+            min_acceptance_distance,
+            infill_data: &infill_data,
             obj_model: local_obj_model.as_deref(),
             solver: mean_solver.as_ref(),
         };
-        let result = self.trego_step_with(
-            problem,
-            local_state,
-            models,
-            &infill_data,
-            max_dist,
-            min_acceptance_distance,
-            search,
-        );
+        let result = self.trego_step_with(problem, local_state, models, search);
         exit_on_objective_error(result, fallback_state)
     }
 }

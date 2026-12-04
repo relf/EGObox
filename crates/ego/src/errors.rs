@@ -17,6 +17,16 @@ impl EgoError {
                 | EgoError::MoeError(egobox_moe::MoeError::GpError(GpError::Interrupted))
         )
     }
+
+    /// [`EgoError::Interrupted`] for an interruption (see [`EgoError::is_interruption`]),
+    /// the error itself otherwise
+    pub(crate) fn or_interrupted(self) -> Self {
+        if self.is_interruption() {
+            EgoError::Interrupted
+        } else {
+            self
+        }
+    }
 }
 
 /// An error for efficient global optimization algorithm

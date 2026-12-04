@@ -62,10 +62,11 @@ fn repair_on_segment(
     point(lo)
 }
 
-pub(crate) struct InfillOptProblem<'a, CstrFn> {
+/// Infill criterion optimization problem: criterion models, constraints and data
+pub(crate) struct InfillOptProblem<'a, CF> {
     pub obj_model: &'a dyn MixtureGpSurrogate,
     pub cstr_models: &'a [Box<dyn MixtureGpSurrogate>],
-    pub cstr_funcs: &'a [CstrFn],
+    pub cstr_funcs: &'a [CF],
     pub cstr_tols: &'a Array1<f64>,
     pub viability_model: Option<Box<dyn MixtureGpSurrogate>>,
     pub alpha: Option<f64>,
@@ -73,33 +74,6 @@ pub(crate) struct InfillOptProblem<'a, CstrFn> {
     pub actives: &'a Array2<usize>,
     /// Multi-objective criterion replacing the mono-objective infill criterion (if any)
     pub moo_criterion: Option<&'a MooCriterion<'a>>,
-}
-
-impl<'a, CstrFn> InfillOptProblem<'a, CstrFn> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        obj_model: &'a dyn MixtureGpSurrogate,
-        cstr_models: &'a [Box<dyn MixtureGpSurrogate>],
-        cstr_funcs: &'a [CstrFn],
-        cstr_tols: &'a Array1<f64>,
-        viability_model: Option<Box<dyn MixtureGpSurrogate>>,
-        alpha: Option<f64>,
-        infill_data: &'a InfillObjData<f64>,
-        actives: &'a Array2<usize>,
-        moo_criterion: Option<&'a MooCriterion<'a>>,
-    ) -> Self {
-        Self {
-            obj_model,
-            cstr_models,
-            cstr_funcs,
-            cstr_tols,
-            viability_model,
-            alpha,
-            infill_data,
-            actives,
-            moo_criterion,
-        }
-    }
 }
 
 impl<SB, C> EgorSolver<SB, C>

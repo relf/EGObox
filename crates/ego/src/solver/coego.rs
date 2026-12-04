@@ -1,4 +1,5 @@
-use ndarray::{Array, Axis, RemoveAxis};
+use egobox_gp::ThetaTuning;
+use ndarray::{Array, Array1, Axis, RemoveAxis};
 
 /// Set active components to xcoop using xopt values
 /// active may be longer than values
@@ -22,6 +23,29 @@ pub(crate) fn get_active_grad(grad: &[f64], active: &[usize]) -> Vec<f64> {
 /// with nx, an index meaning to discard the information while keeping rows of the same length.
 pub(crate) fn strip(active: &[usize], dim: usize) -> Vec<usize> {
     active.iter().filter(|&&i| i < dim).cloned().collect()
+}
+
+/// Theta tunings optimizing only the `active` components (an activity row, see [`strip`])
+pub(crate) fn partial_tunings(active: &[usize], theta_tunings: &mut [ThetaTuning<f64>]) {
+    theta_tunings.iter_mut().for_each(|theta| {
+        *theta = match theta {
+            ThetaTuning::Fixed(init) => ThetaTuning::Partial {
+                init: init.clone(),
+                bounds: Array1::from_vec(vec![ThetaTuning::<f64>::DEFAULT_BOUNDS; init.len()]),
+                active: strip(active, init.len()),
+            },
+            ThetaTuning::Full { init, bounds }
+            | ThetaTuning::Partial {
+                init,
+                bounds,
+                active: _,
+            } => ThetaTuning::Partial {
+                init: init.clone(),
+                bounds: bounds.clone(),
+                active: strip(active, init.len()),
+            },
+        };
+    });
 }
 
 /// Get active components from given ndarray following given axis

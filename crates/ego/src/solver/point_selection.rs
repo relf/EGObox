@@ -11,17 +11,17 @@ use crate::moo::pareto::pareto_front_indices;
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
 use crate::solver::multistart::MiddlePickerMultiStarter;
 use crate::solver::solver_infill_optim::InfillOptProblem;
-use crate::solver::surrogate_set::{DataClustering, SurrogateSet, TrainSpec};
+use crate::solver::surrogate_set::{DataClustering, SurrogateSet};
 use crate::solver::thompson::{self, CstrSampler, JointSampler};
 use crate::utils::{
     GP_VAR_PORTFOLIO_MAX_POINTS, distinct_indices, duplicates, select_from_portfolio,
 };
-use crate::{EgorSolver, types::*};
+use crate::{EgorSolver, EgorState, types::*};
 
 use egobox_doe::SamplingMethod;
 use egobox_moe::MixtureGpSurrogate;
 use log::{debug, info};
-use ndarray::{Array1, Array2, ArrayView2, Axis, Zip, concatenate, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip, concatenate, s};
 use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
 use serde::{Serialize, de::DeserializeOwned};
@@ -73,6 +73,38 @@ pub(crate) struct SelectionInputs<'a, CF: CstrFn> {
     pub(crate) fcstrs: &'a [CF],
     /// Function constraints specifications
     pub(crate) fcstr_specs: Option<&'a [CstrSpec]>,
+}
+
+impl<'a, CF: CstrFn> SelectionInputs<'a, CF> {
+    /// Inputs of an iteration starting from `state`, given the data `(x_data, y_data, c_data)`
+    /// surrogates are trained on, the index of their best point and the function constraints.
+    /// Surrogates are neither trained for the first time nor reclustered.
+    pub(crate) fn from_state(
+        state: &'a EgorState<f64>,
+        (x_data, y_data, c_data): (
+            ArrayView2<'a, f64>,
+            ArrayView2<'a, f64>,
+            ArrayView2<'a, f64>,
+        ),
+        best_index: usize,
+        (fcstrs, fcstr_specs): (&'a [CF], Option<&'a [CstrSpec]>),
+    ) -> Self {
+        SelectionInputs {
+            init: false,
+            iter: state.get_iter(),
+            recluster: false,
+            activity: &state.coego.activity,
+            x_data,
+            y_data,
+            c_data,
+            x_fail: state.surrogate.x_fail.as_ref(),
+            cstr_tol: &state.doe.cstr_tol,
+            best_index,
+            feasibility: state.feasibility,
+            fcstrs,
+            fcstr_specs,
+        }
+    }
 }
 
 /// Points selected so far in a batch, the GP standard deviation being weighted by `sigma_weight`
@@ -374,23 +406,7 @@ where
                 *avail &= !dup;
             }
             debug!("+++++++  TS xk = {xk}, sampled value = {}", f[k]);
-            match self.compute_virtual_point(&xk, &inputs.y_data, obj_models, cstr_models) {
-                Ok(yk) => {
-                    let yk = Array2::from_shape_vec((1, self.config.n_surrogates()), yk).unwrap();
-                    let yk_pen =
-                        self.compute_penalized_point(&xk, obj_models, cstr_models, &inputs.y_data);
-                    let xk = xk.to_owned().insert_axis(Axis(0));
-                    let ck = self.evaluate_fcstrs(&transformed_fcstrs, &xk);
-                    members.push(Candidates {
-                        x: xk,
-                        y: yk,
-                        c: ck,
-                        y_penalized: yk_pen.insert_axis(Axis(0)),
-                        infill_value: -f[k],
-                    });
-                }
-                Err(err) => info!("Error while getting virtual point: {err}"),
-            }
+            members.extend(self.candidate(&xk, &inputs.y_data, models, &transformed_fcstrs, -f[k]));
         }
         Ok(members)
     }
@@ -483,19 +499,17 @@ where
         // out to be a poor surprise for the current surrogate, i.e. its
         // z-score exceeds `ZSCORE_THETA_OPTIM_THRESHOLD` (see
         // `update_models`'s z-score check).
-        let dim = self.config.gp.kpls_dim.unwrap_or(xt.ncols());
-        let point_index = inputs.iter as usize * self.config.qei_config.batch + i;
-        let optimize_theta =
-            first_weight && self.must_optimize_theta(do_clustering, xt.nrows(), dim, point_index);
-
+        let point_index = self.point_index(inputs.iter) + i;
+        let spec = self.train_spec(
+            do_clustering,
+            xt,
+            inputs.activity,
+            point_index,
+            first_weight,
+        );
         // Persisted models are already trained on the evaluated points at
         // the end of the previous iteration: they are not retrained on the
         // very same data.
-        let spec = TrainSpec {
-            clustering: do_clustering,
-            theta: optimize_theta.into(),
-            actives: inputs.activity,
-        };
         self.update_surrogates(surrogates, xt, yt, spec)
     }
 
@@ -610,17 +624,17 @@ where
         // (no random number drawn otherwise)
         let searches = self.configuration_searches(x_data, y_data, c_data, cstr_tol, rng);
 
-        let infill_optpb = InfillOptProblem::new(
-            obj_model.as_ref(),
+        let infill_optpb = InfillOptProblem {
+            obj_model: obj_model.as_ref(),
             cstr_models,
-            &cstr_funcs,
-            cstr_tol,
+            cstr_funcs: &cstr_funcs,
+            cstr_tols: cstr_tol,
             viability_model,
-            self.config.feasibility_infill.alpha(),
-            &infill_data,
-            inputs.activity,
-            moo_criterion.as_ref(),
-        );
+            alpha: self.config.feasibility_infill.alpha(),
+            infill_data: &infill_data,
+            actives: inputs.activity,
+            moo_criterion: moo_criterion.as_ref(),
+        };
 
         let current_best = (xbest, ybest, cbest);
         let (infill_obj, xk) = match searches {
@@ -636,25 +650,38 @@ where
         };
         debug!("+++++++  xk = {xk}");
 
-        match self.compute_virtual_point(&xk, y_data, obj_models, cstr_models) {
+        // infill objective was minimized while infill criterion itself
+        // is expected to be maximized hence the negative sign here
+        self.candidate(&xk.view(), y_data, models, &transformed_fcstrs, -infill_obj)
+    }
+
+    /// Candidate point `xk` with its virtual output values (see [`QEiStrategy`]), its
+    /// penalized values (used should its evaluation fail) and its function constraints
+    /// values as stored in data (unscaled). `None` when its values cannot be predicted.
+    fn candidate(
+        &self,
+        xk: &ArrayView1<f64>,
+        y_data: &ArrayView2<f64>,
+        models: &[Box<dyn MixtureGpSurrogate>],
+        fcstrs: &[impl CstrFn],
+        infill_value: f64,
+    ) -> Option<Candidates> {
+        let (obj_models, cstr_models) = models.split_at(self.config.n_obj_models());
+        match self.compute_virtual_point(xk, y_data, obj_models, cstr_models) {
             Ok(yk) => {
                 let yk = Array2::from_shape_vec((1, self.config.n_surrogates()), yk).unwrap();
-                let yk_pen = self.compute_penalized_point(&xk, obj_models, cstr_models, y_data);
-                let xk = xk.insert_axis(Axis(0));
-                // Function constraints values as stored in data (unscaled)
-                let ck = self.evaluate_fcstrs(&transformed_fcstrs, &xk);
+                let yk_pen = self.compute_penalized_point(xk, obj_models, cstr_models, y_data);
+                let xk = xk.to_owned().insert_axis(Axis(0));
+                let ck = self.evaluate_fcstrs(fcstrs, &xk);
                 Some(Candidates {
                     x: xk,
                     y: yk,
                     c: ck,
                     y_penalized: yk_pen.insert_axis(Axis(0)),
-                    // infill objective was minimized while infill criterion itself
-                    // is expected to be maximized hence the negative sign here
-                    infill_value: -infill_obj,
+                    infill_value,
                 })
             }
             Err(err) => {
-                // Error while predict at best point: ignore
                 info!("Error while getting virtual point: {err}");
                 None
             }
