@@ -605,7 +605,6 @@ where
         let viability_model = self.viability_model(xt, inputs.x_fail);
 
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
-        // let multistarter = GlobalMultiStarter::new(&self.xlimits, sub_rng);
         let xsamples = x_data.to_owned();
         // Hierarchical design space: one local search per configuration
         // (no random number drawn otherwise)

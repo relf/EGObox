@@ -219,7 +219,7 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
 
 /// Minimum number of training points required before considering
 /// the surrogate data-starved wrt to the dimension of the problem.
-const MIN_POINTS_THRESOLD: usize = 50;
+const MIN_POINTS_THRESHOLD: usize = 50;
 
 /// Below `MIN_POINTS_DIM_FACTOR * dim` training points, the surrogate is
 /// considered data-starved: theta hyperparameters are always (re)optimized
@@ -328,11 +328,11 @@ where
         solver
     }
 
-    /// Build surrogate given training data and surrogate builder
-    /// Reclustering is triggered when make_clustering boolean is true otherwise
-    /// previous clustering is used. theta_init allows to reuse
-    /// previous theta without fully retraining the surrogates
-    /// (faster execution at the cost of surrogate quality)
+    /// Build surrogate given training data and surrogate builder.
+    /// Clustering is regenerated when `spec.clustering` asks for it, otherwise the
+    /// previous `clustering` is reused. `theta_inits` allows to reuse previous theta
+    /// without fully retraining the surrogates, when `spec.theta` does not require
+    /// their optimization (faster execution at the cost of surrogate quality)
     fn make_clustered_surrogate(
         &self,
         model_name: &str,
@@ -569,7 +569,6 @@ where
         builder.set_correlation_spec(CorrelationSpec::ABSOLUTEEXPONENTIAL);
         builder.set_n_clusters(NbClusters::Fixed { nb: 1 });
         builder.set_recombination(egobox_moe::Recombination::Hard);
-        // builder.set_optim_params(self.config.gp.n_start, self.config.gp.max_eval);
 
         let xt = concatenate(Axis(0), &[x_data.view(), x_fail.view()]).unwrap();
 
@@ -799,7 +798,7 @@ where
         infill_data
     }
 
-    /// Train all constraint columns in parallel (no deduplication).
+    /// Train all output columns in parallel (no deduplication).
     fn train_all_columns(
         &self,
         xt: &Array2<f64>,
@@ -1387,7 +1386,8 @@ where
     /// reused as-is / via the fast incremental-update path), given the current
     /// training set size and clustering state.
     ///
-    /// True while the surrogate is still data-starved (`nb_points < 10 * dim`),
+    /// True while the surrogate is still data-starved
+    /// (`nb_points < max(MIN_POINTS_DIM_FACTOR * dim, MIN_POINTS_THRESHOLD)`),
     /// whenever the clustering itself is (re)generated, or -- only relevant for
     /// q-points batches (`batch > 1`), where the incoming points i>0 within a
     /// batch are Kriging-believer virtual (predicted, not evaluated) values, for
@@ -1408,7 +1408,7 @@ where
             && self.config.qei_config.optmod > 1
             && point_index.is_multiple_of(self.config.qei_config.optmod);
         do_clustering == DataClustering::Regenerate
-            || nb_points < (MIN_POINTS_DIM_FACTOR * dim).max(MIN_POINTS_THRESOLD)
+            || nb_points < (MIN_POINTS_DIM_FACTOR * dim).max(MIN_POINTS_THRESHOLD)
             || periodic_optim
     }
 

@@ -297,28 +297,6 @@ mod tests {
         };
         let grad_central = (vec::central_diff(&f)(&x)).unwrap();
         assert_abs_diff_eq!(grad[0], grad_central[0], epsilon = 1e-6);
-
-        // let cx = Array1::linspace(0., 25., 100);
-        // write_npy("ei_cx.npy", &cx).expect("save x");
-
-        // let mut cy = Array1::zeros(cx.len());
-        // Zip::from(&mut cy).and(&cx).for_each(|yi, xi| {
-        //     *yi = EI.value(&[*xi], &mixi_moe, 0., None);
-        // });
-        // write_npy("ei_cy.npy", &cy).expect("save y");
-
-        // let mut cdy = Array1::zeros(cx.len());
-        // Zip::from(&mut cdy).and(&cx).for_each(|yi, xi| {
-        //     *yi = EI.grad(&[*xi], &mixi_moe, 0., None)[0];
-        // });
-        // write_npy("ei_cdy.npy", &cdy).expect("save y");
-
-        // let cytrue = mixi_moe
-        //     .predict(&cx.insert_axis(Axis(1)).view())
-        //     .expect("prediction");
-        // write_npy("ei_cytrue.npy", &cytrue).expect("save cstr");
-
-        // println!("thetas = {}", mixi_moe);
     }
 
     fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {

@@ -2018,7 +2018,6 @@ mod tests {
                     .max_iters(30)
                     .infill_strategy(InfillStrategy::LogEI)
                     .infill_optimizer(InfillOptimizer::Slsqp)
-                    //.cstr_infill(true)
                     .cstr_tol(array![2e-3, 1e-3])
                     .seed(42)
             })
@@ -2418,7 +2417,6 @@ mod tests {
                 config
                     .doe(&doe)
                     .max_iters(max_iters)
-                    //.target(-15.1)
                     .infill_strategy(InfillStrategy::EI)
                     .seed(42)
             })
@@ -2702,13 +2700,6 @@ mod tests {
             + 10.0
     }
 
-    #[allow(dead_code)]
-    fn branin(x: &ArrayView2<f64>) -> Array2<f64> {
-        x.map_axis(ndarray::Axis(1), |xi| branin_forrester(xi.view()))
-            .into_shape_with_order((x.nrows(), 1))
-            .unwrap()
-    }
-
     fn branin_with_nans(x: &ArrayView2<f64>) -> Array2<f64> {
         x.map_axis(ndarray::Axis(1), |xi| {
             if xi[0] * xi[1] >= 0.2 {
@@ -2741,9 +2732,6 @@ mod tests {
         // Check initial failed points are stored
         assert!(res.state.surrogate.x_fail.is_some());
         assert_eq!(expected_nans, res.state.surrogate.x_fail.unwrap().nrows());
-        // let x_expected = array![[0.96773, 0.20667]];
-        // println!("{}", branin_with_nans(&x_expected.view()));
-        // assert_abs_diff_eq!(x_expected.row(0), res.x_opt, epsilon = 5e-2);
 
         let res = EgorBuilder::optimize(branin_with_nans)
             .configure(|cfg| cfg.doe(&initial_doe).max_iters(1).seed(42))
@@ -2770,20 +2758,10 @@ mod tests {
             .with_rng(Xoshiro256Plus::seed_from_u64(42))
             .sample(N_DOE);
 
-        // Branin Constraint
-        // let fcstr = |x: &[f64], g: Option<&mut [f64]>, _u: &mut InfillObjData<f64>| {
-        //     if let Some(g) = g {
-        //         g[0] = -x[1];
-        //         g[1] = -x[0];
-        //     }
-        //     0.2 - x[0] * x[1]
-        // };
-
         let x_expected = array![[0.96773, 0.20667]];
 
         let res = EgorBuilder::optimize(branin_with_nans)
             .configure(|cfg| cfg.doe(&initial_doe).max_iters(MAX_ITERS).seed(42))
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()
@@ -2800,7 +2778,6 @@ mod tests {
                     .failsafe_strategy(FailsafeStrategy::Imputation)
                     .seed(42)
             })
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()
@@ -2823,7 +2800,6 @@ mod tests {
                     .failsafe_strategy(FailsafeStrategy::Viability)
                     .seed(42)
             })
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()

@@ -42,6 +42,9 @@
   the model doesn't depend on the scale of the inputs (10-D inputs with ranges from 1e-2 to 1e3: normalized test RMSE
   0.83 to 0.27). Saved models load and predict as before; training gives different weights
   by @relf in <https://github.com/relf/EGObox/pull/607>
+* `egobox-ego`: remove dead code (the vendored `sort_axis` module, the unused infill optimizer constraint tolerance)
+  and unused dependencies (`linfa-pls`, `rawpointer`; `anyhow`, `finitediff` and `linfa-linalg` are dev-dependencies)
+  by @relf in <https://github.com/relf/EGObox/pull/608>
 
 ## Version 1.2.0 - 01/12/2026
 

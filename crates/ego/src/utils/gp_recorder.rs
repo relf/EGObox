@@ -14,7 +14,7 @@ fn ego_error(err: MoeError) -> EgoError {
 /// Save models in a binary (postcard) file
 ///
 /// See [egobox_moe::save_models]
-pub fn save_gp_models<P: AsRef<Path>>(
+pub(crate) fn save_gp_models<P: AsRef<Path>>(
     path: P,
     models: &[Box<dyn MixtureGpSurrogate>],
 ) -> Result<()> {

@@ -455,7 +455,7 @@ impl ValidEgorConfig {
     /// Check whether we are in a discrete optimization context: some
     /// variables are discrete, or a hierarchical design space is set
     pub fn discrete(&self) -> bool {
-        crate::utils::discrete(&self.xtypes) || self.design_space.is_some()
+        egobox_moe::discrete(&self.xtypes) || self.design_space.is_some()
     }
 
     /// Points of the internal continuous (unfolded) space projected on valid

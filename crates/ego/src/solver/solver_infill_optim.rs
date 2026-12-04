@@ -353,7 +353,7 @@ where
                         value
                     };
 
-                    Box::new(cstr) as Box<dyn OptFn<InfillObjData<f64>> + Sync>
+                    Box::new(cstr) as Box<dyn OptFn<InfillObjData<f64>>>
                 })
                 .collect();
 
@@ -387,7 +387,7 @@ where
             // and viability constraint (if viability strategy)
             let mut other_cstr_refs: Vec<_> = fcstrs
                 .iter()
-                .map(|cstr| cstr as &(dyn OptFn<InfillObjData<f64>> + Sync))
+                .map(|cstr| cstr as &dyn OptFn<InfillObjData<f64>>)
                 .collect::<Vec<_>>();
 
             // If viability strategy, we add the corresponding constraint
@@ -427,7 +427,7 @@ where
                     }
                 };
             if self.config.failsafe_strategy == FailsafeStrategy::Viability {
-                other_cstr_refs.push(&viability_cstr as &(dyn OptFn<InfillObjData<f64>> + Sync));
+                other_cstr_refs.push(&viability_cstr as &dyn OptFn<InfillObjData<f64>>);
             }
 
             // Order relations of a hierarchical design space as linear constraints,
@@ -465,7 +465,7 @@ where
             other_cstr_refs.extend(
                 relation_cstrs
                     .iter()
-                    .map(|c| c as &(dyn OptFn<InfillObjData<f64>> + Sync)),
+                    .map(|c| c as &dyn OptFn<InfillObjData<f64>>),
             );
 
             // We merge metamodelized constraints and function constraints
@@ -592,19 +592,13 @@ where
     /// Returns the best (value, x) found or None if all attempts failed
     fn multistart_minimize<MS: MultiStarter + ?Sized>(
         &self,
-        obj: &(dyn OptFn<InfillObjData<f64>> + Sync),
-        cstrs: &[&(dyn OptFn<InfillObjData<f64>> + Sync)],
+        obj: &dyn OptFn<InfillObjData<f64>>,
+        cstrs: &[&dyn OptFn<InfillObjData<f64>>],
         infill_data: &InfillObjData<f64>,
         xbounds: &Array2<f64>,
         active: &[usize],
         multistarter: &mut MS,
     ) -> Option<(f64, Array1<f64>)> {
-        let algorithm = match self.config.infill_optimizer {
-            InfillOptimizer::Slsqp => crate::optimizers::Algorithm::Slsqp,
-            InfillOptimizer::Cobyla => crate::optimizers::Algorithm::Cobyla,
-            // Bound constraints only: configuration checks ensure there is no other constraint
-            InfillOptimizer::Lbfgsb => crate::optimizers::Algorithm::Lbfgsb,
-        };
         let n_max_optim = 3;
         for _ in 0..n_max_optim {
             let mut x_start = multistarter.multistart(self.config.n_start, active);
@@ -620,13 +614,20 @@ where
                     if self.cancellation.is_cancelled() {
                         return (f64::INFINITY, Array::ones((xbounds.nrows(),)));
                     }
-                    Optimizer::new(algorithm, obj, cstrs, infill_data, xbounds)
-                        .xinit(&x_start.row(i))
-                        .max_eval((10 * x_start.len()).min(INFILL_MAX_EVAL_DEFAULT))
-                        .ftol_rel(1e-4)
-                        .ftol_abs(1e-4)
-                        .cancellation(&self.cancellation)
-                        .minimize()
+                    // L-BFGS-B: configuration checks ensure there are only bound constraints
+                    Optimizer::new(
+                        self.config.infill_optimizer.clone(),
+                        obj,
+                        cstrs,
+                        infill_data,
+                        xbounds,
+                        &x_start.row(i),
+                    )
+                    .max_eval((10 * x_start.len()).min(INFILL_MAX_EVAL_DEFAULT))
+                    .ftol_rel(1e-4)
+                    .ftol_abs(1e-4)
+                    .cancellation(&self.cancellation)
+                    .minimize()
                 })
                 .reduce(
                     || (f64::INFINITY, Array::ones((xbounds.nrows(),))),

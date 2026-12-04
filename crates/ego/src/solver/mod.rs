@@ -58,11 +58,15 @@
 //!
 //! ### Internal Implementation
 //!
-//! - [`solver_impl`] - Core EGO iteration logic, surrogate training, point addition
-//! - [`solver_computations`] - Infill criterion computation, scaling, multistart strategies
-//! - [`solver_infill_optim`] - Infill criterion optimization (SLSQP, Cobyla backends)
-//! - [`trego`] - TREGO local step execution and phase state machine
-//! - [`coego`] - CoEGO cooperative variable handling utilities
+//! - `egor_solver` - Solver definition, initial state and iteration dispatch (global or local step)
+//! - `solver_impl` - Ask-and-tell API, global step, surrogate training, evaluation bookkeeping
+//! - `point_selection` - Candidate points of an iteration (infill optimization per batch point,
+//!   GP variance portfolio, Thompson sampling)
+//! - `solver_computations` - Infill scaling, constraint predictions, virtual points, evaluations
+//! - `solver_infill_optim` - Infill criterion optimization (SLSQP, Cobyla, L-BFGS-B backends)
+//! - `multistart` - Starting points of the infill criterion optimization
+//! - `trego` - TREGO local step execution
+//! - `coego` - CoEGO cooperative variable handling utilities
 //!
 //! ## Configuration
 //!

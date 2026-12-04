@@ -151,7 +151,7 @@
 //! the objective function, an optional random seed (to get reproducible runs) and
 //! a design space specifying the domain and dimensions of the inputs `x`.
 //!  
-//! The `min_within()` and `min_within_mixed_space()` methods return an [`Egor`] object, the optimizer,
+//! The `min_within()` and `min_within_mixint_space()` methods return an [`Egor`] object, the optimizer,
 //! which can be further configured.
 //! The first one is used for continuous input space (eg floats only), the second one for mixed-integer input
 //! space (some variables, components of `x`, may be integer, ordered or categorical).
@@ -359,7 +359,7 @@
 //!   variables, and using the algebraic kernel of hierarchical spaces. See \[[Saves2026](#Saves2026)\]
 //! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\]
 //! * CoEGO approach is implemented with CCBO setting where expensive evaluations are run after context vector update.
-//!   See \[[Zhan2024](#Zhan024)\] and \[[Pretsch2024](#Pretsch2024)\]
+//!   See \[[Zhan2024](#Zhan2024)\] and \[[Pretsch2024](#Pretsch2024)\]
 //! * Logarithm of Expected Improvement is implemented as in \[[Ament2025](#Ament2025)\]
 //! * Hidden constraints handling is implemented as in \[[Bussemaker2024](#Bussemaker2024)\] and \[[Tfaily2024](#Tfaily2024)\]
 //! * Multi-objective optimization is implemented with ParEGO \[[Knowles2006](#Knowles2006)\], EIM \[[Zhan2017](#Zhan2017)\]
@@ -371,12 +371,6 @@
 //! \[<a id="Bartoli2019">Bartoli2019</a>\]: Bartoli, Nathalie, et al. [Adaptive modeling strategy for constrained global
 //! optimization with application to aerodynamic wing design](https://www.sciencedirect.com/science/article/pii/S1270963818306011)
 //!  Aerospace Science and technology 90 (2019): 85-102.
-//!
-//! \[<a id="Ginsbourger2010">Ginsbourger2010</a>\]: Ginsbourger, D., Le Riche, R., & Carraro, L. (2010).
-//! Kriging is well-suited to parallelize optimization.
-//!  
-//! \[<a id="Garrido2018">Garrido2018</a>\]: E.C. Garrido-Merchan and D. Hernandez-Lobato. Dealing with categorical and
-//! integer-valued variables in Bayesian Optimization with Gaussian processes.
 //!
 //! Bouhlel, M. A., Bartoli, N., Otsmane, A., & Morlier, J. (2016). [Improving kriging surrogates
 //! of high-dimensional design models by partial least squares dimension reduction.](https://doi.org/10.1007/s00158-015-1395-9)
