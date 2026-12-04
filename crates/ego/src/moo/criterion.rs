@@ -2,13 +2,12 @@
 
 use super::ehvi::EhviCriterion;
 use super::eim::EimCriterion;
-use super::hypervolume::reference_point;
-use super::pareto::ideal_and_nadir;
+use super::hypervolume::ideal_and_reference_point;
 use super::qehvi::{QEHVI_SCALING_POINTS, QEhviCriterion};
 use super::scalarization::Normalization;
 use crate::utils::{norm_cdf, norm_pdf};
 use egobox_moe::MixtureGpSurrogate;
-use ndarray::{Array1, Array2, ArrayBase, ArrayView, Data, Ix2, s};
+use ndarray::{Array1, Array2, ArrayBase, Data, Ix2, s};
 
 /// Expected improvement of a normal variable `N(mu, sigma^2)` below `fmin`
 /// and its derivatives wrt `mu` and `sigma`
@@ -43,7 +42,7 @@ pub(crate) fn predict_normalized(
 ) -> Option<Predictions> {
     let nx = x.len();
     let n_obj = obj_models.len();
-    let pt = ArrayView::from_shape((1, nx), x).unwrap();
+    let pt = crate::utils::as_row(x);
     let mut mu = Array1::zeros(n_obj);
     let mut sigma = Array1::zeros(n_obj);
     let mut dmu = Array2::zeros((n_obj, nx));
@@ -81,17 +80,9 @@ pub(crate) fn normalized_front(
     objs: &ArrayBase<impl Data<Elem = f64>, Ix2>,
     front_rows: &[usize],
 ) -> (Normalization, Array2<f64>, Array1<f64>) {
-    let finite: Vec<usize> = (0..objs.nrows())
-        .filter(|&i| objs.row(i).iter().all(|v| v.is_finite()))
-        .collect();
-    let normalization = Normalization::from_rows(objs, &finite);
-    let mut front = Array2::zeros((front_rows.len(), objs.ncols()));
-    for (k, &i) in front_rows.iter().enumerate() {
-        front.row_mut(k).assign(&normalization.apply(&objs.row(i)));
-    }
-    let all: Vec<usize> = (0..front.nrows()).collect();
-    let (ideal, nadir) = ideal_and_nadir(&front, &all);
-    let ref_point = reference_point(&ideal, &nadir, 0.1);
+    let normalization = Normalization::from_finite_rows(objs);
+    let front = normalization.apply_rows(objs, front_rows);
+    let (_, ref_point) = ideal_and_reference_point(&front);
     (normalization, front, ref_point)
 }
 
