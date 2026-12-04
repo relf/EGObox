@@ -28,8 +28,8 @@ together with a single version bump. The bug fixes come last.
 | PR | Branch | Status |
 |---|---|---|
 | 1. Dead code and dependencies | `refactor/ego-dead-code` | merged, #608 |
-| 2. Duplicated solver step logic | `refactor/ego-solver-dedup` | open, #609 |
-| 3. Solver file layout | `refactor/ego-solver-layout` | done, local |
+| 2. Duplicated solver step logic | `refactor/ego-solver-dedup` | merged, #609 |
+| 3. Solver file layout | `refactor/ego-solver-layout` | open, #610 |
 | 4. Shared helpers | `refactor/ego-shared-helpers` | done, local |
 | 5. Configuration checks | `refactor/ego-config-check` | done, local |
 | 6. Dead public API, 0.46.0 | | to do |

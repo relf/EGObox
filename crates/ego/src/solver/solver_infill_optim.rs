@@ -41,6 +41,33 @@ fn zero_excluded(grad: &mut [f64], active: &[usize], excluded: &[usize]) {
     }
 }
 
+/// Function constraints as functions of the `active` components: they get full points,
+/// the other components being taken from the current point. Being exact, they are handled
+/// in user units (see `EgorSolver::repair_fcstrs_violation`)
+fn function_cstrs<'a>(
+    cstr_funcs: &'a [impl CstrFn],
+    active: &[usize],
+) -> Vec<impl OptFn<InfillObjData<f64>> + 'a> {
+    cstr_funcs
+        .iter()
+        .map(|cstr| {
+            let active = active.to_vec();
+            move |x: &[f64], gradient: Option<&mut [f64]>, params: &mut InfillObjData<f64>| -> f64 {
+                let xcoop = coego::coop_point(&params.xbest, &active, x);
+                match gradient {
+                    Some(grad) => {
+                        let mut gcoop = vec![0.; xcoop.len()];
+                        let value = cstr(&xcoop, Some(&mut gcoop), params);
+                        grad.copy_from_slice(&coego::get_active_grad(&gcoop, &active));
+                        value
+                    }
+                    None => cstr(&xcoop, None, params),
+                }
+            }
+        })
+        .collect()
+}
+
 /// Bisection on the segment from `x_ref` (feasible) to `x` (infeasible): returns the feasible
 /// point found closest to `x` after `n_iter` halvings
 fn repair_on_segment(
@@ -224,306 +251,284 @@ where
             moo_criterion,
             ..
         } = infill_optpb;
-        let (obj_model, cstr_models, cstr_funcs, alpha, moo_criterion) = (
-            *obj_model,
-            *cstr_models,
-            *cstr_funcs,
-            *alpha,
-            *moo_criterion,
-        );
         let cstr_tols_vec = cstr_tols.to_vec();
-        let active = active.to_vec();
-        {
-            let viab_model = viability_model
-                .as_deref()
-                .filter(|_| self.config.feasibility_infill.is_enabled());
+        let viab_model = viability_model
+            .as_deref()
+            .filter(|_| self.config.feasibility_infill.is_enabled());
 
-            // Infill objective: the multi-objective criterion if any, the infill criterion
-            // otherwise. When `weighted` (`cstr_infill`), it is weighted by the probability
-            // of feasibility (PoF) of the metamodelized constraints, otherwise it is used
-            // as is and the metamodelized constraints are handled by the optimizer.
-            let mono = self.mono_acquisition(obj_model, viab_model, alpha);
-            let acquisition: &dyn Acquisition = match moo_criterion {
-                Some(criterion) => criterion,
-                None => &mono,
-            };
-            let pof = PofWeighting {
-                models: cstr_models,
-                tols: &cstr_tols_vec,
-                feasibility_first: self.config.feasibility_first,
-            };
-            let make_obj = |weighted: bool| {
-                let active = active.clone();
-                let pof = weighted.then_some(&pof);
+        // Infill objective: the multi-objective criterion if any, the infill criterion
+        // otherwise. When `weighted` (`cstr_infill`), it is weighted by the probability
+        // of feasibility (PoF) of the metamodelized constraints, otherwise it is used
+        // as is and the metamodelized constraints are handled by the optimizer.
+        let mono = self.mono_acquisition(*obj_model, viab_model, *alpha);
+        let acquisition: &dyn Acquisition = match moo_criterion {
+            Some(criterion) => *criterion,
+            None => &mono,
+        };
+        let pof = PofWeighting {
+            models: cstr_models,
+            tols: &cstr_tols_vec,
+            feasibility_first: self.config.feasibility_first,
+        };
+        let make_obj = |weighted: bool| {
+            let active = active.to_vec();
+            let pof = weighted.then_some(&pof);
+            move |x: &[f64], gradient: Option<&mut [f64]>, params: &mut InfillObjData<f64>| -> f64 {
+                let mut xcoop = coego::coop_point(&params.xbest, &active, x);
+
+                // Defensive programming COBYLA may pass NaNs
+                if xcoop.iter().any(|x| x.is_nan()) {
+                    return f64::INFINITY;
+                }
+                // Hierarchical design space: evaluated at the corrected point
+                let excluded = self.config.correct_point(&mut xcoop);
+
+                let (obj, g_obj) =
+                    infill_objective(acquisition, pof, &xcoop, params, gradient.is_some());
+                if let (Some(grad), Some(g_obj)) = (gradient, g_obj) {
+                    let mut g_obj = g_obj.to_vec();
+                    excluded.iter().for_each(|&j| g_obj[j] = 0.);
+                    grad[..].copy_from_slice(&coego::get_active_grad(&g_obj, &active));
+                }
+                obj
+            }
+        };
+        let obj = make_obj(self.config.cstr_infill);
+
+        // Nothing to optimize: the criterion at the anchor
+        if active.is_empty() {
+            let mut data = infill_data.clone();
+            return Some((obj(&[], None, &mut data), Array1::zeros(0)));
+        }
+
+        // Metamodelized constraints, only used when the infill criterion
+        // is not the constrained one (i.e. not already weighted by PoF)
+        let cstrs = self.surrogate_cstrs(cstr_models, active);
+        // Constraints always handled by the optimizer: function constraints,
+        // viability constraint (if viability strategy) and order relations
+        let fcstrs = function_cstrs(cstr_funcs, active);
+        let viability_cstr = self.viability_cstr(viability_model.as_deref(), active);
+        let relation_cstrs = self.relation_cstrs(active, &infill_data.xbest);
+        let mut other_cstr_refs: Vec<&dyn OptFn<InfillObjData<f64>>> = fcstrs
+            .iter()
+            .map(|cstr| cstr as &dyn OptFn<InfillObjData<f64>>)
+            .collect();
+        if self.config.failsafe_strategy == FailsafeStrategy::Viability {
+            other_cstr_refs.push(&viability_cstr);
+        }
+        other_cstr_refs.extend(
+            relation_cstrs
+                .iter()
+                .map(|c| c as &dyn OptFn<InfillObjData<f64>>),
+        );
+
+        // We merge metamodelized constraints and function constraints
+        let cstr_refs: Vec<_> = if self.config.cstr_infill {
+            // When constrained infill criterion is used
+            // internal infill criterion optimizer does not
+            // handle metamodelized constraints
+            other_cstr_refs.clone()
+        } else {
+            cstrs
+                .iter()
+                .map(|c| c as &dyn OptFn<InfillObjData<f64>>)
+                .chain(other_cstr_refs.iter().copied())
+                .collect()
+        };
+
+        // Limits of activated components
+        let xbounds = multistarter.xbounds(active).to_owned();
+
+        // Data of the optimizer for `n_cstrs` constraints, the relation ones
+        // being last: their scales (they are in user units) set to 1 after
+        // the scales of the other constraints, kept at their indices
+        let data_for = |n_cstrs: usize| -> InfillObjData<f64> {
+            let mut data = infill_data.clone();
+            if !relation_cstrs.is_empty() {
+                let n_before = n_cstrs - relation_cstrs.len();
+                let scales = data.scale_cstr.take().unwrap_or_default();
+                let mut scales: Vec<f64> = scales.iter().take(n_before).copied().collect();
+                scales.resize(n_cstrs, 1.);
+                data.scale_cstr = Some(Array1::from(scales));
+            }
+            data
+        };
+
+        let mut res = self.multistart_minimize(
+            &obj,
+            &cstr_refs,
+            &data_for(cstr_refs.len()),
+            &xbounds,
+            active,
+            multistarter,
+        );
+
+        if res.is_none() && !self.config.cstr_infill && !cstrs.is_empty() {
+            // No point satisfying the metamodelized constraints was found
+            // (typically when no feasible point is known yet): fall back to
+            // the infill criterion weighted by the probability of feasibility
+            // which reduces to maximizing the PoF when no feasible point is known
+            info!(
+                "Infill optimization failed to satisfy constraint models, retry with constrained infill criterion"
+            );
+            let pof_obj = make_obj(true);
+            res = self.multistart_minimize(
+                &pof_obj,
+                &other_cstr_refs,
+                &data_for(other_cstr_refs.len()),
+                &xbounds,
+                active,
+                multistarter,
+            );
+        }
+
+        res.or_else(|| {
+            if infill_data.feasibility {
+                // A feasible point is known: keep current best point which will be
+                // rejected as too close to existing data, eventually leading
+                // to solver convergence
+                return None;
+            }
+            // Last chance when no feasible point is known yet: rather than returning
+            // the current best point (hence rejected and stopping the solver),
+            // pick the best random starting point regarding the infill objective
+            info!("Infill optimization failed, pick best random point");
+            let x_start = multistarter.multistart(self.config.n_start, active);
+            let mut data = infill_data.clone();
+            let res = x_start
+                .outer_iter()
+                .map(|x| (obj(&x.to_vec(), None, &mut data), x.to_owned()))
+                .fold((f64::INFINITY, x_start.row(0).to_owned()), |a, b| {
+                    if b.0 < a.0 { b } else { a }
+                });
+            Some(res)
+        })
+    }
+
+    /// Constraints of the surrogate models of the constraints, predicted by their scaled
+    /// mean or upper trust bound (see [`ConstraintStrategy`]), as functions of the `active`
+    /// components
+    fn surrogate_cstrs<'a>(
+        &'a self,
+        cstr_models: &'a [Box<dyn MixtureGpSurrogate>],
+        active: &[usize],
+    ) -> Vec<impl OptFn<InfillObjData<f64>> + 'a> {
+        (0..self.config.n_internal_cstr())
+            .map(|i| {
+                let active = active.to_vec();
                 move |x: &[f64],
                       gradient: Option<&mut [f64]>,
                       params: &mut InfillObjData<f64>|
                       -> f64 {
-                    let mut xcoop = params.xbest.clone();
-                    coego::set_active_x(&mut xcoop, &active, x);
-
-                    // Defensive programming COBYLA may pass NaNs
-                    if xcoop.iter().any(|x| x.is_nan()) {
-                        return f64::INFINITY;
-                    }
-                    // Hierarchical design space: evaluated at the corrected point
+                    let mut xcoop = coego::coop_point(&params.xbest, &active, x);
                     let excluded = self.config.correct_point(&mut xcoop);
 
-                    let (obj, g_obj) =
-                        infill_objective(acquisition, pof, &xcoop, params, gradient.is_some());
-                    if let (Some(grad), Some(g_obj)) = (gradient, g_obj) {
-                        let mut g_obj = g_obj.to_vec();
-                        excluded.iter().for_each(|&j| g_obj[j] = 0.);
-                        grad[..].copy_from_slice(&coego::get_active_grad(&g_obj, &active));
-                    }
-                    obj
-                }
-            };
-            let obj = make_obj(self.config.cstr_infill);
-
-            // Nothing to optimize: the criterion at the anchor
-            if active.is_empty() {
-                let mut data = infill_data.clone();
-                return Some((obj(&[], None, &mut data), Array1::zeros(0)));
-            }
-
-            // Metamodelized constraints, only used when the infill criterion
-            // is not the constrained one (i.e. not already weighted by PoF)
-            let cstrs: Vec<_> = (0..self.config.n_internal_cstr())
-                .map(|i| {
-                    let active = active.to_vec();
-                    let cstr = move |x: &[f64],
-                                     gradient: Option<&mut [f64]>,
-                                     params: &mut InfillObjData<f64>|
-                          -> f64 {
-                        let InfillObjData { xbest: xcoop, .. } = params;
-                        let mut xcoop = xcoop.clone();
-                        coego::set_active_x(&mut xcoop, &active, x);
-                        let excluded = self.config.correct_point(&mut xcoop);
-
-                        let scale_cstr = params.scale_cstr.as_ref().expect("constraint scaling")[i];
-                        let mut gradient = gradient;
-                        let value =
-                            if self.config.cstr_strategy == ConstraintStrategy::MeanConstraint {
-                                Self::scaled_mean_cstr(
-                                    &*cstr_models[i],
-                                    &xcoop,
-                                    gradient.as_deref_mut(),
-                                    scale_cstr,
-                                    &active,
-                                )
-                            } else {
-                                Self::scaled_upper_trust_bound_cstr(
-                                    &*cstr_models[i],
-                                    &xcoop,
-                                    gradient.as_deref_mut(),
-                                    scale_cstr,
-                                    &active,
-                                )
-                            };
-                        if let Some(grad) = gradient {
-                            zero_excluded(grad, &active, &excluded);
-                        }
-                        value
-                    };
-
-                    Box::new(cstr) as Box<dyn OptFn<InfillObjData<f64>>>
-                })
-                .collect();
-
-            // Function constraints get full points: active components set to the
-            // optimized variables, the other ones to the current point values.
-            // Being exact, they are handled in user units (see `repair_fcstrs_violation`)
-            let fcstrs: Vec<_> = cstr_funcs
-                .iter()
-                .map(|cstr| {
-                    let active = active.clone();
-                    move |x: &[f64],
-                          gradient: Option<&mut [f64]>,
-                          params: &mut InfillObjData<f64>|
-                          -> f64 {
-                        let mut xcoop = params.xbest.clone();
-                        coego::set_active_x(&mut xcoop, &active, x);
-                        match gradient {
-                            Some(grad) => {
-                                let mut gcoop = vec![0.; xcoop.len()];
-                                let value = cstr(&xcoop, Some(&mut gcoop), params);
-                                grad.copy_from_slice(&coego::get_active_grad(&gcoop, &active));
-                                value
-                            }
-                            None => cstr(&xcoop, None, params),
-                        }
-                    }
-                })
-                .collect();
-
-            // Constraints always handled by the optimizer: function constraints
-            // and viability constraint (if viability strategy)
-            let mut other_cstr_refs: Vec<_> = fcstrs
-                .iter()
-                .map(|cstr| cstr as &dyn OptFn<InfillObjData<f64>>)
-                .collect::<Vec<_>>();
-
-            // If viability strategy, we add the corresponding constraint
-            let viability_cstr =
-                |x: &[f64], gradient: Option<&mut [f64]>, params: &mut InfillObjData<f64>| -> f64 {
+                    let scale_cstr = params.scale_cstr.as_ref().expect("constraint scaling")[i];
                     let mut gradient = gradient;
-                    if let Some(viab_model) = &viability_model {
-                        let active = active.to_vec();
-                        let InfillObjData { xbest: xcoop, .. } = params;
-                        let mut xcoop = xcoop.clone();
-                        coego::set_active_x(&mut xcoop, &active, x);
-                        let excluded = self.config.correct_point(&mut xcoop);
-                        let pov = Self::scaled_mean_cstr(
-                            &**viab_model,
+                    let value = if self.config.cstr_strategy == ConstraintStrategy::MeanConstraint {
+                        Self::scaled_mean_cstr(
+                            &*cstr_models[i],
                             &xcoop,
                             gradient.as_deref_mut(),
-                            1.0,
+                            scale_cstr,
                             &active,
-                        );
-                        // Constraint is MIN_PROBA_OF_VIABILITY - pov: negate pov gradient,
-                        // and zero it where clamping makes the constraint flat
-                        if let Some(grad) = gradient {
-                            if (0.0..=1.0).contains(&pov) {
-                                grad.iter_mut().for_each(|g| *g = -*g);
-                                zero_excluded(grad, &active, &excluded);
-                            } else {
-                                grad.fill(0.0);
-                            }
-                        }
-                        MIN_PROBA_OF_VIABILITY - pov.clamp(0.0, 1.0)
+                        )
                     } else {
-                        // If no viability model is provided, consider the point as feasible by default
-                        if let Some(grad) = gradient {
-                            grad.fill(0.0);
-                        }
-                        -1.0
+                        Self::scaled_upper_trust_bound_cstr(
+                            &*cstr_models[i],
+                            &xcoop,
+                            gradient.as_deref_mut(),
+                            scale_cstr,
+                            &active,
+                        )
+                    };
+                    if let Some(grad) = gradient {
+                        zero_excluded(grad, &active, &excluded);
                     }
-                };
-            if self.config.failsafe_strategy == FailsafeStrategy::Viability {
-                other_cstr_refs.push(&viability_cstr as &dyn OptFn<InfillObjData<f64>>);
-            }
-
-            // Order relations of a hierarchical design space as linear constraints,
-            // within a configuration (otherwise, and with L-BFGS-B which handles
-            // bounds only, the correction alone enforces them)
-            let relations = match &self.config.design_space {
-                Some(ds) if self.config.infill_optimizer != InfillOptimizer::Lbfgsb => {
-                    relation_constraints(ds, &active, &infill_data.xbest)
+                    value
                 }
-                _ => vec![],
-            };
-            let relation_cstrs: Vec<_> = relations
-                .iter()
-                .map(|c| {
-                    let active = active.clone();
-                    let (pos_other, pos_var) = (
-                        active.iter().position(|&j| j == c.other),
-                        active.iter().position(|&j| j == c.var),
-                    );
-                    move |x: &[f64],
-                          gradient: Option<&mut [f64]>,
-                          params: &mut InfillObjData<f64>|
-                          -> f64 {
-                        let mut xcoop = params.xbest.clone();
-                        coego::set_active_x(&mut xcoop, &active, x);
-                        if let Some(grad) = gradient {
-                            grad.fill(0.);
-                            pos_other.into_iter().for_each(|k| grad[k] = 1.);
-                            pos_var.into_iter().for_each(|k| grad[k] = -1.);
-                        }
-                        xcoop[c.other] + c.offset - xcoop[c.var]
-                    }
-                })
-                .collect();
-            other_cstr_refs.extend(
-                relation_cstrs
-                    .iter()
-                    .map(|c| c as &dyn OptFn<InfillObjData<f64>>),
-            );
-
-            // We merge metamodelized constraints and function constraints
-            let cstr_refs: Vec<_> = if self.config.cstr_infill {
-                // When constrained infill criterion is used
-                // internal infill criterion optimizer does not
-                // handle metamodelized constraints
-                other_cstr_refs.clone()
-            } else {
-                cstrs
-                    .iter()
-                    .map(|c| c.as_ref())
-                    .chain(other_cstr_refs.iter().copied())
-                    .collect()
-            };
-
-            // Limits of activated components
-            let xbounds = multistarter.xbounds(&active).to_owned();
-
-            // Data of the optimizer for `n_cstrs` constraints, the relation ones
-            // being last: their scales (they are in user units) set to 1 after
-            // the scales of the other constraints, kept at their indices
-            let data_for = |n_cstrs: usize| -> InfillObjData<f64> {
-                let mut data = infill_data.clone();
-                if !relation_cstrs.is_empty() {
-                    let n_before = n_cstrs - relation_cstrs.len();
-                    let scales = data.scale_cstr.take().unwrap_or_default();
-                    let mut scales: Vec<f64> = scales.iter().take(n_before).copied().collect();
-                    scales.resize(n_cstrs, 1.);
-                    data.scale_cstr = Some(Array1::from(scales));
-                }
-                data
-            };
-
-            let mut res = self.multistart_minimize(
-                &obj,
-                &cstr_refs,
-                &data_for(cstr_refs.len()),
-                &xbounds,
-                &active,
-                multistarter,
-            );
-
-            if res.is_none() && !self.config.cstr_infill && !cstrs.is_empty() {
-                // No point satisfying the metamodelized constraints was found
-                // (typically when no feasible point is known yet): fall back to
-                // the infill criterion weighted by the probability of feasibility
-                // which reduces to maximizing the PoF when no feasible point is known
-                info!(
-                    "Infill optimization failed to satisfy constraint models, retry with constrained infill criterion"
-                );
-                let pof_obj = make_obj(true);
-                res = self.multistart_minimize(
-                    &pof_obj,
-                    &other_cstr_refs,
-                    &data_for(other_cstr_refs.len()),
-                    &xbounds,
-                    &active,
-                    multistarter,
-                );
-            }
-
-            res.or_else(|| {
-                if infill_data.feasibility {
-                    // A feasible point is known: keep current best point which will be
-                    // rejected as too close to existing data, eventually leading
-                    // to solver convergence
-                    return None;
-                }
-                // Last chance when no feasible point is known yet: rather than returning
-                // the current best point (hence rejected and stopping the solver),
-                // pick the best random starting point regarding the infill objective
-                info!("Infill optimization failed, pick best random point");
-                let x_start = multistarter.multistart(self.config.n_start, &active);
-                let mut data = infill_data.clone();
-                let res = x_start
-                    .outer_iter()
-                    .map(|x| (obj(&x.to_vec(), None, &mut data), x.to_owned()))
-                    .fold((f64::INFINITY, x_start.row(0).to_owned()), |a, b| {
-                        if b.0 < a.0 { b } else { a }
-                    });
-                Some(res)
             })
+            .collect()
+    }
+
+    /// Viability constraint (viability failsafe strategy): the probability of viability
+    /// predicted by the `viability_model` is at least [`MIN_PROBA_OF_VIABILITY`], as a
+    /// function of the `active` components. Satisfied without viability model.
+    fn viability_cstr<'a>(
+        &'a self,
+        viability_model: Option<&'a dyn MixtureGpSurrogate>,
+        active: &[usize],
+    ) -> impl OptFn<InfillObjData<f64>> + 'a {
+        let active = active.to_vec();
+        move |x: &[f64], gradient: Option<&mut [f64]>, params: &mut InfillObjData<f64>| -> f64 {
+            let mut gradient = gradient;
+            if let Some(viab_model) = viability_model {
+                let mut xcoop = coego::coop_point(&params.xbest, &active, x);
+                let excluded = self.config.correct_point(&mut xcoop);
+                let pov = Self::scaled_mean_cstr(
+                    viab_model,
+                    &xcoop,
+                    gradient.as_deref_mut(),
+                    1.0,
+                    &active,
+                );
+                // Constraint is MIN_PROBA_OF_VIABILITY - pov: negate pov gradient,
+                // and zero it where clamping makes the constraint flat
+                if let Some(grad) = gradient {
+                    if (0.0..=1.0).contains(&pov) {
+                        grad.iter_mut().for_each(|g| *g = -*g);
+                        zero_excluded(grad, &active, &excluded);
+                    } else {
+                        grad.fill(0.0);
+                    }
+                }
+                MIN_PROBA_OF_VIABILITY - pov.clamp(0.0, 1.0)
+            } else {
+                // If no viability model is provided, consider the point as feasible by default
+                if let Some(grad) = gradient {
+                    grad.fill(0.0);
+                }
+                -1.0
+            }
         }
+    }
+
+    /// Order relations of a hierarchical design space as linear constraints of the
+    /// `active` components, within the configuration of the point `xbest` (otherwise,
+    /// and with L-BFGS-B which handles bounds only, the correction alone enforces them)
+    fn relation_cstrs(
+        &self,
+        active: &[usize],
+        xbest: &[f64],
+    ) -> Vec<impl OptFn<InfillObjData<f64>> + use<SB, C>> {
+        let relations = match &self.config.design_space {
+            Some(ds) if self.config.infill_optimizer != InfillOptimizer::Lbfgsb => {
+                relation_constraints(ds, active, xbest)
+            }
+            _ => vec![],
+        };
+        relations
+            .into_iter()
+            .map(|c| {
+                let active = active.to_vec();
+                let (pos_other, pos_var) = (
+                    active.iter().position(|&j| j == c.other),
+                    active.iter().position(|&j| j == c.var),
+                );
+                move |x: &[f64],
+                      gradient: Option<&mut [f64]>,
+                      params: &mut InfillObjData<f64>|
+                      -> f64 {
+                    let xcoop = coego::coop_point(&params.xbest, &active, x);
+                    if let Some(grad) = gradient {
+                        grad.fill(0.);
+                        pos_other.into_iter().for_each(|k| grad[k] = 1.);
+                        pos_var.into_iter().for_each(|k| grad[k] = -1.);
+                    }
+                    xcoop[c.other] + c.offset - xcoop[c.var]
+                }
+            })
+            .collect()
     }
 
     /// Point satisfying the function constraints within their tolerances: `x` when it does

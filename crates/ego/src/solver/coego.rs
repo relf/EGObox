@@ -7,6 +7,14 @@ pub(crate) fn set_active_x(xcoop: &mut [f64], active: &[usize], values: &[f64]) 
     std::iter::zip(&active[..values.len()], values).for_each(|(&i, &xi)| xcoop[i] = xi)
 }
 
+/// Point made of the `values` of the `active` components, the other ones being taken from
+/// `xcoop` (the cooperative point)
+pub(crate) fn coop_point(xcoop: &[f64], active: &[usize], values: &[f64]) -> Vec<f64> {
+    let mut x = xcoop.to_vec();
+    set_active_x(&mut x, active, values);
+    x
+}
+
 /// Components of `grad`, a gradient wrt all x components, for the active components
 /// in the order of `active`, which is the order of the optimized variables.
 /// active may contain out of range indices meaning it should be ignored
