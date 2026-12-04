@@ -48,6 +48,9 @@
 * `egobox-ego`: one copy of the solver step logic duplicated by the global and TREGO local steps (bookkeeping of the
   evaluated points, infill value log which TREGO printed with the value of the previous iteration)
   by @relf in <https://github.com/relf/EGObox/pull/609>
+* `egobox-ego`: solver implementation split by concern (surrogate training, noisy values, local step) and infill
+  criterion optimization constraints built by one function per constraint family
+  by @relf in <https://github.com/relf/EGObox/pull/610>
 
 ## Version 1.2.0 - 01/12/2026
 
