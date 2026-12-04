@@ -51,6 +51,9 @@
 * `egobox-ego`: solver implementation split by concern (surrogate training, noisy values, local step) and infill
   criterion optimization constraints built by one function per constraint family
   by @relf in <https://github.com/relf/EGObox/pull/610>
+* `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
+  criterion no longer depends on the solver module
+  by @relf in <https://github.com/relf/EGObox/pull/611>
 
 ## Version 1.2.0 - 01/12/2026
 
