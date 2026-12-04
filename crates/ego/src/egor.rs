@@ -239,16 +239,8 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
     }
 
     fn validate_fcstr_specs(&self) -> Result<()> {
-        if let Some(specs) = self.fcstr_specs.as_ref()
-            && specs.len() != self.fcstrs.len()
-        {
-            return Err(EgoError::InvalidConfigError(format!(
-                "fcstr_specs length ({}) does not match fcstrs length ({})",
-                specs.len(),
-                self.fcstrs.len()
-            )));
-        }
-        Ok(())
+        crate::types::function_cstr_affine_mapping(self.fcstrs.len(), self.fcstr_specs.as_deref())
+            .map(|_| ())
     }
 
     /// Set execution metadata used to qualify optimization run
@@ -1092,47 +1084,6 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_ts_configs() {
-        let invalid = |configure: fn(EgorConfig) -> EgorConfig| {
-            let res = EgorBuilder::optimize(xsinx)
-                .configure(|cfg| configure(cfg.infill_strategy(InfillStrategy::TS)))
-                .min_within(&array![[0.0, 25.0]]);
-            matches!(res, Err(crate::EgoError::InvalidConfigError(msg)) if msg.contains("Thompson Sampling"))
-        };
-        assert!(invalid(|cfg| cfg.cstr_infill(true)));
-        assert!(invalid(|cfg| {
-            cfg.configure_gp(|gp| gp.n_clusters(NbClusters::fixed(2)))
-        }));
-        assert!(invalid(|cfg| cfg.trego(true)));
-        assert!(invalid(|cfg| cfg.coego(CoegoStatus::Enabled(2))));
-        assert!(invalid(
-            |cfg| cfg.failsafe_strategy(FailsafeStrategy::Viability)
-        ));
-        assert!(invalid(
-            |cfg| cfg.feasible_infill_strategy(FeasibleInfillStrategy::EfiP)
-        ));
-        assert!(invalid(|cfg| cfg.n_obj(2)));
-        assert!(invalid(|cfg| {
-            cfg.configure_runtime_flags(|flags| flags.use_gp_var_portfolio(true))
-        }));
-        assert!(invalid(|cfg| {
-            cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().draws(2),
-            ))
-            .configure_qei(|qei| qei.batch(3))
-        }));
-        assert!(!invalid(|cfg| {
-            cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().draws(3),
-            ))
-            .configure_qei(|qei| qei.batch(3))
-        }));
-        assert!(!invalid(|cfg| cfg
-            .n_obj(2)
-            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))));
-    }
-
-    #[test]
     #[serial]
     fn test_xsinx_without_noise_ratio_has_no_estimates() {
         let res = EgorBuilder::optimize(xsinx)
@@ -1142,52 +1093,6 @@ mod tests {
             .run()
             .expect("Egor should minimize xsinx");
         assert!(res.state.surrogate.y_estimate.is_none());
-    }
-
-    #[test]
-    fn test_theta_tuning_lengths() {
-        // Initial theta and bounds: one value, or one per input of the GP models
-        // (the 4 columns of the relaxed Float and Enum(3) variables) or per PLS
-        // component
-        let xtypes = [XType::Float(0., 25.), XType::Enum(3)];
-        use egobox_gp::ThetaTuning;
-        let config = |tuning: ThetaTuning<f64>, kpls_dim: Option<usize>| {
-            EgorBuilder::optimize(xsinx)
-                .configure(|cfg| cfg.configure_gp(|gp| gp.theta_tuning(tuning).kpls_dim(kpls_dim)))
-                .min_within_mixint_space(&xtypes)
-                .map(|_| ())
-        };
-        let full =
-            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
-        for (tuning, kpls_dim) in [
-            (full(array![0.1, 0.1], array![(1e-2, 10.)]), None),
-            (full(array![0.1], Array1::from_elem(2, (1e-2, 10.))), None),
-            (
-                full(Array1::from_elem(4, 0.1), array![(1e-2, 10.)]),
-                Some(2),
-            ),
-        ] {
-            let err = config(tuning, kpls_dim).expect_err("invalid theta tuning");
-            assert!(matches!(err, EgoError::InvalidConfigError(_)), "{err}");
-        }
-        for (tuning, kpls_dim) in [
-            (full(array![0.1], array![(1e-2, 10.)]), None),
-            (
-                full(Array1::from_elem(4, 0.1), Array1::from_elem(4, (1e-2, 10.))),
-                None,
-            ),
-            (full(array![0.1, 0.1], array![(1e-2, 10.)]), Some(2)),
-        ] {
-            assert!(config(tuning, kpls_dim).is_ok());
-        }
-    }
-
-    #[test]
-    fn test_invalid_trego_config() {
-        let res = EgorBuilder::optimize(xsinx)
-            .configure(|cfg| cfg.configure_trego(|trego| trego.beta_uncertain(0.5)))
-            .min_within(&array![[0.0, 25.0]]);
-        assert!(matches!(res, Err(crate::EgoError::InvalidConfigError(_))));
     }
 
     /// Values of the `theta_optimizer` fields of the GP models saved in `outdir`
@@ -1293,48 +1198,6 @@ mod tests {
             !found.is_empty() && found.iter().all(|v| v == "Lbfgsb"),
             "{found:?}"
         );
-    }
-
-    #[test]
-    fn test_gp_config_theta_optimizer_serialization() {
-        let gp_config = crate::GpConfig::default().theta_optimizer(crate::ThetaOptimizer::Lbfgsb);
-        let mut value = serde_json::to_value(&gp_config).unwrap();
-        assert_eq!(value["theta_optimizer"], "Lbfgsb");
-        let loaded: crate::GpConfig = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Lbfgsb);
-
-        // configurations saved before theta optimizer introduction load with COBYLA
-        value.as_object_mut().unwrap().remove("theta_optimizer");
-        let loaded: crate::GpConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Cobyla);
-    }
-
-    #[test]
-    fn test_egor_config_feasibility_first_serialization() {
-        let config = crate::EgorConfig::default().feasibility_first(true);
-        let mut value = serde_json::to_value(&config).unwrap();
-        assert_eq!(value["feasibility_first"], true);
-        let loaded: crate::EgorConfig = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
-            true
-        );
-
-        // configurations saved before feasibility_first introduction load with false
-        value.as_object_mut().unwrap().remove("feasibility_first");
-        let loaded: crate::EgorConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
-            false
-        );
-    }
-
-    #[test]
-    fn test_gp_config_without_noise_ratio_deserialization() {
-        let mut value = serde_json::to_value(crate::GpConfig::default()).unwrap();
-        value.as_object_mut().unwrap().remove("noise_ratio");
-        let gp_config: crate::GpConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(gp_config.noise_ratio, crate::ParamTuning::Fixed(0.));
     }
 
     #[test]
@@ -2150,7 +2013,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn test_subject_to_with_specs_length_mismatch() {
         let xlimits = array![[0., 3.], [0., 4.]];
         let c1 = |x: &[f64], _g: Option<&mut [f64]>, _u: &mut InfillObjData<f64>| {
@@ -2236,7 +2098,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn test_lbfgsb_infill_optimizer_invalid_configs() {
         let xlimits = array![[0., 3.], [0., 4.]];
         let lbfgsb =

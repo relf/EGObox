@@ -80,6 +80,29 @@ pub struct MooConfig {
     pub(crate) hv_stop: Option<(f64, usize)>,
 }
 
+impl MooConfig {
+    /// Checks the multi-objective settings, returns the error message otherwise
+    pub(crate) fn check(&self) -> std::result::Result<(), String> {
+        if self.n_divisions == Some(0) {
+            return Err("MOO n_divisions should be at least 1".to_string());
+        }
+        if !self.rho.is_finite() || self.rho < 0. {
+            return Err(format!(
+                "MOO rho should be a finite non-negative value, got {}",
+                self.rho
+            ));
+        }
+        if let Some((tol, n_iters)) = self.hv_stop
+            && (!tol.is_finite() || tol < 0. || n_iters == 0)
+        {
+            return Err(format!(
+                "MOO hv_stop expects a finite non-negative tolerance and at least one iteration, got ({tol}, {n_iters})"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Default multi-objective strategy given the number of objectives
 pub(crate) fn default_strategy(n_obj: usize) -> MooStrategy {
     if n_obj <= 3 {
