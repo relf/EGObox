@@ -21,6 +21,11 @@ const DBSCAN_TOLERANCE_MAX: f64 = 0.45;
 /// Distance (in the unit hypercube) below which points are duplicates when filling a batch
 const DUPLICATE_TOLERANCE: f64 = 1e-3;
 
+/// Sort `indices` by decreasing rank, increasing index on ties
+fn sort_by_rank(indices: &mut [usize], ranks: &[f64]) {
+    indices.sort_by(|&a, &b| ranks[b].total_cmp(&ranks[a]).then(a.cmp(&b)));
+}
+
 /// `xdat` rows mapped to the unit hypercube wrt `xlimits`
 fn normalize(
     xdat: &ArrayBase<impl Data<Elem = f64>, Ix2>,
@@ -108,8 +113,7 @@ pub(crate) fn cluster_as_indices(
         )
     }));
 
-    // Decreasing rank, increasing index on ties
-    representatives.sort_by(|&a, &b| ranks[b].total_cmp(&ranks[a]).then(a.cmp(&b)));
+    sort_by_rank(&mut representatives, ranks);
     representatives.truncate(max_points.max(1));
     representatives
 }
@@ -150,7 +154,7 @@ pub(crate) fn distinct_indices(
     let xnorm = normalize(xdat, xlimits);
     let data_norm = normalize(x_data, xlimits);
     let mut by_rank: Vec<usize> = (0..xnorm.nrows()).collect();
-    by_rank.sort_by(|&a, &b| ranks[b].total_cmp(&ranks[a]).then(a.cmp(&b)));
+    sort_by_rank(&mut by_rank, ranks);
     let mut kept: Vec<usize> = vec![];
     for &i in &by_rank {
         if !is_duplicate(xnorm.row(i), &data_norm)
@@ -203,7 +207,7 @@ pub(crate) fn batch_indices(
         .into_iter()
         .filter(|i| !selected.contains(i))
         .collect();
-    others.sort_by(|&a, &b| ranks[b].total_cmp(&ranks[a]).then(a.cmp(&b)));
+    sort_by_rank(&mut others, ranks);
     for i in others {
         if selected.len() >= max_points {
             break;

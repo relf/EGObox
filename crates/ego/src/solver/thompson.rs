@@ -1,7 +1,7 @@
 //! Exact discrete Thompson Sampling: joint posterior samples of the surrogates on a finite
 //! candidate set, the minimizer of a sample being the candidate point.
 
-use crate::utils::{cholesky_psd, compute_cstr_scales};
+use crate::utils::{cholesky_psd, compute_cstr_scales, first_argmin};
 
 use egobox_doe::{Lhs, LhsKind, SamplingMethod};
 use egobox_moe::{DesignSpace, HierarchicalSampling, MixtureGpSurrogate, MoeError};
@@ -11,19 +11,10 @@ use ndarray_rand::rand::{Rng, SeedableRng};
 use ndarray_rand::rand_distr::{Normal, StandardNormal};
 use rand_xoshiro::Xoshiro256Plus;
 
-/// Maximum default number of global candidate points
-const MAX_DEFAULT_GLOBAL_CANDIDATES: usize = 1000;
-/// Default number of global candidate points per input dimension
-const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 /// Ratio of local candidates (around the best point) to global candidates
 const LOCAL_CANDIDATES_RATIO: f64 = 0.2;
 /// Standard deviation of local candidates perturbations, relative to the domain ranges
 const LOCAL_CANDIDATES_STD: f64 = 0.05;
-
-/// Default number of global candidate points for `nx` input dimensions
-pub(crate) fn default_n_candidates(nx: usize) -> usize {
-    (DEFAULT_GLOBAL_CANDIDATES_PER_DIM * nx).min(MAX_DEFAULT_GLOBAL_CANDIDATES)
-}
 
 /// Candidate points: `n_global` LHS points of the domain `xlimits` and `n_global * 0.2`
 /// gaussian perturbations of `xbest` (standard deviation 5% of the ranges, clipped to the domain)
@@ -175,15 +166,13 @@ pub(crate) fn sampled_argmin(
             .map(|((gk, tol), scale)| (gk[i] - tol).max(0.) / scale)
             .sum()
     };
-    let argmin = |key: &dyn Fn(usize) -> f64, rows: &mut dyn Iterator<Item = usize>| {
-        rows.fold(None, |best: Option<usize>, i| match best {
-            Some(b) if key(b) <= key(i) => Some(b),
-            _ => Some(i),
-        })
-    };
     let candidates = || (0..f.len()).filter(|&i| available[i]);
-    let mut feasible = candidates().filter(|&i| violation(i) == 0.);
-    argmin(&|i| f[i], &mut feasible).or_else(|| argmin(&violation, &mut candidates()))
+    first_argmin(
+        candidates()
+            .filter(|&i| violation(i) == 0.)
+            .map(|i| (i, f[i])),
+    )
+    .or_else(|| first_argmin(candidates().map(|i| (i, violation(i)))))
 }
 
 #[cfg(test)]

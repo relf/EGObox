@@ -1,13 +1,13 @@
 use std::iter::zip;
 
-use crate::utils::{norm_cdf, norm_pdf};
+use crate::utils::{as_row, norm_cdf, norm_pdf};
 use egobox_moe::MixtureGpSurrogate;
-use ndarray::{Array1, ArrayView};
+use ndarray::Array1;
 
 /// Compute probability of feasibility using the given surrogate of
 /// a constraint function wrt the tolerance (ie cstr <= cstr_tol)
 fn pof(x: &[f64], cstr_model: &dyn MixtureGpSurrogate, cstr_tol: f64) -> f64 {
-    let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+    let pt = as_row(x);
     match cstr_model.predict_valvar(&pt) {
         Ok((p, s)) => {
             if s[0] < f64::EPSILON {
@@ -26,7 +26,7 @@ fn pof(x: &[f64], cstr_model: &dyn MixtureGpSurrogate, cstr_tol: f64) -> f64 {
 /// Computes the derivative of the probability of feasibility of the given
 /// constraint surrogate model.
 fn pof_grad(x: &[f64], cstr_model: &dyn MixtureGpSurrogate, cstr_tol: f64) -> Array1<f64> {
-    let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+    let pt = as_row(x);
     match cstr_model.predict_valvar_with_gradients(&pt) {
         Ok((p, s, y_prime, var_prime)) => {
             if s[0] < f64::EPSILON {

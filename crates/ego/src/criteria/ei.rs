@@ -1,11 +1,38 @@
 use crate::criteria::{InfillComposition, InfillCriterion};
-use crate::utils::{d_log_ei_helper, log_ei_helper, norm_cdf, norm_pdf};
+use crate::utils::{as_row, d_log_ei_helper, log_ei_helper, norm_cdf, norm_pdf};
 use egobox_moe::MixtureGpSurrogate;
-use ndarray::{Array1, ArrayView};
+use ndarray::{Array1, ArrayView2};
 
 use serde::{Deserialize, Serialize};
 
 const ALPHA0: f64 = 0.3;
+
+/// Probability of viability at the point `pt` (1 without `viability_model`) and exponent
+/// `alpha` of the feasibility enhanced EI: the given one if any, otherwise 0 when the point is
+/// not viable and the objective variance `s` is not null, 1 when it is null, [`ALPHA0`] else
+fn pov_and_alpha(
+    pt: &ArrayView2<f64>,
+    s: f64,
+    viability_model: Option<&dyn MixtureGpSurrogate>,
+    alpha: Option<f64>,
+) -> (f64, f64) {
+    if let Some(pov_model) = viability_model {
+        let s_c = s.sqrt();
+        let pov = pov_model.predict(pt).unwrap()[0].clamp(0.0, 1.0);
+        let alpha = alpha.unwrap_or({
+            if s_c > f64::EPSILON && pov < f64::EPSILON {
+                0.0
+            } else if s_c < f64::EPSILON {
+                1.0
+            } else {
+                ALPHA0
+            }
+        });
+        (pov, alpha)
+    } else {
+        (1.0, 1.0)
+    }
+}
 
 /// A structure for Expected Improvement implementation
 #[derive(Clone, Serialize, Deserialize)]
@@ -29,28 +56,13 @@ impl InfillCriterion for ExpectedImprovement {
         sigma_weight: Option<f64>,
         _scale: Option<f64>,
     ) -> f64 {
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
         match obj_model.predict_valvar(&pt) {
             Ok((p, s)) => {
                 if s[0] < f64::EPSILON {
                     0.0
                 } else {
-                    let (pov, alpha) = if let Some(pov_model) = viability_model {
-                        let s_c = s[0].sqrt();
-                        let pov = pov_model.predict(&pt).unwrap()[0].clamp(0.0, 1.0);
-                        let alpha = alpha.unwrap_or({
-                            if s_c > f64::EPSILON && pov < f64::EPSILON {
-                                0.0
-                            } else if s_c < f64::EPSILON {
-                                1.0
-                            } else {
-                                ALPHA0
-                            }
-                        });
-                        (pov, alpha)
-                    } else {
-                        (1.0, 1.0)
-                    };
+                    let (pov, alpha) = pov_and_alpha(&pt, s[0], viability_model, alpha);
 
                     let pred = p[0];
                     let k = sigma_weight.unwrap_or(1.0);
@@ -78,28 +90,13 @@ impl InfillCriterion for ExpectedImprovement {
         sigma_weight: Option<f64>,
         _scale: Option<f64>,
     ) -> Array1<f64> {
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
         match obj_model.predict_valvar_with_gradients(&pt) {
             Ok((p, s, y_prime, var_prime)) => {
                 if s[0] < f64::EPSILON {
                     Array1::zeros(pt.len())
                 } else {
-                    let (pov, alpha) = if let Some(pov_model) = viability_model {
-                        let s_c = s[0].sqrt();
-                        let pov = pov_model.predict(&pt).unwrap()[0].clamp(0.0, 1.0);
-                        let alpha = alpha.unwrap_or({
-                            if s_c > f64::EPSILON && pov < f64::EPSILON {
-                                0.0
-                            } else if s_c < f64::EPSILON {
-                                1.0
-                            } else {
-                                ALPHA0
-                            }
-                        });
-                        (pov, alpha)
-                    } else {
-                        (1.0, 1.0)
-                    };
+                    let (pov, alpha) = pov_and_alpha(&pt, s[0], viability_model, alpha);
                     if pov <= f64::EPSILON {
                         // Shortcut: consider gradient is null
                         return Array1::zeros(pt.len());
@@ -198,7 +195,7 @@ impl InfillCriterion for LogExpectedImprovement {
         sigma_weight: Option<f64>,
         _scale: Option<f64>,
     ) -> f64 {
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
 
         match obj_model.predict_valvar(&pt) {
             Ok((p, s)) => {
@@ -228,7 +225,7 @@ impl InfillCriterion for LogExpectedImprovement {
         sigma_weight: Option<f64>,
         _scale: Option<f64>,
     ) -> Array1<f64> {
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
 
         match obj_model.predict_valvar_with_gradients(&pt) {
             Ok((p, s, y_prime, var_prime)) => {

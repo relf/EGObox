@@ -1,7 +1,8 @@
 use crate::criteria::{InfillCriterion, ei::EI};
 
+use crate::utils::as_row;
 use egobox_moe::MixtureGpSurrogate;
-use ndarray::{Array1, ArrayView, ArrayView2, Axis};
+use ndarray::{Array1, ArrayView2, Axis};
 use ndarray_stats::QuantileExt;
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl InfillCriterion for WB2Criterion {
         scale: Option<f64>,
     ) -> f64 {
         let scale = scale.unwrap_or(self.0.unwrap_or(1.0));
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
         let ei = EI.value(
             x,
             obj_model,
@@ -72,7 +73,7 @@ impl InfillCriterion for WB2Criterion {
         scale: Option<f64>,
     ) -> Array1<f64> {
         let scale = scale.unwrap_or(self.0.unwrap_or(1.0));
-        let pt = ArrayView::from_shape((1, x.len()), x).unwrap();
+        let pt = as_row(x);
         let grad_ei = EI.grad(
             x,
             obj_model,
