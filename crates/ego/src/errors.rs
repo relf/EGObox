@@ -17,6 +17,16 @@ impl EgoError {
                 | EgoError::MoeError(egobox_moe::MoeError::GpError(GpError::Interrupted))
         )
     }
+
+    /// [`EgoError::Interrupted`] for an interruption (see [`EgoError::is_interruption`]),
+    /// the error itself otherwise
+    pub(crate) fn or_interrupted(self) -> Self {
+        if self.is_interruption() {
+            EgoError::Interrupted
+        } else {
+            self
+        }
+    }
 }
 
 /// An error for efficient global optimization algorithm
@@ -64,10 +74,10 @@ pub enum EgoError {
     NoMorePointToAddError(Box<EgorState<f64>>),
     /// When error during saving
     #[error("Save error: {0}")]
-    SaveBinaryError(#[from] bincode::error::EncodeError),
+    SaveBinaryError(postcard::Error),
     /// When error during loading
     #[error("Load error: {0}")]
-    LoadBinaryError(#[from] bincode::error::DecodeError),
+    LoadBinaryError(postcard::Error),
     /// When error during saving
     #[error("Save error: {0}")]
     JsonError(#[from] serde_json::Error),

@@ -12,6 +12,7 @@ __all__ = [
     "ConstraintStrategy",
     "CorrelationSpec",
     "CstrSpec",
+    "DesignSpace",
     "Egor",
     "EgorOptim",
     "EimAggregation",
@@ -39,6 +40,7 @@ __all__ = [
     "SparseGpMix",
     "SparseGpx",
     "SparseMethod",
+    "ThetaOptimizer",
     "TregoConfig",
     "Verbose",
     "XSpec",
@@ -58,7 +60,7 @@ class Belfegor:
     
     Parameters
     ----------
-    xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+    xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
         Specifications of the nx components of the input x (eg. len(xspecs) == nx),
         see Egor for details.
     n_obj : int >= 1
@@ -100,8 +102,8 @@ class Belfegor:
         Constraint management, either ConstraintStrategy.MC (mean constraint, default) or
         ConstraintStrategy.UTB (upper trust bound).
     infill_optimizer : InfillOptimizer
-        Internal optimizer used to optimize infill criteria, InfillOptimizer.COBYLA (default)
-        or InfillOptimizer.SLSQP.
+        Internal optimizer used to optimize infill criteria, InfillOptimizer.COBYLA (default),
+        InfillOptimizer.SLSQP or InfillOptimizer.LBFGSB (requires `cstr_infill=True` with constraints, see Egor).
     failsafe_strategy : FailsafeStrategy
         Strategy to handle objective computation failure (NaN values) at a given x point:
         FailsafeStrategy.REJECTION (default), FailsafeStrategy.IMPUTATION (not with
@@ -130,7 +132,7 @@ class Belfegor:
         r"""
         Multi-objective configuration
         """
-    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64], n_obj: builtins.int = 2, moo_config: MooConfig | builtins.dict[builtins.str, typing.Any] | None = None, gp_config: GpConfig | builtins.dict[builtins.str, typing.Any] | None = None, n_cstr: builtins.int = 0, cstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, infill_n_start: builtins.int = 20, n_doe: builtins.int = 0, x_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, y_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, infill_strategy: InfillStrategy = InfillStrategy.LOG_EI, feasible_infill_strategy: FeasibleInfillStrategy = FeasibleInfillStrategy.NONE, cstr_infill: builtins.bool = False, cstr_strategy: ConstraintStrategy = ConstraintStrategy.MC, infill_optimizer: InfillOptimizer = InfillOptimizer.COBYLA, failsafe_strategy: FailsafeStrategy = FailsafeStrategy.REJECTION, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None, feasibility_first: builtins.bool = False) -> Belfegor: ...
+    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace, n_obj: builtins.int = 2, moo_config: MooConfig | builtins.dict[builtins.str, typing.Any] | None = None, gp_config: GpConfig | builtins.dict[builtins.str, typing.Any] | None = None, n_cstr: builtins.int = 0, cstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, infill_n_start: builtins.int = 20, n_doe: builtins.int = 0, x_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, y_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, infill_strategy: InfillStrategy = InfillStrategy.LOG_EI, feasible_infill_strategy: FeasibleInfillStrategy = FeasibleInfillStrategy.NONE, cstr_infill: builtins.bool = False, cstr_strategy: ConstraintStrategy = ConstraintStrategy.MC, infill_optimizer: InfillOptimizer = InfillOptimizer.COBYLA, failsafe_strategy: FailsafeStrategy = FailsafeStrategy.REJECTION, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None, feasibility_first: builtins.bool = False) -> Belfegor: ...
     def minimize(self, fun: typing.Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]], fcstrs: typing.Sequence[typing.Callable[[numpy.typing.NDArray[numpy.float64], builtins.bool], builtins.float | numpy.typing.NDArray[numpy.float64]] | tuple[typing.Callable[[numpy.typing.NDArray[numpy.float64]], builtins.float], typing.Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]] | builtins.dict[builtins.str, typing.Callable[[numpy.typing.NDArray[numpy.float64]], builtins.float | numpy.typing.NDArray[numpy.float64]]]] | None = None, fcstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, max_iters: builtins.int = 20, run_info: RunInfo | builtins.dict[builtins.str, typing.Any] | None = None, outdir: typing.Optional[builtins.str] = None, warm_start: builtins.bool = False, hot_start: builtins.bool | builtins.int | None = None, seed: typing.Optional[builtins.int] = None, timeout: typing.Optional[builtins.float] = None, verbose: Verbose | builtins.int | None = None, stop_on_error: builtins.bool = False, interrupt: typing.Optional[InterruptFlag] = None) -> BelfegorOptim:
         r"""
         This function approximates the Pareto front of the objectives of a given function "fun"
@@ -409,13 +411,266 @@ class CstrSpec:
     def __repr__(self) -> builtins.str: ...
 
 @typing.final
+class DesignSpace:
+    r"""
+    Hierarchical design space
+    
+    Some variables, said *decreed*, are only *included* for some values of
+    other variables, said *meta*, and *excluded* otherwise. A continuous meta
+    variable decrees through thresholds (`decreed_var_in_range()`). Value constraints
+    forbid combinations of values of two discrete variables, and order
+    relations bound a continuous variable from below by another variable
+    (`at_least()`).
+    
+    A design space can be given as `xspecs` to `Egor`, `Belfegor`, `GpMix`
+    (`Gpx.builder()`), `sampling()` and `lhs()`. Points keep one column per
+    variable, an ENUM variable being given by its category index; excluded
+    variables are set to a default value (see `correct()`).
+    
+    Parameters
+    ----------
+    xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+        Specifications of the nx variables (see `Egor`).
+    names : list of str, optional
+        Names of the variables, unique and non empty.
+        When None, variables are named x0, x1, ... after their index.
+    
+    Examples
+    --------
+    >>> import egobox as egx
+    >>> radius = egx.XSpec(egx.XType.FLOAT, [0.5, 2.0])
+    >>> ds = egx.DesignSpace(
+    ...     [egx.XSpec(egx.XType.INT, [0, 2]), radius, radius],
+    ...     names=["motors", "radius_1", "radius_2"],
+    ... )
+    >>> ds = ds.decreed_var("radius_1", "motors", [1, 2]).decreed_var("radius_2", "motors", [2])
+    >>> ds.n_valid()
+    3
+    
+    References
+    ----------
+    Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+    Modeling hierarchical spaces: a review and unified framework for surrogate-based
+    architecture design. Structural and Multidisciplinary Optimization, 69, 65.
+    https://doi.org/10.1007/s00158-026-04249-2
+    """
+    @property
+    def names(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the variables
+        """
+    @property
+    def nx(self) -> builtins.int:
+        r"""
+        Number of variables
+        """
+    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64], names: typing.Optional[typing.Sequence[builtins.str]] = None) -> DesignSpace: ...
+    def decreed_var(self, decreed: builtins.int | builtins.str, meta: builtins.int | builtins.str, values: typing.Sequence[builtins.float]) -> DesignSpace:
+        r"""
+        Declare that variable `decreed` is included only when variable `meta`
+        is included and takes one of `values`.
+        
+        `meta` has to be discrete (INT, ORD or ENUM), and `values` are given as
+        integers for INT, levels for ORD and category indices for ENUM.
+        Several declarations for the same decreed variable are combined with AND.
+        
+        Parameters
+        ----------
+        decreed : int or str
+            the decreed variable, by index or by name
+        meta : int or str
+            the meta variable, by index or by name
+        values : list of float
+            values of `meta` for which `decreed` is included
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown, a value is invalid or the declaration
+            creates a cycle of decrees (the design space is then unchanged)
+        """
+    def decreed_var_in_range(self, decreed: builtins.int | builtins.str, meta: builtins.int | builtins.str, lower: typing.Optional[builtins.float] = None, upper: typing.Optional[builtins.float] = None) -> DesignSpace:
+        r"""
+        Declare that variable `decreed` is included only when the continuous
+        variable `meta` is included and `lower <= meta < upper`.
+        
+        The interval is half-open; a missing bound leaves that side unbounded.
+        The thresholds `lower` and `upper` have to lie strictly within the
+        bounds of `meta`, which has to be continuous (FLOAT). The thresholds of
+        all the declarations on `meta` split its bounds into intervals: the
+        inclusion of the other variables only changes from one interval to the
+        next, and sampling spreads the points over the intervals. Several
+        declarations for the same decreed variable are combined with AND. A
+        variable that decrees others cannot be bounded by another one
+        (`at_least()`).
+        
+        Parameters
+        ----------
+        decreed : int or str
+            the decreed variable, by index or by name
+        meta : int or str
+            the continuous meta variable, by index or by name
+        lower : float, optional
+            lowest value of `meta` including `decreed`
+        upper : float, optional
+            value of `meta` from which `decreed` is excluded
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown or has a wrong type, a threshold is
+            invalid or the declaration creates a cycle of decrees (the design
+            space is then unchanged)
+        
+        Examples
+        --------
+        >>> import numpy as np
+        >>> import egobox as egx
+        >>> ds = egx.DesignSpace([[100.0, 300.0], [10.0, 50.0]], names=["reserve", "battery"])
+        >>> ds = ds.decreed_var_in_range("battery", "reserve", upper=200.0)
+        >>> ds.correct(np.array([[150.0, 20.0], [250.0, 20.0]]))[1].tolist()
+        [[True, True], [True, False]]
+        """
+    def forbid(self, var1: builtins.int | builtins.str, values1: typing.Sequence[builtins.float], var2: builtins.int | builtins.str, values2: typing.Sequence[builtins.float]) -> DesignSpace:
+        r"""
+        Forbid that variable `var1` takes one of `values1` while variable `var2`
+        takes one of `values2`, when both are included.
+        
+        Both variables have to be discrete, with values given as for
+        `decreed_var()`. The variable that comes later in the order of the
+        decrees is the one restricted (partially decreed).
+        
+        Parameters
+        ----------
+        var1 : int or str
+            the first variable, by index or by name
+        values1 : list of float
+            values of `var1`
+        var2 : int or str
+            the second variable, by index or by name
+        values2 : list of float
+            values of `var2`
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown, a value is invalid or no valid
+            configuration would be left (the design space is then unchanged)
+        """
+    def at_least(self, var: builtins.int | builtins.str, other: builtins.int | builtins.str, offset: builtins.float = 0.0) -> DesignSpace:
+        r"""
+        Declare that continuous variable `var` takes values at least
+        `other + offset`, when both are included: an order relation such as
+        `p_min <= p_input`, or a lower bound given by another variable such as
+        `l >= m + 1`.
+        
+        `var` has to be continuous (FLOAT), `other` FLOAT, INT or ORD, and the
+        upper bound of `other` plus `offset` must not exceed the upper bound of
+        `var`. `var` is raised to `other + offset` by `correct()`, and sampled
+        within its allowed interval. Bounds between discrete variables are
+        declared with `forbid()`.
+        
+        Parameters
+        ----------
+        var : int or str
+            the bounded continuous variable, by index or by name
+        other : int or str
+            the variable giving the lower bound, by index or by name
+        offset : float
+            added to `other` (default 0.0)
+        
+        Returns
+        -------
+        DesignSpace
+            this design space, to chain declarations
+        
+        Raises
+        ------
+        ValueError
+            when a variable is unknown or has a wrong type, the bounds leave no
+            room, or the relation creates a cycle with the decrees and the other
+            relations (the design space is then unchanged)
+        """
+    def n_declared(self) -> builtins.int:
+        r"""
+        Number of combinations of values of the discrete variables, ignoring
+        decrees and value constraints. Each interval of a continuous meta
+        variable counts as one value.
+        """
+    def n_valid(self) -> builtins.int:
+        r"""
+        Number of valid configurations of the discrete variables, allowed by
+        the decrees and the value constraints, excluded variables not being
+        counted. Each interval of an included continuous meta variable counts
+        as one value.
+        """
+    def correct(self, x: numpy.typing.NDArray[numpy.float64]) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.bool_]]:
+        r"""
+        Correct points to valid ones and tell which variables they include.
+        
+        Each included discrete variable is cast to the nearest value it can
+        take, and each excluded variable is set to a default value: the lower
+        bound for FLOAT and INT, the smallest level for ORD and the first
+        category for ENUM.
+        
+        Parameters
+        ----------
+        x : array[n, nx]
+            points, one column per variable, an ENUM variable being given by
+            its category index
+        
+        Returns
+        -------
+        tuple[array[n, nx], array[n, nx] of bool]
+            the corrected points and, for each point and each variable,
+            whether the variable is included
+        """
+    def to_dot(self) -> builtins.str:
+        r"""
+        Role graph of the design space in the Graphviz DOT language.
+        
+        Variables are boxes labelled with their name and type, filled by role:
+        white when neutral, light blue when meta, light yellow when decreed, pale
+        green when both, with a double border when partially decreed. Decrees
+        are arcs from meta to decreed variables, labelled with the values or
+        the interval of the condition, with intermediate `and`/`or` nodes.
+        Value constraints are dashed lines, order relations (`at_least()`)
+        dotted arcs.
+        
+        Render it with Graphviz, e.g. `dot -Tpng ds.dot -o ds.png`, or with the
+        `graphviz` Python package (`graphviz.Source(ds.to_dot())`), neither being
+        a dependency of egobox.
+        
+        Returns
+        -------
+        str
+            the graph in the DOT language
+        """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
 class Egor:
     r"""
     Optimizer constructor
     
     Parameters
     ----------
-    xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+    xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
         Specifications of the nx components of the input x (eg. len(xspecs) == nx),
         with XSpec(xtype=FLOAT|INT|ORD|ENUM, xlimits=[<f(xtype)>] or tags=[strings]).
         Depending on the x type we get the following for xlimits:
@@ -427,6 +682,14 @@ class Egor:
           (eg xlimits=[3] or tags=["red", "green", "blue"], tags are there for documentation purpose but
           tags specific values themselves are not used only indices in the enum are used hence
           we can just specify the size of the enum, xlimits=[3]).
+    
+        With a hierarchical DesignSpace, the function is only evaluated at valid points:
+        excluded variables at their default value, value constraints satisfied (see
+        `DesignSpace.correct()`, also applied to a given `x_doe`). With decreed variables, the
+        GP models use the algebraic kernel of hierarchical spaces when the GP configuration
+        allows it (one cluster, any correlation, kpls_dim applied over the variables), otherwise
+        they are trained on the corrected points, as without decreed variables.
+        CoEGO (`coego_n_coop`) is not supported.
     gp_config : GpConfig or dict, optional
         GP configuration used by the optimizer, see GpConfig for details.
     n_cstr : int
@@ -462,6 +725,9 @@ class Egor:
     infill_strategy : InfillStrategy
         Infill criterion to decide best next promising point.
         Can be either InfillStrategy.LOG_EI (default), InfillStrategy.EI, InfillStrategy.WB2, InfillStrategy.WB2S
+        or InfillStrategy.TS (exact Thompson Sampling on a discrete candidate set, reproducible given `seed`).
+        TS requires a single-cluster GP and is not compatible with `cstr_infill`, `feasible_infill_strategy`,
+        TREGO, CoEGO, FailsafeStrategy.VIABILITY nor several objectives (unless ParEGO).
     feasible_infill_strategy : FeasibleInfillStrategy
         Weight the infill criterion by the probability of viability to avoid regions where
         `fun` fails (hidden constraints). Can be either FeasibleInfillStrategy.NONE (default),
@@ -480,7 +746,9 @@ class Egor:
         See QEiConfig for details.
     infill_optimizer : InfillOptimizer
         Internal optimizer used to optimize infill criteria.
-        Can be either InfillOptimizer.COBYLA (default) or InfillOptimizer.SLSQP
+        Can be either InfillOptimizer.COBYLA (default), InfillOptimizer.SLSQP or InfillOptimizer.LBFGSB.
+        LBFGSB handles bound constraints only: with constraints, it requires `cstr_infill=True`.
+        It is not compatible with function constraints (`fcstrs`) nor with FailsafeStrategy.VIABILITY.
     trego : TregoConfig, bool or dict, optional
         TREGO configuration to activate TREGO strategy for global optimization.
         When True activate TREGO with default configuration.
@@ -519,7 +787,7 @@ class Egor:
     Egor
         An optimizer which can be used to optimize a function using the minimize method.
     """
-    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64], gp_config: GpConfig | builtins.dict[builtins.str, typing.Any] | None = None, n_cstr: builtins.int = 0, cstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, infill_n_start: builtins.int = 20, n_doe: builtins.int = 0, x_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, y_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, infill_strategy: InfillStrategy = InfillStrategy.LOG_EI, feasible_infill_strategy: FeasibleInfillStrategy = FeasibleInfillStrategy.NONE, cstr_infill: builtins.bool = False, cstr_strategy: ConstraintStrategy = ConstraintStrategy.MC, qei_config: QEiConfig | builtins.dict[builtins.str, typing.Any] | None = None, infill_optimizer: InfillOptimizer = InfillOptimizer.COBYLA, trego: TregoConfig | builtins.bool | builtins.dict[builtins.str, typing.Any] | None = None, coego_n_coop: builtins.int = 0, target: typing.Optional[builtins.float] = None, failsafe_strategy: FailsafeStrategy = FailsafeStrategy.REJECTION, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None, feasibility_first: builtins.bool = False) -> Egor: ...
+    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace, gp_config: GpConfig | builtins.dict[builtins.str, typing.Any] | None = None, n_cstr: builtins.int = 0, cstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, infill_n_start: builtins.int = 20, n_doe: builtins.int = 0, x_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, y_doe: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, infill_strategy: InfillStrategy = InfillStrategy.LOG_EI, feasible_infill_strategy: FeasibleInfillStrategy = FeasibleInfillStrategy.NONE, cstr_infill: builtins.bool = False, cstr_strategy: ConstraintStrategy = ConstraintStrategy.MC, qei_config: QEiConfig | builtins.dict[builtins.str, typing.Any] | None = None, infill_optimizer: InfillOptimizer = InfillOptimizer.COBYLA, trego: TregoConfig | builtins.bool | builtins.dict[builtins.str, typing.Any] | None = None, coego_n_coop: builtins.int = 0, target: typing.Optional[builtins.float] = None, failsafe_strategy: FailsafeStrategy = FailsafeStrategy.REJECTION, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None, feasibility_first: builtins.bool = False) -> Egor: ...
     def minimize(self, fun: typing.Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]], fcstrs: typing.Sequence[typing.Callable[[numpy.typing.NDArray[numpy.float64], builtins.bool], builtins.float | numpy.typing.NDArray[numpy.float64]] | tuple[typing.Callable[[numpy.typing.NDArray[numpy.float64]], builtins.float], typing.Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]] | builtins.dict[builtins.str, typing.Callable[[numpy.typing.NDArray[numpy.float64]], builtins.float | numpy.typing.NDArray[numpy.float64]]]] | None = None, fcstr_specs: typing.Sequence[CstrSpec | builtins.dict[builtins.str, typing.Any]] | None = None, max_iters: builtins.int = 20, run_info: RunInfo | builtins.dict[builtins.str, typing.Any] | None = None, outdir: typing.Optional[builtins.str] = None, warm_start: builtins.bool = False, hot_start: builtins.bool | builtins.int | None = None, seed: typing.Optional[builtins.int] = None, timeout: typing.Optional[builtins.float] = None, verbose: Verbose | builtins.int | None = None, stop_on_error: builtins.bool = False, interrupt: typing.Optional[InterruptFlag] = None) -> EgorOptim:
         r"""
         This function finds the minimum of a given function "fun"
@@ -861,7 +1129,7 @@ class GpConfig:
         ([[lower_1, upper_1], ..., [lower_nx, upper_nx]] where nx is the dimension of inputs x)
         Space search when optimizing theta GP hyperparameters
         When None the default is [1e-2, 1e1] for all components.
-        Note: `Egor` may adapt these bounds automatically for high-dimensional inputs.
+        With about 100 inputs or more, a higher lower bound such as 2e-2 may improve optimization results.
         """
     @theta_bounds.setter
     def theta_bounds(self, value: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]]) -> None:
@@ -869,7 +1137,7 @@ class GpConfig:
         ([[lower_1, upper_1], ..., [lower_nx, upper_nx]] where nx is the dimension of inputs x)
         Space search when optimizing theta GP hyperparameters
         When None the default is [1e-2, 1e1] for all components.
-        Note: `Egor` may adapt these bounds automatically for high-dimensional inputs.
+        With about 100 inputs or more, a higher lower bound such as 2e-2 may improve optimization results.
         """
     @property
     def theta_n_start(self) -> builtins.int:
@@ -903,7 +1171,27 @@ class GpConfig:
         This is an upper limit: each start gets clamp(10 * nx, 25, theta_max_eval) evaluations.
         Not to be confused with `Egor.minimize(max_iters=...)`, the optimization iteration budget.
         """
-    def __new__(cls, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50) -> GpConfig:
+    @property
+    def theta_optimizer(self) -> ThetaOptimizer:
+        r"""
+        (ThetaOptimizer.COBYLA (default) or ThetaOptimizer.LBFGSB)
+        Optimizer of GP hyperparameters maximizing the likelihood:
+        * COBYLA: gradient-free optimizer
+        * LBFGSB: gradient-based L-BFGS-B optimizer using the analytic gradient of the likelihood.
+        It usually reaches a higher likelihood, which does not always give a better surrogate
+        with few training points. Not used by sparse GPs.
+        """
+    @theta_optimizer.setter
+    def theta_optimizer(self, value: ThetaOptimizer) -> None:
+        r"""
+        (ThetaOptimizer.COBYLA (default) or ThetaOptimizer.LBFGSB)
+        Optimizer of GP hyperparameters maximizing the likelihood:
+        * COBYLA: gradient-free optimizer
+        * LBFGSB: gradient-based L-BFGS-B optimizer using the analytic gradient of the likelihood.
+        It usually reaches a higher likelihood, which does not always give a better surrogate
+        with few training points. Not used by sparse GPs.
+        """
+    def __new__(cls, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50, theta_optimizer: ThetaOptimizer = ThetaOptimizer.COBYLA) -> GpConfig:
         r"""
         Create a new GP configuration.
         
@@ -920,7 +1208,8 @@ class GpConfig:
         recombination : Recombination, optional
             How the experts predictions are recombined (default: Recombination.HARD)
         theta_init : list of float, optional
-            Initial guess for GP theta hyperparameters (default: None, 1e-1 for all components)
+            Initial guess for GP theta hyperparameters, clamped within theta bounds
+            (default: None, 1e-1 for all components)
         theta_bounds : list of [float, float], optional
             Search space of GP theta hyperparameters (default: None, [1e-2, 1e1] for all components)
         theta_n_start : int, optional
@@ -929,6 +1218,9 @@ class GpConfig:
         theta_max_eval : int, optional
             Max number of likelihood evaluations of each GP hyperparameters optimization start (default: 50).
             Upper limit: each start gets clamp(10 * nx, 25, theta_max_eval) evaluations.
+        theta_optimizer : ThetaOptimizer, optional
+            Optimizer of GP hyperparameters, gradient-free COBYLA or gradient-based L-BFGS-B
+            (default: ThetaOptimizer.COBYLA)
         
         Returns
         -------
@@ -944,7 +1236,7 @@ class GpMix:
     
     Parameters
     ----------
-    xspecs : list of XSpec, list of [lower, upper] or None
+    xspecs : list of XSpec, list of [lower, upper], DesignSpace or None
         Specifications of the nx components of the input x (eg. len(xspecs) == nx),
         with XSpec(xtype=FLOAT|INT|ORD|ENUM, xlimits=[<f(xtype)>] or tags=[strings]).
         Depending on the x type we get the following for xlimits:
@@ -959,6 +1251,14 @@ class GpMix:
     
         When None, inputs are expected to be floats and no input space restriction is applied
         (ie. xlimits is [-inf, inf] for all components).
+    
+        With a hierarchical DesignSpace which has decreed variables, points are corrected
+        (see `DesignSpace.correct()`) and the mixture uses the algebraic kernel of hierarchical
+        spaces, with one theta per variable (or per PLS component with kpls_dim, PLS being
+        applied over the variables) and any correlation: it requires one cluster
+        (ValueError is raised at fit otherwise). Without
+        decreed variables, all variables are always included and the mixture is the same as
+        with the variable specifications.
     regr_spec : int
         RegressionSpec flags, an int in [1, 7]. Specification of regression models used in mixture.
         Can be RegressionSpec.CONSTANT (1), RegressionSpec.LINEAR (2), RegressionSpec.QUADRATIC (4) or
@@ -970,6 +1270,8 @@ class GpMix:
         any bit-wise union of these values (e.g. CorrelationSpec.MATERN32 | CorrelationSpec.MATERN52)
     kpls_dim : int, optional
         Number of components to be used when PLS projection is used (a.k.a KPLS method), 0 < kpls_dim < nx.
+        With a hierarchical DesignSpace, PLS is applied over the variables, and ignored when
+        kpls_dim is not smaller than their number.
         This is used to address high-dimensional problems typically when nx > 9.
     n_clusters : int
         Number of clusters used by the mixture of surrogate experts (default is 1).
@@ -998,6 +1300,10 @@ class GpMix:
     theta_max_eval : int >= 0, optional
         Max number of likelihood evaluations of each GP hyperparameters optimization start (default is 50).
         This is an upper limit: each start gets clamp(10 * nx, 25, theta_max_eval) evaluations.
+    theta_optimizer : ThetaOptimizer, optional
+        Optimizer of GP hyperparameters (default is ThetaOptimizer.COBYLA):
+        * COBYLA: gradient-free optimizer
+        * LBFGSB: gradient-based L-BFGS-B optimizer using the analytic gradient of the likelihood.
     seed : int >= 0, optional
         Random generator seed to allow computation reproducibility.
         Unlike `Egor` where seed is given to `minimize()`, it is given here at construction.
@@ -1011,7 +1317,7 @@ class GpMix:
     GpMix
         A builder which can be fitted to data to get a Gpx object (a trained Gaussian processes mixture)
     """
-    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | None = None, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None) -> GpMix: ...
+    def __new__(cls, xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace | None = None, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50, theta_optimizer: ThetaOptimizer = ThetaOptimizer.COBYLA, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None) -> GpMix: ...
     def fit(self, xt: numpy.typing.NDArray[numpy.float64], yt: numpy.typing.NDArray[numpy.float64], interrupt: typing.Optional[InterruptFlag] = None) -> Gpx:
         r"""
         Fit the parameters of the model using the training dataset to build a trained model
@@ -1073,7 +1379,7 @@ class Gpx:
         (one value per expert). May be used to compare various parameterizations.
         """
     @staticmethod
-    def builder(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | None = None, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None) -> GpMix:
+    def builder(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace | None = None, regr_spec: builtins.int = 1, corr_spec: builtins.int = 1, kpls_dim: typing.Optional[builtins.int] = None, n_clusters: builtins.int = 1, recombination: Recombination = Recombination.HARD, theta_init: typing.Optional[typing.Sequence[builtins.float]] = None, theta_bounds: typing.Optional[typing.Sequence[typing.Sequence[builtins.float]]] = None, theta_n_start: builtins.int = 10, theta_max_eval: builtins.int = 50, theta_optimizer: ThetaOptimizer = ThetaOptimizer.COBYLA, seed: typing.Optional[builtins.int] = None, verbose: Verbose | builtins.int | None = None) -> GpMix:
         r"""
         Get Gaussian processes mixture builder aka `GpMix`
         
@@ -2188,6 +2494,12 @@ class InfillOptimizer(enum.Enum):
     r"""
     Gradient based optimization algorithm that uses a quasi-Newton method to optimize the acquisition function
     """
+    LBFGSB = ...
+    r"""
+    Gradient based L-BFGS-B optimization algorithm handling bound constraints only:
+    requires `cstr_infill=True` with constraints, no function constraints and no viability
+    failsafe strategy
+    """
 
 @typing.final
 class InfillStrategy(enum.Enum):
@@ -2213,6 +2525,14 @@ class InfillStrategy(enum.Enum):
     r"""
     Logarithm of Expected Improvement (LogEI)
     see Ament et al. (2023) "Unexpected Improvements to Expected Improvement for Bayesian Optimization"
+    """
+    TS = ...
+    r"""
+    Thompson Sampling (TS), exact on a discrete candidate set: joint posterior samples of the
+    surrogates on a LHS of the domain completed with points around the best point, the minimizer
+    of each sample being a candidate (max(10, 4 * batch) samples per iteration).
+    Constraint surrogates are sampled as well. Requires a single-cluster GP, no TREGO nor CoEGO.
+    Better used with an initial DOE spread over the domain
     """
 
 @typing.final
@@ -2361,6 +2681,20 @@ class SparseMethod(enum.Enum):
     """
 
 @typing.final
+class ThetaOptimizer(enum.Enum):
+    r"""
+    Optimizer of GP hyperparameters maximizing the likelihood
+    """
+    COBYLA = ...
+    r"""
+    Gradient-free COBYLA optimizer
+    """
+    LBFGSB = ...
+    r"""
+    Gradient-based L-BFGS-B optimizer using the analytic gradient of the likelihood
+    """
+
+@typing.final
 class Verbose(enum.Enum):
     r"""
     Verbose specifies the level of verbosity for logging.
@@ -2381,15 +2715,15 @@ class XType(enum.Enum):
     ORD = ...
     ENUM = ...
 
-def lhs(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64], n_samples: builtins.int, seed: typing.Optional[builtins.int] = None) -> numpy.typing.NDArray[numpy.float64]:
+def lhs(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace, n_samples: builtins.int, seed: typing.Optional[builtins.int] = None) -> numpy.typing.NDArray[numpy.float64]:
     r"""
     Samples generation using optimized Latin Hypercube Sampling,
     same as `sampling(xspecs, n_samples, method=Sampling.LHS, seed=seed)`
     
     Parameters
     ----------
-    xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
-        Specifications of the nx input variables
+    xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
+        Specifications of the nx input variables (see `sampling()`)
     n_samples : int
         number of samples
     seed : int >= 0, optional
@@ -2401,14 +2735,16 @@ def lhs(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtin
         the samples
     """
 
-def sampling(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64], n_samples: builtins.int, method: Sampling = Sampling.LHS, seed: typing.Optional[builtins.int] = None) -> numpy.typing.NDArray[numpy.float64]:
+def sampling(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace, n_samples: builtins.int, method: Sampling = Sampling.LHS, seed: typing.Optional[builtins.int] = None) -> numpy.typing.NDArray[numpy.float64]:
     r"""
     Samples generation using given method
     
     Parameters
     ----------
-    xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
-        Specifications of the nx input variables
+    xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
+        Specifications of the nx input variables. With a hierarchical DesignSpace,
+        samples are valid points spread over the valid configurations of the
+        discrete variables, excluded variables being at their default value.
     n_samples : int
         number of samples
     method : Sampling, optional

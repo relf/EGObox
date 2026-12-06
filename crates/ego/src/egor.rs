@@ -158,7 +158,7 @@ use crate::moo::pareto::pareto_front_indices;
 use crate::outputs::CONFIG_FILE;
 use crate::types::*;
 use crate::{EgorSolver, to_xtypes};
-use egobox_moe::{MixintGpMixtureParams, to_discrete_space};
+use egobox_moe::{DesignSpace, MixintGpMixtureParams};
 
 use egobox_moe::GpMixtureParams;
 use log::info;
@@ -287,15 +287,53 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
         self.build(xtypes)
     }
 
+    /// Build an Egor optimizer to minimize the function R^n -> R^p within a
+    /// hierarchical design space, where some variables are only included for
+    /// some values of others (see [`DesignSpace`]).
+    ///
+    /// The objective and constraint functions get valid points only, in
+    /// folded space (one column per variable): excluded variables at their
+    /// default value and value constraints satisfied. The result is given in
+    /// the same way; [`DesignSpace::correct_get_included`] gives which
+    /// variables are included at `x_opt`.
+    ///
+    /// CoEGO ([`EgorConfig::activity_strategy`]) is not supported.
+    pub fn min_within_design_space(
+        self,
+        design_space: &DesignSpace,
+    ) -> Result<Egor<O, C, MixintGpMixtureParams>> {
+        self.build_within(design_space.xtypes(), Some(design_space.clone()))
+    }
+
     /// Build an Egor optimizer within the design space given by `xtypes`
     /// with the surrogate builder `SB`
     fn build<SB: SurrogateBuilder + Serialize + DeserializeOwned>(
         self,
         xtypes: &[XType],
     ) -> Result<Egor<O, C, SB>> {
+        self.build_within(xtypes, None)
+    }
+
+    /// Build an Egor optimizer within the design space given by `xtypes`
+    /// and an optional hierarchical design space, with the surrogate builder `SB`
+    fn build_within<SB: SurrogateBuilder + Serialize + DeserializeOwned>(
+        self,
+        xtypes: &[XType],
+        design_space: Option<DesignSpace>,
+    ) -> Result<Egor<O, C, SB>> {
         crate::utils::logging::init_logger(self.verbose);
         self.validate_fcstr_specs()?;
-        let config = self.config.xtypes(xtypes);
+        let config = self
+            .config
+            .xtypes(xtypes)
+            .design_space(design_space)
+            .check()?;
+        if config.infill_optimizer == InfillOptimizer::Lbfgsb && !self.fcstrs.is_empty() {
+            return Err(EgoError::InvalidConfigError(
+                "L-BFGS-B infill optimizer cannot handle function constraints, use SLSQP or COBYLA"
+                    .to_string(),
+            ));
+        }
         Ok(Egor {
             fobj: match self.fcstr_specs {
                 Some(specs) => {
@@ -303,7 +341,7 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
                 }
                 None => ProblemFunc::new(self.fobj).subject_to(self.fcstrs),
             },
-            solver: EgorSolver::new(config.check()?),
+            solver: EgorSolver::new(config),
             run_info: self.run_info,
             interrupt_check: None,
         })
@@ -327,7 +365,6 @@ pub struct Egor<
 impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> Egor<O, C, SB> {
     /// Runs the (constrained) optimization of the objective function.
     pub fn run(&self) -> Result<OptimResult<f64>> {
-        let xtypes = self.solver.config.xtypes.clone();
         info!("{:?}", self.solver.config);
         if let Some(outdir) = self.solver.config.outdir.as_ref() {
             std::fs::create_dir_all(outdir)?;
@@ -385,7 +422,8 @@ impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> E
                 state,
             }
         } else {
-            let x_data = to_discrete_space(&xtypes, &x_data.view());
+            let config = &self.solver.config;
+            let x_data = config.to_user_space(&x_data);
             info!("Data: \n{}", concatenate![Axis(1), x_data, y_data, c_data]);
 
             let x_opt = state
@@ -393,7 +431,7 @@ impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> E
                 .unwrap()
                 .to_owned()
                 .insert_axis(Axis(0));
-            let x_opt = to_discrete_space(&xtypes, &x_opt.view());
+            let x_opt = config.to_user_space(&x_opt);
             OptimResult {
                 x_opt: x_opt.row(0).to_owned(),
                 y_opt,
@@ -574,6 +612,9 @@ mod tests {
         fn set_noise_ratio(&mut self, noise_ratio: egobox_gp::ParamTuning<f64>) {
             self.0.set_noise_ratio(noise_ratio)
         }
+        fn set_theta_optimizer(&mut self, theta_optimizer: egobox_gp::ThetaOptimizer) {
+            self.0.set_theta_optimizer(theta_optimizer)
+        }
         fn set_rng(&mut self, rng: Xoshiro256Plus) {
             self.0.set_rng(rng)
         }
@@ -708,6 +749,38 @@ mod tests {
 
     #[test]
     #[serial]
+    fn test_gp_config_with_auto_clustering() {
+        // Same as test_gp_config: theta bounds have to be used
+        // when the number of clusters is automatically determined
+        let initial_doe = array![[0.], [7.], [25.]];
+        const LOWER_BOUND: f64 = 3.0;
+        let egor = EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.infill_strategy(InfillStrategy::EI)
+                    .configure_gp(|gp| {
+                        gp.theta_tuning(egobox_gp::ThetaTuning::Full {
+                            init: array![4.0],
+                            bounds: array![(LOWER_BOUND, 20.)],
+                        })
+                        .n_clusters(egobox_moe::NbClusters::Auto { max: Some(1) })
+                    })
+                    .max_iters(1)
+                    .doe(&initial_doe)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor should be configured");
+        let res = egor.run().expect("Egor should minimize xsinx");
+        assert_abs_diff_eq!(
+            res.state.surrogate.theta_inits.unwrap()[0]
+                .as_ref()
+                .unwrap(),
+            &array![[LOWER_BOUND]],
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    #[serial]
     fn test_xsinx_with_noise_ratio() {
         use ndarray_stats::QuantileExt;
 
@@ -802,6 +875,263 @@ mod tests {
         assert_eq!(res1.x_doe, res2.x_doe);
     }
 
+    fn run_xsinx_ts(max_iters: usize, batch: usize) -> OptimResult<f64> {
+        EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.infill_strategy(InfillStrategy::TS)
+                    .configure_qei(|qei| qei.batch(batch))
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(max_iters)
+                    .seed(42)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor should be configured")
+            .run()
+            .expect("Egor should minimize xsinx")
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_ts_egor_builder() {
+        // TS follows the GP belief: from 3 points [0, 7, 25], the posterior is confident
+        // that the 7-25 region is high and the samples stay in the x = 3.5 basin, while
+        // from a DOE spread over the domain the global optimum is found
+        let res = EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.infill_strategy(InfillStrategy::TS)
+                    .doe(&array![[0.], [6.], [12.], [18.], [25.]])
+                    .max_iters(10)
+                    .seed(42)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor should be configured")
+            .run()
+            .expect("Egor should minimize xsinx");
+        assert_abs_diff_eq!(array![-15.125], res.y_opt, epsilon = 1e-2);
+    }
+
+    #[test]
+    #[serial]
+    fn test_egor_g24_ts() {
+        // constraint surrogates sampled with the objective one (SCBO rule)
+        let xlimits = array![[0., 3.], [0., 4.]];
+        let doe = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(0))
+            .sample(5);
+        let res = EgorBuilder::optimize(f_g24)
+            .configure(|config| {
+                config
+                    .infill_strategy(InfillStrategy::TS)
+                    .n_cstr(2)
+                    .doe(&doe)
+                    .max_iters(30)
+                    .cstr_tol(array![2e-3, 1e-3])
+                    .seed(42)
+            })
+            .min_within(&xlimits)
+            .expect("Egor configured")
+            .run()
+            .expect("Minimize failure");
+        let expected = array![2.3295, 3.1785];
+        assert_abs_diff_eq!(expected, res.x_opt, epsilon = 5e-2);
+    }
+
+    #[test]
+    #[serial]
+    fn test_egor_g24_ts_with_specs() {
+        // the second constraint of a `Btw` specification is sampled as the affine transform
+        // of the first one
+        let xlimits = array![[0., 3.], [0., 4.]];
+        let doe = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(0))
+            .sample(5);
+        let res = EgorBuilder::optimize(f_g24)
+            .configure(|config| {
+                config
+                    .infill_strategy(InfillStrategy::TS)
+                    .cstr_specs(vec![CstrSpec::Btw(-100., 0.), CstrSpec::Leq(0.)])
+                    .doe(&doe)
+                    .max_iters(30)
+                    .cstr_tol(array![2e-3, 2e-3, 1e-3])
+                    .seed(42)
+            })
+            .min_within(&xlimits)
+            .expect("Egor configured")
+            .run()
+            .expect("Minimize failure");
+        let expected = array![2.3295, 3.1785];
+        assert_abs_diff_eq!(expected, res.x_opt, epsilon = 5e-2);
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_ts_function_constraint_without_feasible_candidate() {
+        // feasible only within 1e-4 of 5.3: no candidate satisfies the function constraint,
+        // the least violating one is selected
+        let res = EgorBuilder::optimize(xsinx)
+            .subject_to(vec![|x: &[f64], g: Option<&mut [f64]>, _u| {
+                if let Some(g) = g {
+                    g[0] = 2e4 * (x[0] - 5.3)
+                }
+                1e4 * (x[0] - 5.3).powi(2) - 1e-6
+            }])
+            .configure(|cfg| {
+                cfg.infill_strategy(InfillStrategy::TS)
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(1)
+                    .seed(42)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor should be configured")
+            .run()
+            .expect("Egor should minimize xsinx");
+        assert_eq!(res.x_doe.nrows(), 4);
+        let x_new = res.x_doe[[3, 0]];
+        assert!((x_new - 5.3).abs() < 0.25, "x_new = {x_new}");
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_ts_is_reproducible() {
+        let (res1, res2) = (run_xsinx_ts(4, 1), run_xsinx_ts(4, 1));
+        assert_eq!(res1.x_doe, res2.x_doe);
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_ts_hot_start() {
+        // TS samples are drawn from the solver random generator saved in checkpoints, and
+        // non-default TS settings are saved with the criterion:
+        // a resumed run gives the same points as an uninterrupted one
+        let outdir = "target/test_xsinx_ts_hot_start";
+        let _ = std::fs::remove_dir_all(outdir);
+        let run = |hot_start: crate::HotStartMode, max_iters: usize| {
+            EgorBuilder::optimize(xsinx)
+                .configure(|cfg| {
+                    cfg.infill_criterion(Box::new(
+                        crate::criteria::ThompsonSampling::default()
+                            .draws(5)
+                            .candidates(80),
+                    ))
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(max_iters)
+                    .hot_start(hot_start)
+                    .outdir(outdir)
+                    .seed(42)
+                })
+                .min_within(&array![[0.0, 25.0]])
+                .expect("Egor should be configured")
+                .run()
+                .expect("Egor should minimize xsinx")
+        };
+        let full = run(crate::HotStartMode::Disabled, 6);
+        let _ = run(crate::HotStartMode::Enabled, 3);
+        let resumed = run(crate::HotStartMode::ExtendedIters(3), 3);
+        let _ = std::fs::remove_dir_all(outdir);
+        assert_eq!(resumed.state.iter, 6);
+        assert_eq!(full.x_doe, resumed.x_doe);
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_ts_batch() {
+        // batches are full: samples are drawn without replacement
+        let res = run_xsinx_ts(1, 3);
+        assert_eq!(res.x_doe.nrows() - 3, 3);
+
+        // even with as many draws as batch points
+        let n_added = |ts_draws: Option<usize>| {
+            EgorBuilder::optimize(xsinx)
+                .configure(|cfg| {
+                    let cfg = cfg
+                        .infill_strategy(InfillStrategy::TS)
+                        .configure_qei(|qei| qei.batch(3))
+                        .doe(&array![[0.], [7.], [25.]])
+                        .max_iters(3)
+                        .seed(42);
+                    match ts_draws {
+                        Some(n) => cfg.infill_criterion(Box::new(
+                            crate::criteria::ThompsonSampling::default().draws(n),
+                        )),
+                        None => cfg,
+                    }
+                })
+                .min_within(&array![[0.0, 25.0]])
+                .expect("Egor should be configured")
+                .run()
+                .expect("Egor should minimize xsinx")
+                .x_doe
+                .nrows()
+                - 3
+        };
+        assert_eq!(n_added(None), 9);
+        assert_eq!(n_added(Some(3)), 9);
+    }
+
+    #[test]
+    fn test_ts_batch_with_concentrated_posterior() {
+        // smooth function well modeled by the initial DOE: all samples have the same minimizer,
+        // the next samples take the next minimizers
+        let quadratic = |x: &ArrayView2<f64>| -> Array2<f64> {
+            x.map_axis(Axis(1), |xi| (xi[0] - 1.).powi(2) + (xi[1] - 2.).powi(2))
+                .insert_axis(Axis(1))
+        };
+        let res = EgorBuilder::optimize(quadratic)
+            .configure(|cfg| {
+                cfg.infill_strategy(InfillStrategy::TS)
+                    .configure_qei(|qei| qei.batch(4))
+                    .n_doe(10)
+                    .max_iters(2)
+                    .seed(42)
+            })
+            .min_within(&array![[-3.0, 3.0], [-3.0, 3.0]])
+            .expect("Egor should be configured")
+            .run()
+            .expect("Egor should minimize");
+        assert_eq!(res.x_doe.nrows(), 10 + 2 * 4);
+    }
+
+    #[test]
+    fn test_invalid_ts_configs() {
+        let invalid = |configure: fn(EgorConfig) -> EgorConfig| {
+            let res = EgorBuilder::optimize(xsinx)
+                .configure(|cfg| configure(cfg.infill_strategy(InfillStrategy::TS)))
+                .min_within(&array![[0.0, 25.0]]);
+            matches!(res, Err(crate::EgoError::InvalidConfigError(msg)) if msg.contains("Thompson Sampling"))
+        };
+        assert!(invalid(|cfg| cfg.cstr_infill(true)));
+        assert!(invalid(|cfg| {
+            cfg.configure_gp(|gp| gp.n_clusters(NbClusters::fixed(2)))
+        }));
+        assert!(invalid(|cfg| cfg.trego(true)));
+        assert!(invalid(|cfg| cfg.coego(CoegoStatus::Enabled(2))));
+        assert!(invalid(
+            |cfg| cfg.failsafe_strategy(FailsafeStrategy::Viability)
+        ));
+        assert!(invalid(
+            |cfg| cfg.feasible_infill_strategy(FeasibleInfillStrategy::EfiP)
+        ));
+        assert!(invalid(|cfg| cfg.n_obj(2)));
+        assert!(invalid(|cfg| {
+            cfg.configure_runtime_flags(|flags| flags.use_gp_var_portfolio(true))
+        }));
+        assert!(invalid(|cfg| {
+            cfg.infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().draws(2),
+            ))
+            .configure_qei(|qei| qei.batch(3))
+        }));
+        assert!(!invalid(|cfg| {
+            cfg.infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().draws(3),
+            ))
+            .configure_qei(|qei| qei.batch(3))
+        }));
+        assert!(!invalid(|cfg| cfg
+            .n_obj(2)
+            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))));
+    }
+
     #[test]
     #[serial]
     fn test_xsinx_without_noise_ratio_has_no_estimates() {
@@ -815,11 +1145,188 @@ mod tests {
     }
 
     #[test]
+    fn test_theta_tuning_lengths() {
+        // Initial theta and bounds: one value, or one per input of the GP models
+        // (the 4 columns of the relaxed Float and Enum(3) variables) or per PLS
+        // component
+        let xtypes = [XType::Float(0., 25.), XType::Enum(3)];
+        use egobox_gp::ThetaTuning;
+        let config = |tuning: ThetaTuning<f64>, kpls_dim: Option<usize>| {
+            EgorBuilder::optimize(xsinx)
+                .configure(|cfg| cfg.configure_gp(|gp| gp.theta_tuning(tuning).kpls_dim(kpls_dim)))
+                .min_within_mixint_space(&xtypes)
+                .map(|_| ())
+        };
+        let full =
+            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
+        for (tuning, kpls_dim) in [
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), None),
+            (full(array![0.1], Array1::from_elem(2, (1e-2, 10.))), None),
+            (
+                full(Array1::from_elem(4, 0.1), array![(1e-2, 10.)]),
+                Some(2),
+            ),
+        ] {
+            let err = config(tuning, kpls_dim).expect_err("invalid theta tuning");
+            assert!(matches!(err, EgoError::InvalidConfigError(_)), "{err}");
+        }
+        for (tuning, kpls_dim) in [
+            (full(array![0.1], array![(1e-2, 10.)]), None),
+            (
+                full(Array1::from_elem(4, 0.1), Array1::from_elem(4, (1e-2, 10.))),
+                None,
+            ),
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), Some(2)),
+        ] {
+            assert!(config(tuning, kpls_dim).is_ok());
+        }
+    }
+
+    #[test]
     fn test_invalid_trego_config() {
         let res = EgorBuilder::optimize(xsinx)
             .configure(|cfg| cfg.configure_trego(|trego| trego.beta_uncertain(0.5)))
             .min_within(&array![[0.0, 25.0]]);
         assert!(matches!(res, Err(crate::EgoError::InvalidConfigError(_))));
+    }
+
+    /// Values of the `theta_optimizer` fields of the GP models saved in `outdir`
+    /// (mixture and expert parameters)
+    fn saved_theta_optimizers(outdir: &str) -> Vec<String> {
+        fn collect(value: &serde_json::Value, found: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, v) in map {
+                        if key == "theta_optimizer" {
+                            found.push(v.as_str().unwrap_or_default().to_string());
+                        }
+                        collect(v, found);
+                    }
+                }
+                serde_json::Value::Array(values) => values.iter().for_each(|v| collect(v, found)),
+                _ => (),
+            }
+        }
+        let models =
+            crate::load_gp_models(std::path::Path::new(outdir).join(crate::EGOR_GP_FILENAME))
+                .expect("GP models saved");
+        let mut found = vec![];
+        for model in models.iter() {
+            collect(&serde_json::to_value(model).unwrap(), &mut found);
+        }
+        found
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_with_lbfgsb_theta_optimizer() {
+        let outdir = "target/test_xsinx_lbfgsb_theta_optimizer";
+        let _ = std::fs::remove_dir_all(outdir);
+        let initial_doe = array![[0.], [7.], [25.]];
+        let res = EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.configure_gp(|gp| gp.theta_optimizer(crate::ThetaOptimizer::Lbfgsb))
+                    .max_iters(20)
+                    .doe(&initial_doe)
+                    .outdir(outdir)
+                    .seed(42)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor should be configured")
+            .run()
+            .expect("Egor should minimize xsinx");
+        println!("x_opt={} y_opt={}", res.x_opt, res.y_opt);
+        assert_abs_diff_eq!(array![18.9], res.x_opt, epsilon = 1e-1);
+
+        // the saved GP models record the hyperparameters optimizer they were trained with
+        let found = saved_theta_optimizers(outdir);
+        assert!(
+            !found.is_empty() && found.iter().all(|v| v == "Lbfgsb"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_hot_start_keeps_saved_configuration() {
+        let outdir = "target/test_hot_start_saved_configuration";
+        let _ = std::fs::remove_dir_all(outdir);
+        let xlimits = array![[0.0, 25.0]];
+        EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.configure_gp(|gp| gp.theta_optimizer(crate::ThetaOptimizer::Lbfgsb))
+                    .feasibility_first(true)
+                    .max_iters(2)
+                    .hot_start(crate::HotStartMode::Enabled)
+                    .outdir(outdir)
+                    .seed(42)
+            })
+            .min_within(&xlimits)
+            .unwrap()
+            .run()
+            .unwrap();
+        // models written from now on are trained after resuming
+        std::fs::remove_file(std::path::Path::new(outdir).join(crate::EGOR_GP_FILENAME)).unwrap();
+
+        // resumed with a default configuration: the checkpointed one is kept
+        EgorBuilder::optimize(xsinx)
+            .configure(|cfg| {
+                cfg.max_iters(2)
+                    .hot_start(crate::HotStartMode::ExtendedIters(1))
+                    .outdir(outdir)
+                    .seed(42)
+            })
+            .min_within(&xlimits)
+            .unwrap()
+            .run()
+            .unwrap();
+        let checkpoint: basin::ExactCheckpoint<
+            crate::EgorSolver<GpMixtureParams<f64>>,
+            crate::executor::BasinState,
+        > = basin::read_exact_checkpoint(std::path::Path::new(outdir).join(crate::CHECKPOINT_FILE))
+            .unwrap();
+        let config = &checkpoint.solver().config;
+        assert_eq!(config.gp.theta_optimizer, crate::ThetaOptimizer::Lbfgsb);
+        assert!(config.feasibility_first);
+        let found = saved_theta_optimizers(outdir);
+        assert!(
+            !found.is_empty() && found.iter().all(|v| v == "Lbfgsb"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn test_gp_config_theta_optimizer_serialization() {
+        let gp_config = crate::GpConfig::default().theta_optimizer(crate::ThetaOptimizer::Lbfgsb);
+        let mut value = serde_json::to_value(&gp_config).unwrap();
+        assert_eq!(value["theta_optimizer"], "Lbfgsb");
+        let loaded: crate::GpConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Lbfgsb);
+
+        // configurations saved before theta optimizer introduction load with COBYLA
+        value.as_object_mut().unwrap().remove("theta_optimizer");
+        let loaded: crate::GpConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Cobyla);
+    }
+
+    #[test]
+    fn test_egor_config_feasibility_first_serialization() {
+        let config = crate::EgorConfig::default().feasibility_first(true);
+        let mut value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["feasibility_first"], true);
+        let loaded: crate::EgorConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
+            true
+        );
+
+        // configurations saved before feasibility_first introduction load with false
+        value.as_object_mut().unwrap().remove("feasibility_first");
+        let loaded: crate::EgorConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
+            false
+        );
     }
 
     #[test]
@@ -1511,7 +2018,6 @@ mod tests {
                     .max_iters(30)
                     .infill_strategy(InfillStrategy::LogEI)
                     .infill_optimizer(InfillOptimizer::Slsqp)
-                    //.cstr_infill(true)
                     .cstr_tol(array![2e-3, 1e-3])
                     .seed(42)
             })
@@ -1663,6 +2169,128 @@ mod tests {
 
     #[test]
     #[serial]
+    fn test_egor_g24_cstr_infill_lbfgsb() {
+        let xlimits = array![[0., 3.], [0., 4.]];
+        let tol = 1e-3;
+        let res = EgorBuilder::optimize(f_g24)
+            .configure(|config| {
+                config
+                    .n_cstr(2)
+                    .cstr_tol(array![tol, tol])
+                    .cstr_infill(true)
+                    .infill_optimizer(InfillOptimizer::Lbfgsb)
+                    .n_doe(5)
+                    .max_iters(30)
+                    .seed(42)
+            })
+            .min_within(&xlimits)
+            .expect("Egor configured")
+            .run()
+            .expect("Minimize failure");
+        println!("G24 cstr_infill L-BFGS-B result = {res:?}");
+        assert!(res.y_opt[0] < -5.0, "{}", res.y_opt);
+        assert!(res.y_opt.iter().skip(1).all(|c| *c <= tol), "{}", res.y_opt);
+    }
+
+    #[test]
+    #[serial]
+    fn test_xsinx_lbfgsb_infill_optimizer() {
+        // Without constraints the constrained infill criterion is not required
+        let res = EgorBuilder::optimize(xsinx)
+            .configure(|config| {
+                config
+                    .infill_optimizer(InfillOptimizer::Lbfgsb)
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(20)
+                    .seed(42)
+            })
+            .min_within(&array![[0.0, 25.0]])
+            .expect("Egor configured")
+            .run()
+            .expect("Minimize failure");
+        println!("x_opt={} y_opt={}", res.x_opt, res.y_opt);
+        assert_abs_diff_eq!(array![18.9], res.x_opt, epsilon = 1e-1);
+    }
+
+    #[test]
+    #[serial]
+    fn test_egor_g24_cstr_infill_lbfgsb_trego_local_mean() {
+        // The local posterior mean search handles the constraint surrogates
+        // as optimizer constraints, hence uses SLSQP instead of L-BFGS-B
+        let res = EgorBuilder::optimize(f_g24)
+            .configure(|config| {
+                config
+                    .n_cstr(2)
+                    .cstr_infill(true)
+                    .infill_optimizer(InfillOptimizer::Lbfgsb)
+                    .configure_trego(|trego| trego.local_mean(true))
+                    .n_doe(5)
+                    .max_iters(10)
+                    .seed(42)
+            })
+            .min_within(&array![[0., 3.], [0., 4.]])
+            .expect("Egor configured")
+            .run()
+            .expect("Minimize failure");
+        assert!(res.y_opt[0].is_finite(), "{}", res.y_opt);
+    }
+
+    #[test]
+    #[serial]
+    fn test_lbfgsb_infill_optimizer_invalid_configs() {
+        let xlimits = array![[0., 3.], [0., 4.]];
+        let lbfgsb =
+            |config: EgorConfig| config.n_cstr(2).infill_optimizer(InfillOptimizer::Lbfgsb);
+        // with constraints, valid with the constrained infill criterion only
+        assert!(
+            lbfgsb(EgorConfig::default())
+                .cstr_infill(true)
+                .check()
+                .is_ok()
+        );
+        assert!(matches!(
+            lbfgsb(EgorConfig::default()).check(),
+            Err(EgoError::InvalidConfigError(_))
+        ));
+        assert!(matches!(
+            EgorConfig::default()
+                .cstr_specs(vec![CstrSpec::Leq(0.)])
+                .infill_optimizer(InfillOptimizer::Lbfgsb)
+                .check(),
+            Err(EgoError::InvalidConfigError(_))
+        ));
+        // without constraints, valid without the constrained infill criterion
+        assert!(
+            EgorConfig::default()
+                .infill_optimizer(InfillOptimizer::Lbfgsb)
+                .check()
+                .is_ok()
+        );
+        // no viability constraint
+        assert!(matches!(
+            lbfgsb(EgorConfig::default())
+                .cstr_infill(true)
+                .failsafe_strategy(FailsafeStrategy::Viability)
+                .check(),
+            Err(EgoError::InvalidConfigError(_))
+        ));
+        // no function constraints
+        let c1 = |x: &[f64], _g: Option<&mut [f64]>, _u: &mut InfillObjData<f64>| {
+            g24_c1(&Array1::from_vec(x.to_vec()))
+        };
+        let res = EgorBuilder::optimize(f_g24_bare)
+            .subject_to(vec![c1])
+            .configure(|config| {
+                config
+                    .cstr_infill(true)
+                    .infill_optimizer(InfillOptimizer::Lbfgsb)
+            })
+            .min_within(&xlimits);
+        assert!(matches!(res, Err(EgoError::InvalidConfigError(_))));
+    }
+
+    #[test]
+    #[serial]
     fn test_egor_g24_qei_egor_builder() {
         let xlimits = array![[0., 3.], [0., 4.]];
         let doe = Lhs::new(&xlimits)
@@ -1789,7 +2417,6 @@ mod tests {
                 config
                     .doe(&doe)
                     .max_iters(max_iters)
-                    //.target(-15.1)
                     .infill_strategy(InfillStrategy::EI)
                     .seed(42)
             })
@@ -1799,6 +2426,108 @@ mod tests {
             .run()
             .expect("Optimization successful");
         assert_abs_diff_eq!(array![18.], res.x_opt, epsilon = 2.);
+    }
+
+    #[test]
+    #[serial]
+    fn test_mixsinx_ts_mixint() {
+        // candidates projected on integers: batch points are distinct integers,
+        // different from the evaluated ones
+        let (n_iters, batch) = (4, 3);
+        let xtypes = vec![XType::Int(0, 25)];
+        let res = EgorBuilder::optimize(mixsinx)
+            .configure(|config| {
+                config
+                    .infill_strategy(InfillStrategy::TS)
+                    .configure_qei(|qei| qei.batch(batch))
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(n_iters)
+                    .seed(42)
+            })
+            .min_within_mixint_space(&xtypes)
+            .expect("Egor configured")
+            .run()
+            .expect("Optimization successful");
+        let mut xs: Vec<i64> = res.x_doe.iter().map(|v| v.round() as i64).collect();
+        assert_eq!(xs.len(), 3 + n_iters * batch);
+        xs.sort_unstable();
+        xs.dedup();
+        assert_eq!(
+            xs.len(),
+            3 + n_iters * batch,
+            "duplicated points: {}",
+            res.x_doe
+        );
+        assert_abs_diff_eq!(array![18.], res.x_opt, epsilon = 2.);
+    }
+
+    /// Whether one of the `x` rows from `start` on duplicates a previous row
+    fn has_duplicated_rows(x: &Array2<f64>, start: usize) -> bool {
+        (start..x.nrows()).any(|i| (0..i).any(|j| x.row(i) == x.row(j)))
+    }
+
+    /// Objective of an enum variable (4 levels) and an integer one (0 to 3),
+    /// defined on discrete values only
+    fn enum_int_obj(x: &ArrayView2<f64>) -> Array2<f64> {
+        assert!(
+            x.iter().all(|v| v.fract() == 0.),
+            "enum_int_obj works only on discrete values, got {x}"
+        );
+        x.map_axis(Axis(1), |xi| {
+            let level_cost = [2., 0.5, 3., 1.][xi[0] as usize];
+            level_cost + (xi[1] - 2.).powi(2)
+        })
+        .insert_axis(Axis(1))
+    }
+
+    #[test]
+    #[serial]
+    fn test_mixint_enum_gp_var_portfolio_distinct() {
+        // GP variance portfolio members are projected before being selected:
+        // distinct discrete configurations, not evaluated yet
+        let xtypes = vec![XType::Enum(4), XType::Int(0, 3)];
+        let res = EgorBuilder::optimize(enum_int_obj)
+            .configure(|config| {
+                config
+                    .configure_runtime_flags(|flags| flags.use_gp_var_portfolio(true))
+                    .n_doe(5)
+                    .max_iters(3)
+                    .seed(42)
+            })
+            .min_within_mixint_space(&xtypes)
+            .expect("Egor configured")
+            .run()
+            .expect("Optimization successful");
+        // the initial DOE (5 points) may contain duplicates: only added points are checked
+        assert!(
+            !has_duplicated_rows(&res.x_doe, 5),
+            "duplicated points: {}",
+            res.x_doe
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_mixsinx_wb2_mixint_no_reevaluation() {
+        // WB2 mean term may favour an evaluated discrete configuration: it is not re-evaluated
+        let xtypes = vec![XType::Int(0, 25)];
+        let res = EgorBuilder::optimize(mixsinx)
+            .configure(|config| {
+                config
+                    .infill_strategy(InfillStrategy::WB2)
+                    .doe(&array![[0.], [7.], [25.]])
+                    .max_iters(20)
+                    .seed(42)
+            })
+            .min_within_mixint_space(&xtypes)
+            .expect("Egor configured")
+            .run()
+            .expect("Optimization successful");
+        assert!(
+            !has_duplicated_rows(&res.x_doe, 0),
+            "duplicated points: {}",
+            res.x_doe
+        );
     }
 
     #[test]
@@ -1971,13 +2700,6 @@ mod tests {
             + 10.0
     }
 
-    #[allow(dead_code)]
-    fn branin(x: &ArrayView2<f64>) -> Array2<f64> {
-        x.map_axis(ndarray::Axis(1), |xi| branin_forrester(xi.view()))
-            .into_shape_with_order((x.nrows(), 1))
-            .unwrap()
-    }
-
     fn branin_with_nans(x: &ArrayView2<f64>) -> Array2<f64> {
         x.map_axis(ndarray::Axis(1), |xi| {
             if xi[0] * xi[1] >= 0.2 {
@@ -2010,9 +2732,6 @@ mod tests {
         // Check initial failed points are stored
         assert!(res.state.surrogate.x_fail.is_some());
         assert_eq!(expected_nans, res.state.surrogate.x_fail.unwrap().nrows());
-        // let x_expected = array![[0.96773, 0.20667]];
-        // println!("{}", branin_with_nans(&x_expected.view()));
-        // assert_abs_diff_eq!(x_expected.row(0), res.x_opt, epsilon = 5e-2);
 
         let res = EgorBuilder::optimize(branin_with_nans)
             .configure(|cfg| cfg.doe(&initial_doe).max_iters(1).seed(42))
@@ -2039,20 +2758,10 @@ mod tests {
             .with_rng(Xoshiro256Plus::seed_from_u64(42))
             .sample(N_DOE);
 
-        // Branin Constraint
-        // let fcstr = |x: &[f64], g: Option<&mut [f64]>, _u: &mut InfillObjData<f64>| {
-        //     if let Some(g) = g {
-        //         g[0] = -x[1];
-        //         g[1] = -x[0];
-        //     }
-        //     0.2 - x[0] * x[1]
-        // };
-
         let x_expected = array![[0.96773, 0.20667]];
 
         let res = EgorBuilder::optimize(branin_with_nans)
             .configure(|cfg| cfg.doe(&initial_doe).max_iters(MAX_ITERS).seed(42))
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()
@@ -2069,7 +2778,6 @@ mod tests {
                     .failsafe_strategy(FailsafeStrategy::Imputation)
                     .seed(42)
             })
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()
@@ -2092,7 +2800,6 @@ mod tests {
                     .failsafe_strategy(FailsafeStrategy::Viability)
                     .seed(42)
             })
-            //.subject_to(vec![fcstr])
             .min_within(&array![[0.0, 1.0], [0.0, 1.0]])
             .expect("Egor should be configured")
             .run()

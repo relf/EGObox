@@ -4,7 +4,6 @@ authors.workspace = true
 version = "0.45.0"
 license.workspace = true
 edition.workspace = true
-homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 description = "A library for efficient global optimization"
@@ -24,9 +23,7 @@ egobox-gp = { version = "0.39.0", path = "../gp", features = ["serializable"] }
 egobox-moe = { version = "0.39.0", path = "../moe" }
 
 linfa.workspace = true
-linfa-linalg.workspace = true
-linfa-pls = { version = "0.8", default-features = false }
-linfa-clustering = { version = "0.8", default-features = false }
+linfa-clustering = { version = "0.9", default-features = false }
 
 ndarray.workspace = true
 ndarray-stats.workspace = true
@@ -36,17 +33,12 @@ rayon.workspace = true
 
 
 rand_xoshiro = { version = "0.6", features = ["serde1"] }
-bincode.workspace = true
+postcard.workspace = true
 web-time = "1.1.0"
 libm = "0.2.6"
-finitediff.workspace = true
-# sort-axis
-rawpointer = { version = "0.2" }
 log.workspace = true
 env_logger.workspace = true
 thiserror.workspace = true
-anyhow.workspace = true
-clap.workspace = true
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
@@ -63,10 +55,14 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+anyhow.workspace = true
+finitediff.workspace = true
+linfa-linalg.workspace = true
 criterion.workspace = true
 approx.workspace = true
 argmin_testfunctions.workspace = true
 serial_test = "3.1.0"
+clap.workspace = true
 
 [[bench]]
 name = "ego"

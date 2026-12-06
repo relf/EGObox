@@ -57,6 +57,9 @@ document.addEventListener("DOMContentLoaded", function () {
     activeLi.classList.add("active");
   }
 
+  // A section (e.g. Examples) already lists its pages below its link
+  if (activeLi && activeLi.querySelector(".subsection-links")) return;
+
   var headings = Array.prototype.slice.call(
     document.querySelectorAll(".documentation__content h2")
   ).filter(function (h) {
@@ -74,10 +77,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var subList = document.createElement("ul");
   subList.className = "subsection-links";
 
-  headings.forEach(function (h, index) {
-    if (index > 10) {
-      return;
-    }
+  headings.forEach(function (h) {
     var li = document.createElement("li");
     var a = document.createElement("a");
     a.href = "#" + h.id;

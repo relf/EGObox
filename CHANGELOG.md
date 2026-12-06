@@ -2,16 +2,186 @@
 
 ## Unreleased
 
+* Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
+  absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
+  `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
+  `GpParams::theta_groups`, whatever the model (it was column by column, which only the squared exponential one
+  combines Euclidean-wise). `algebraic_kernel_unsupported_option` keeps its signature, its correlation argument
+  being ignored
+  by @relf in <https://github.com/relf/EGObox/pull/604>
+* **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
+  1.2.0 or earlier no longer load: GP models now save their theta groups (`GpParams::theta_groups`), needed to
+  predict. JSON GP model files still load, hierarchical models of 1.2.0 included, and predict the same
+  by @relf in <https://github.com/relf/EGObox/pull/604>
+* Hierarchical design spaces: the algebraic kernel works with KPLS (`kpls_dim`), the PLS reduction being applied
+  over the variables: one theta per PLS component, and the PLS rotation reduced to one weight per variable (root
+  sum of squares of the rows of its columns), so that each variable keeps its Euclidean distance. A `kpls_dim` not
+  smaller than the number of variables is ignored. Only several clusters and sparse GPs still fall back to the
+  mixed-integer GP trained on corrected points; `Egor`'s viability surrogate, which uses KPLS from 10 inputs, now
+  uses the algebraic kernel too. `egobox-gp`: `GpParams::theta_groups` and `kpls_dim` can be combined (`kpls_dim` at
+  most the number of groups). `algebraic_kernel_unsupported_option` keeps its signature, its `kpls_dim` argument
+  being ignored. Python: `Gpx` passes `kpls_dim` to the hierarchical mixture
+  by @relf in <https://github.com/relf/EGObox/pull/605>
+* **Fixes** (GP hyperparameters): a theta init or bounds of the wrong length (neither one value nor one per input,
+  theta group or PLS component), or a `ThetaTuning::Partial` active component out of range, is an error instead
+  of a panic, in `egobox-gp` (full and sparse GPs) and in `Egor`, whose configuration check now validates them
+  (e.g. one theta init per input with `kpls_dim` was a panic). Python raises `ValueError` for them, including GP
+  errors on invalid values (`RuntimeError` before). A fixed theta given as one value, and the initial value of a
+  partial tuning, are used for every component: the model's `theta()` has one value per component (it kept the
+  single value). `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients`: it computed
+  the derivative of `exp(-θ d²)` instead of the squared exponential `exp(-½ θ² d²)` of egobox, ignoring PLS
+  weights and other correlation models
+  by @relf in <https://github.com/relf/EGObox/pull/606>
+* **Fixes** (KPLS): the PLS weights apply to the coordinates the correlation model works in. With
+  `GpParams::unscaled_columns` (hierarchical design spaces with `kpls_dim`), the PLS of standardized inputs was
+  applied to columns only centered: PLS now scales the unscaled columns of each theta group together, to a unit total
+  variance, and the weights are expressed in their centered units, so that the weight of a variable doesn't depend on
+  how its embedding is oriented or scaled (hierarchical Goldstein: normalized test RMSE 3 to 7% lower, all PLS
+  dimensions). Sparse GPs, which don't normalize their inputs, applied the PLS weights of standardized inputs to raw
+  differences, weighting each input by its standard deviation: the weights are now expressed in input units, so that
+  the model doesn't depend on the scale of the inputs (10-D inputs with ranges from 1e-2 to 1e3: normalized test RMSE
+  0.83 to 0.27). Saved models load and predict as before; training gives different weights
+  by @relf in <https://github.com/relf/EGObox/pull/607>
+* `egobox-ego`: remove dead code (the vendored `sort_axis` module, the unused infill optimizer constraint tolerance)
+  and unused dependencies (`linfa-pls`, `rawpointer`; `anyhow`, `finitediff` and `linfa-linalg` are dev-dependencies)
+  by @relf in <https://github.com/relf/EGObox/pull/608>
+* `egobox-ego`: one copy of the solver step logic duplicated by the global and TREGO local steps (bookkeeping of the
+  evaluated points, infill value log which TREGO printed with the value of the previous iteration)
+  by @relf in <https://github.com/relf/EGObox/pull/609>
+* `egobox-ego`: solver implementation split by concern (surrogate training, noisy values, local step) and infill
+  criterion optimization constraints built by one function per constraint family
+  by @relf in <https://github.com/relf/EGObox/pull/610>
+* `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
+  criterion no longer depends on the solver module
+  by @relf in <https://github.com/relf/EGObox/pull/611>
+
+## Version 1.2.0 - 01/12/2026
+
+This release brings hierarchical design spaces, where some variables are only included for some values of others,
+to `Egor` and `Gpx`, an exact Thompson Sampling infill strategy, and opt-in L-BFGS-B optimizers of the GP
+hyperparameters and of the infill criterion. The Python API changes are additive; breaking changes are Rust only
+(crates: `egobox-ego` 0.45.0, `egobox-moe` 0.39.0, `egobox-gp` 0.39.0, `egobox-gpx` 0.8.0, `egobox-doe` 0.35.2
+unchanged). Binary GP model files and hot start checkpoints of 1.1.0 no longer load. See
+[release notes](doc/release-notes-1.2.0.md) for details.
+
+* **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
+  1.1.0 or earlier no longer load: `theta_optimizer` and `feasibility_first` are now saved with the configuration,
+  and a resumed run uses the checkpointed values like the other settings. JSON GP model files still load, with
+  COBYLA and `feasibility_first = false`
+  by @relf in <https://github.com/relf/EGObox/pull/580>
+* **Behaviour change**: `Egor` default theta bounds are `[1e-2, 1e1]` whatever the dimension. From 10
+  inputs upwards, they depended on the dimension (Appriou et al. 2024) with no benefit in paired benchmarks, the
+  fixed bounds doing better on Michalewicz 10D/20D, Rosenbrock and Ackley. Results with the default settings are
+  unchanged below 10 inputs. With `NbClusters::Auto`, the configured theta init and bounds are now used instead of
+  the GP defaults, and the theta init is clamped within the bounds. With about 100 inputs or more, a higher lower
+  bound such as `2e-2` may do better (`GpConfig(theta_bounds=...)`). Breaking change (`egobox-gp` 0.39.0):
+  `CorrelationModel::theta_influence_factors` is removed
+  by @relf in <https://github.com/relf/EGObox/pull/563>
 * **Breaking changes** (Rust crates `egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0, `egobox-gpx`
   0.8.0): the `c-cobyla` and `c-slsqp` features (C-ported NLopt optimizers), deprecated in 1.1.0, are removed
   from these crates and from the Python package build. The Basin optimizers, used by default since 0.38.0, are
   the only ones
-* `blas` feature confined to `egobox-gp` linear algebra:
+  by @relf in <https://github.com/relf/EGObox/pull/575>
+* **Deprecation** (`egobox-gp`): `GP_COBYLA_MIN_EVAL` and `GP_COBYLA_MAX_EVAL` are renamed
+  `GP_OPTIM_MIN_EVAL` and `GP_OPTIM_MAX_EVAL` as they bound the evaluations budget of every GP hyperparameters optimizer. The former names are deprecated
+  by @relf in <https://github.com/relf/EGObox/pull/580>
+* Hierarchical design spaces (Saves et al. 2026, Modeling hierarchical spaces: a review and unified framework for
+  surrogate-based architecture design, SMO 69:65, <https://doi.org/10.1007/s00158-026-04249-2>), where some
+  variables are only included for some values of others. `egobox-moe`: `DesignSpace`, with variables given by name
+  or by index, declares decreed variables (`decreed_var`, And/Or conditions with `decreed_var_when`, thresholds of
+  continuous variables with `decreed_var_in_range`), forbidden combinations of discrete values (`forbid`) and lower
+  bounds of continuous variables given by other variables (`at_least`). It gives the roles of the variables
+  (`Role`: meta, decreed, partially decreed), counts the valid configurations (`n_valid`, `n_declared`), corrects
+  points to valid ones with excluded variables at a default value (`correct_get_included`), exports the role graph
+  in the Graphviz DOT language (`to_dot`), and is serialized (JSON, binary). `HierarchicalSampling` spreads samples
+  over the valid configurations. `HierarchicalGpMixture` uses the algebraic kernel of the reference (a decreed
+  continuous, integer or ordinal variable embedded on the unit circle, one theta per variable), with the squared
+  exponential correlation, one cluster, no KPLS and full GPs. `egobox-gp`: tied thetas
+  (`GpParams::theta_groups`) and columns left unscaled (`GpParams::unscaled_columns`). `egobox-ego`:
+  `EgorBuilder::min_within_design_space` and `EgorServiceFactory::min_within_design_space` only evaluate valid
+  points (a given DoE is corrected), search the infill criterion within each configuration of the meta variables
+  (continuous meta variables within their interval, order relations as linear infill constraints), and use the
+  algebraic kernel when some variable is decreed, the mixed-integer imputation surrogate otherwise or with
+  unsupported surrogate options. CoEGO is rejected with a design space. Python: `DesignSpace` (same declarations,
+  `correct`, `to_dot`) accepted in place of `xspecs` by `Egor`, `Belfegor`, `Gpx.builder()`, `lhs()` and
+  `sampling()`, and `from_smt()` converting a design space declared with SMT (`smt.design_space`,
+  `smt_design_space_ext`) or an adsg-core graph. Without a design space, `Egor` and `Gpx` are unchanged. See
+  `doc/hierarchical-design-space-roadmap.md` for the design and the remaining optional steps
+  by @relf in <https://github.com/relf/EGObox/pull/601>
+* Thompson Sampling infill strategy: `InfillStrategy::TS` (Python `InfillStrategy.TS`), exact on a discrete
+  candidate set. At each iteration, joint samples of the surrogates posterior are drawn on a candidate set (a LHS of
+  the domain completed with points around the best point, `ThompsonSampling::candidates`, `min(100 * nx, 1000)` by
+  default), the minimizer of each sample being a candidate point. The posterior covariance is factorized once per
+  iteration, samples are drawn from the optimizer random generator (reproducible given the seed, consistent with
+  hot start), `ThompsonSampling::draws` per iteration (`max(10, 4 * batch)` by default), without replacement
+  (a candidate is selected once, candidates duplicating evaluated points are not selected) so that batches are full.
+  The batch points (`QEiConfig::batch`) are selected from these candidates in draw order, one per cluster first.
+  Constraint surrogates are sampled as well (SCBO rule: best objective sample among the points feasible for the
+  constraint samples, or least total violation, each constraint scaled by its largest predicted magnitude; `Eq` and
+  `Btw` specifications sampled once), points violating function constraints are removed from the candidate set
+  (least violation when none satisfies them). Mixed-integer candidates are projected on discrete values. Requires single-cluster surrogates, not supported with TREGO, CoEGO, `cstr_infill`, feasible infill
+  strategies, the Viability failsafe strategy, the GP variance portfolio nor several objectives other than ParEGO
+  (`InvalidConfigError`, Python `ValueError`). Settings other than the default ones are given with
+  `EgorConfig::infill_criterion(Box::new(ThompsonSampling::default().draws(n).candidates(m)))`: they are saved
+  with the criterion, the configuration layout of hot start checkpoints is unchanged.
+  Breaking change (`egobox-ego`): new `InfillStrategy` variant
+  by @relf in <https://github.com/relf/EGObox/pull/584>
+* L-BFGS-B optimizer of GP hyperparameters: `ThetaOptimizer::Lbfgsb` (Python `ThetaOptimizer.LBFGSB`) maximizes
+  the likelihood wrt theta, and the noise ratio when estimated, with the L-BFGS-B solver of basin and the analytic
+  gradient of the likelihood (squared exponential, absolute exponential and Matern kernels). Opt-in, COBYLA remains
+  the default: `GpParams::theta_optimizer`, `GpMixtureParams::theta_optimizer`, `GpConfig::theta_optimizer`, Python
+  `GpConfig(theta_optimizer=...)` and `GpMix(theta_optimizer=...)`. L-BFGS-B gets half of the COBYLA evaluations
+  budget, an evaluation also computing the gradient, and steps of at most half a decade per hyperparameter: it
+  trains in about the COBYLA time and reaches a likelihood at least as high on the `theta_optimizer` bench. Sparse
+  GPs keep COBYLA. The optimizer is saved with GP models and in hot start checkpoints
+  by @relf in <https://github.com/relf/EGObox/pull/580>
+* L-BFGS-B infill optimizer: `InfillOptimizer::Lbfgsb` (Python `InfillOptimizer.LBFGSB`) optimizes the infill
+  criterion with the L-BFGS-B solver of basin and the analytic gradient of the criterion. Opt-in, handling bound
+  constraints only: with constraints, it requires the constrained infill criterion (`cstr_infill`) where constraint
+  surrogates are taken into account through the probability of feasibility. Configurations with function
+  constraints, the `Viability` failsafe strategy or with constraints but without `cstr_infill` are rejected
+  (`InvalidConfigError`, Python `ValueError`).
+  The TREGO local posterior mean search, which handles constraint surrogates as optimizer constraints, uses SLSQP
+  instead. Breaking change (`egobox-ego` 0.45.0): new `InfillOptimizer` variant
+  by @relf in <https://github.com/relf/EGObox/pull/582>
+* GP variance portfolio (`use_gp_var_portfolio` runtime flag): points are selected from the portfolio by clustering
+  them in the unit hypercube with a DBSCAN tolerance adapted to their spreading (1.1 times the median nearest
+  neighbor distance, within [0.15, 0.45]) instead of `sqrt(dim)` in the original space, which mostly gave one
+  cluster. Isolated points are kept, each cluster is represented by its point of best infill value, and at most
+  the 3 best points are added per iteration
+  by @relf in <https://github.com/relf/EGObox/pull/583>
+* GP variance portfolio: with the `Imputation` failsafe strategy, points are selected from the portfolio among
+  the points found by the infill optimizations instead of the imputed failed points of the initial DOE
+  by @relf in <https://github.com/relf/EGObox/pull/584>
+* Mixed-integer optimization: points to evaluate are projected on discrete values before being added, so that a
+  discrete configuration already evaluated, or selected twice in a batch, is not evaluated again (all infill
+  strategies, TREGO local steps). It happened with WB2/WB2S, whose mean term does not vanish at evaluated points,
+  and with the GP variance portfolio, whose members are also made distinct before being selected
+  by @relf in <https://github.com/relf/EGObox/pull/584>
+* Mixture of experts with a single cluster and smooth recombination (Egor's default): the gradients of the
+  predicted values and variances are no longer NaN away from the training points. The derivative of the constant
+  cluster probability was computed from the gaussian mixture densities, which underflow there (0/0), e.g. with
+  fewer training points than dimensions, giving NaN gradients to the infill criterion optimizer
+  by @relf in <https://github.com/relf/EGObox/pull/594>
+* Binary GP model files (`.bin`, `save()`, Python `Gpx.save()`, `Egor` GP files, `gpx fit`) are encoded with
+  postcard, as Basin checkpoints, instead of the unmaintained bincode. Breaking change (`egobox-moe` 0.39.0,
+  `egobox-ego` 0.45.0): `MoeError` and `EgoError` `SaveBinaryError` and `LoadBinaryError` hold a `postcard::Error`
+  by @relf in <https://github.com/relf/EGObox/pull/581>
+* `blas` feature confined to `egobox-gp` linear algebra by @relf in <https://github.com/relf/EGObox/pull/577>:
   * Fix: `blas` on `egobox-moe` and `egobox-ego` did not enable it on `egobox-gp`, so GP training used the pure
     Rust backend unless `egobox-gp/blas` was also requested; it is now forwarded
   * Breaking change (`egobox-moe` 0.39.0): `MoeError::LinalgBlasError` is removed, the Gaussian mixture uses
     `linfa-linalg` with either backend. GP LAPACK errors are reported as `MoeError::GpError`
   * `egobox-moe` and `egobox-ego` no longer depend on `ndarray-linalg`
+* Cargo manifests: unused dependencies removed (`env_logger` and `ndarray-npy` in `egobox-moe`, `typetag` in
+  `egobox-gp`, `argmin_testfunctions` in the Python bindings), `clap` (`egobox-ego` examples) and `ndarray-npy`
+  (`egobox-gp` tests and benches) moved to dev-dependencies, unused `workspace.package` fields and the `homepage`
+  fields redundant with `repository` removed.
+  Breaking change (`egobox-gp`): the implicit `typetag` feature is removed (no effect, `typetag` was not used)
+  by @relf in <https://github.com/relf/EGObox/pull/585>
+* Update dependencies: `linfa` 0.9 (`linfa-pls`, `linfa-clustering`), PyO3 0.30 and `numpy` 0.30, `basin` 3.5.
+  `ndarray` stays at 0.16
+  by @relf in <https://github.com/relf/EGObox/pull/581>
 
 ## Version 1.1.0 - 19/11/2026
 
@@ -426,12 +596,12 @@ Implementation details:
 ## Version 0.34.0 - 17/11/2025
 
 * **Breaking changes**:
-  * Add Egor configuration validation by @relf in <https://github.com/relf/egobox/pull/335>
-  * Use Logarithm of Expected Improvement (LogEI) as the default infill strategy by @relf in <https://github.com/relf/egobox/pull/336>
-  * Enable middle points picker heuristic by @relf in <https://github.com/relf/egobox/pull/334>
-  * Add new surrogate API functions to optimize GP usage in Egor optimizer by @relf in <https://github.com/relf/egobox/pull/332>
-* Add Egor examples on rosenbrock, michalewicz and ackley test functions by @relf in <https://github.com/relf/egobox/pull/325>
-* Parallelize distance calculations and eliminate allocations in hot paths by @Copilot in <https://github.com/relf/egobox/pull/328>
+  * Add Egor configuration validation by @relf in <https://github.com/relf/EGObox/pull/335>
+  * Use Logarithm of Expected Improvement (LogEI) as the default infill strategy by @relf in <https://github.com/relf/EGObox/pull/336>
+  * Enable middle points picker heuristic by @relf in <https://github.com/relf/EGObox/pull/334>
+  * Add new surrogate API functions to optimize GP usage in Egor optimizer by @relf in <https://github.com/relf/EGObox/pull/332>
+* Add Egor examples on rosenbrock, michalewicz and ackley test functions by @relf in <https://github.com/relf/EGObox/pull/325>
+* Parallelize distance calculations and eliminate allocations in hot paths by @Copilot in <https://github.com/relf/EGObox/pull/328>
 
 ## Version 0.33.0 - 11/10/2025
 
@@ -444,35 +614,35 @@ Reliability Engineering & System Safety, 247, 110094.
 
 This release removes experimental or deprecated features so **breaking changes** below:
 
-* Remove experimental GBNM internal optimizer by @relf in <https://github.com/relf/egobox/pull/285>
-* GP/SGP 'predict()' and 'predict_var()' return a one-dimensional array by @relf in <https://github.com/relf/egobox/pull/286>
-* Remove deprecated features by @relf in <https://github.com/relf/egobox/pull/287>
+* Remove experimental GBNM internal optimizer by @relf in <https://github.com/relf/EGObox/pull/285>
+* GP/SGP 'predict()' and 'predict_var()' return a one-dimensional array by @relf in <https://github.com/relf/EGObox/pull/286>
+* Remove deprecated features by @relf in <https://github.com/relf/EGObox/pull/287>
 
 ## Version 0.31.0 - 11/07/2025
 
-* Improve `LogEI` criterion computation by @relf in <https://github.com/relf/egobox/pull/281> and <https://github.com/relf/egobox/pull/283>
-* Improve hyperparameters theta bounds handling by @relf in <https://github.com/relf/egobox/pull/272>
-* Implement `LogCEI` criterion by @relf in <https://github.com/relf/egobox/pull/284>
+* Improve `LogEI` criterion computation by @relf in <https://github.com/relf/EGObox/pull/281> and <https://github.com/relf/EGObox/pull/283>
+* Improve hyperparameters theta bounds handling by @relf in <https://github.com/relf/EGObox/pull/272>
+* Implement `LogCEI` criterion by @relf in <https://github.com/relf/EGObox/pull/284>
 
 ## Version 0.30.0 - 27/06/2025
 
-* Refactor GP configuration from Egor optimizer by @relf in <https://github.com/relf/egobox/pull/273>
-* Improve Egor Python API: `to_specs` is now useless and deprecated by @relf in <https://github.com/relf/egobox/pull/282>
-* Add new optim multistart strategy based on picking points in-between training points by @relf in <https://github.com/relf/egobox/pull/279>
-* Add pyi file generation using pyo3-stub-gen by @relf in <https://github.com/relf/egobox/pull/276>
-* Fix MoE (hard) gradients, py source dir and theta init by @relf in <https://github.com/relf/egobox/pull/278>
-* Add link to an [example](<https://github.com/relf/egobox/tree/master/doc#solve-an-analytical-mdo-problem-with-a-hidden-optimum>) of EGObox optimizer usage (MDO course 2025) by @jomorlier in <https://github.com/relf/egobox/pull/280>
+* Refactor GP configuration from Egor optimizer by @relf in <https://github.com/relf/EGObox/pull/273>
+* Improve Egor Python API: `to_specs` is now useless and deprecated by @relf in <https://github.com/relf/EGObox/pull/282>
+* Add new optim multistart strategy based on picking points in-between training points by @relf in <https://github.com/relf/EGObox/pull/279>
+* Add pyi file generation using pyo3-stub-gen by @relf in <https://github.com/relf/EGObox/pull/276>
+* Fix MoE (hard) gradients, py source dir and theta init by @relf in <https://github.com/relf/EGObox/pull/278>
+* Add link to an [example](<https://github.com/relf/EGObox/tree/master/doc#solve-an-analytical-mdo-problem-with-a-hidden-optimum>) of EGObox optimizer usage (MDO course 2025) by @jomorlier in <https://github.com/relf/EGObox/pull/280>
 
 ## Version 0.29.0 - 14/05/2025
 
-* Add experimental Global Bounded Nelder-Mead infill criterion optimizer  by @relf in <https://github.com/relf/egobox/pull/264>
-* Add Rust simple examples by @relf in <https://github.com/relf/egobox/pull/266>
-* Adjust bounds for GP/SGP theta hyperparameters optimization by @relf in <https://github.com/relf/egobox/pull/258>
-* Make GP max nb of likelihood evaluations in hyperparameter optimization configurable by @relf in <https://github.com/relf/egobox/pull/262>
-* Make CoEGO activity matrix more balanced by @relf in <https://github.com/relf/egobox/pull/265>
-* Fix MOE smooth derivatives test which fails from time to time by @relf in <https://github.com/relf/egobox/pull/260>
-* Refactor infill criterion optimization by @relf in <https://github.com/relf/egobox/pull/259>
-* Remove last resort LHS optimization by @relf in <https://github.com/relf/egobox/pull/261>
+* Add experimental Global Bounded Nelder-Mead infill criterion optimizer  by @relf in <https://github.com/relf/EGObox/pull/264>
+* Add Rust simple examples by @relf in <https://github.com/relf/EGObox/pull/266>
+* Adjust bounds for GP/SGP theta hyperparameters optimization by @relf in <https://github.com/relf/EGObox/pull/258>
+* Make GP max nb of likelihood evaluations in hyperparameter optimization configurable by @relf in <https://github.com/relf/EGObox/pull/262>
+* Make CoEGO activity matrix more balanced by @relf in <https://github.com/relf/EGObox/pull/265>
+* Fix MOE smooth derivatives test which fails from time to time by @relf in <https://github.com/relf/EGObox/pull/260>
+* Refactor infill criterion optimization by @relf in <https://github.com/relf/EGObox/pull/259>
+* Remove last resort LHS optimization by @relf in <https://github.com/relf/EGObox/pull/261>
 
 ## Version 0.28.0 - 17/04/2025
 
@@ -483,112 +653,112 @@ This release contains an implementation of the CoEGO [1] algorithm in a CCBO [2]
 
 See also some breaking changes description in optimizer options in PR #253
 
-* CoEGO implementation and refactoring by @relf in <https://github.com/relf/egobox/pull/253>
-* Prepare release 0.28.0 by @relf in <https://github.com/relf/egobox/pull/254>
+* CoEGO implementation and refactoring by @relf in <https://github.com/relf/EGObox/pull/253>
+* Prepare release 0.28.0 by @relf in <https://github.com/relf/EGObox/pull/254>
 
 ## Version 0.27.0 - 13/03/2025
 
 * `ego`:
-  * Implement upper trusted bound criterion for constraint handling by @relf in <https://github.com/relf/egobox/pull/245>
-  * Implement constrained infill criterion by @relf in <https://github.com/relf/egobox/pull/246>
-* `moe`: Relax number of points required wrt regression spec by @relf in <https://github.com/relf/egobox/pull/244>
+  * Implement upper trusted bound criterion for constraint handling by @relf in <https://github.com/relf/EGObox/pull/245>
+  * Implement constrained infill criterion by @relf in <https://github.com/relf/EGObox/pull/246>
+* `moe`: Relax number of points required wrt regression spec by @relf in <https://github.com/relf/EGObox/pull/244>
 
 ## Version 0.26.0 - 14/02/2025
 
-* `ego`: Manage constraints as functions by @relf in <https://github.com/relf/egobox/pull/242>
+* `ego`: Manage constraints as functions by @relf in <https://github.com/relf/EGObox/pull/242>
 
 ## Version 0.25.0 - 19/12/2024
 
-* `gp`: **Breaking change** - Change GP training Rust API to use one dimensional array by @relf in <https://github.com/relf/egobox/pull/222>
-* `doe`: Fix optimized LHS ESE algorithm  by @relf in <https://github.com/relf/egobox/pull/219>
-* `egobox::Gpx`: Exception raised if training output data is not one-dimensional by @relf in <https://github.com/relf/egobox/pull/218>
-* `moe`: Refactor `predict_smooth` by @relf in <https://github.com/relf/egobox/pull/221>
-* Update to numpy crate 0.22.1 to fix win32 compilation by @relf in <https://github.com/relf/egobox/pull/216>
+* `gp`: **Breaking change** - Change GP training Rust API to use one dimensional array by @relf in <https://github.com/relf/EGObox/pull/222>
+* `doe`: Fix optimized LHS ESE algorithm  by @relf in <https://github.com/relf/EGObox/pull/219>
+* `egobox::Gpx`: Exception raised if training output data is not one-dimensional by @relf in <https://github.com/relf/EGObox/pull/218>
+* `moe`: Refactor `predict_smooth` by @relf in <https://github.com/relf/EGObox/pull/221>
+* Update to numpy crate 0.22.1 to fix win32 compilation by @relf in <https://github.com/relf/EGObox/pull/216>
 
 ## Version 0.24.0 - 12/11/2024
 
-* `moe`: Save/Load surrogates in binary format by @relf in <https://github.com/relf/egobox/pull/213>
-* Fix badge link by @relf in <https://github.com/relf/egobox/pull/201>
-* Upgrade to PyO3 0.22 by @relf in <https://github.com/relf/egobox/pull/203>
+* `moe`: Save/Load surrogates in binary format by @relf in <https://github.com/relf/EGObox/pull/213>
+* Fix badge link by @relf in <https://github.com/relf/EGObox/pull/201>
+* Upgrade to PyO3 0.22 by @relf in <https://github.com/relf/EGObox/pull/203>
 
 ## Version 0.23.0 - 01/10/2024
 
-* Add EGObox logo by @relf in <https://github.com/relf/egobox/pull/193>
-* `gp`: Add training infos getters at Python level by @relf in <https://github.com/relf/egobox/pull/196>
+* Add EGObox logo by @relf in <https://github.com/relf/EGObox/pull/193>
+* `gp`: Add training infos getters at Python level by @relf in <https://github.com/relf/EGObox/pull/196>
 * `ego`:
-  * Add checkpointing and hot start by @relf in <https://github.com/relf/egobox/pull/197>
-  * Do not activate TREGO by default by @relf in <https://github.com/relf/egobox/pull/198>
-  * Improve hot start API by @relf in <https://github.com/relf/egobox/pull/199>
+  * Add checkpointing and hot start by @relf in <https://github.com/relf/EGObox/pull/197>
+  * Do not activate TREGO by default by @relf in <https://github.com/relf/EGObox/pull/198>
+  * Improve hot start API by @relf in <https://github.com/relf/EGObox/pull/199>
   
 ## Version 0.22.0 - 04/09/2024
 
 * `ego`:
-  * Save config and optim history by @relf in <https://github.com/relf/egobox/pull/190>
-  * Move the DOE save after the algo the iteration (fixes #182) by @relf in <https://github.com/relf/egobox/pull/185>
-* Maintainance by @relf in <https://github.com/relf/egobox/pull/183>
+  * Save config and optim history by @relf in <https://github.com/relf/EGObox/pull/190>
+  * Move the DOE save after the algo the iteration (fixes #182) by @relf in <https://github.com/relf/EGObox/pull/185>
+* Maintainance by @relf in <https://github.com/relf/EGObox/pull/183>
 
 ## Version 0.21.1 - 31/07/2024
 
-* `gp`: Fix variance gradient computation by @relf in <https://github.com/relf/egobox/pull/177>
+* `gp`: Fix variance gradient computation by @relf in <https://github.com/relf/EGObox/pull/177>
 
 ## Version 0.21.0 - 09/07/2024
 
 * `ego`:
-  * Implement [TREGO algorithm](https://arxiv.org/abs/2101.06808) by @relf in <https://github.com/relf/egobox/pull/173>
-  * Fix added point count in TREGO local step by @relf in <https://github.com/relf/egobox/pull/174>
-  * Fix WB2S criteria scaling factor and fmin computation by @relf in <https://github.com/relf/egobox/pull/175>
-* Prepare release 0.21 by @relf in <https://github.com/relf/egobox/pull/176>
+  * Implement [TREGO algorithm](https://arxiv.org/abs/2101.06808) by @relf in <https://github.com/relf/EGObox/pull/173>
+  * Fix added point count in TREGO local step by @relf in <https://github.com/relf/EGObox/pull/174>
+  * Fix WB2S criteria scaling factor and fmin computation by @relf in <https://github.com/relf/EGObox/pull/175>
+* Prepare release 0.21 by @relf in <https://github.com/relf/EGObox/pull/176>
 
 ## Version 0.20.0 - 25/06/2024
 
 * `gp`:
-  * Save original parameters in trained `gp` models  by @relf in <https://github.com/relf/egobox/pull/166>
-  * Implement cross validation metric for surrogates by @relf in <https://github.com/relf/egobox/pull/167>
+  * Save original parameters in trained `gp` models  by @relf in <https://github.com/relf/EGObox/pull/166>
+  * Implement cross validation metric for surrogates by @relf in <https://github.com/relf/EGObox/pull/167>
 * `ego`:
-  * Make `n_optmod` option available in Python by @relf in <https://github.com/relf/egobox/pull/161>
-  * Better `Egor` solver state handling by @relf in <https://github.com/relf/egobox/pull/168>
-  * Refactor `ego` module by @relf in <https://github.com/relf/egobox/pull/169>
-* Add dependabot cargo ecosystem check by @relf in <https://github.com/relf/egobox/pull/163>
+  * Make `n_optmod` option available in Python by @relf in <https://github.com/relf/EGObox/pull/161>
+  * Better `Egor` solver state handling by @relf in <https://github.com/relf/EGObox/pull/168>
+  * Refactor `ego` module by @relf in <https://github.com/relf/EGObox/pull/169>
+* Add dependabot cargo ecosystem check by @relf in <https://github.com/relf/EGObox/pull/163>
 
 ## Version 0.19.0 - 15/05/2024
 
 * `ego`:
-  * Allow to reuse surrogate trainings (reuse previous hyperparameters) from a previous iteration by @relf in <https://github.com/relf/egobox/pull/157>
-  * Fix hot start mechanism due to bad loaded DOE exploitation by @relf in <https://github.com/relf/egobox/pull/156>
-  * Adjust log messages by @relf in <https://github.com/relf/egobox/pull/158>
-  * Log Egor configuration by @relf in <https://github.com/relf/egobox/pull/159>
+  * Allow to reuse surrogate trainings (reuse previous hyperparameters) from a previous iteration by @relf in <https://github.com/relf/EGObox/pull/157>
+  * Fix hot start mechanism due to bad loaded DOE exploitation by @relf in <https://github.com/relf/EGObox/pull/156>
+  * Adjust log messages by @relf in <https://github.com/relf/EGObox/pull/158>
+  * Log Egor configuration by @relf in <https://github.com/relf/EGObox/pull/159>
 * `gp`:
-  * Allow fixed hyperparameters theta for GP and Sparse GP by @relf in <https://github.com/relf/egobox/pull/155>
+  * Allow fixed hyperparameters theta for GP and Sparse GP by @relf in <https://github.com/relf/EGObox/pull/155>
 * `egobox`:
-  * Upgrade to pyo3 0.21 by @relf in <https://github.com/relf/egobox/pull/152>
-  * Upgrade dependencies by @relf in <https://github.com/relf/egobox/pull/153>
+  * Upgrade to pyo3 0.21 by @relf in <https://github.com/relf/EGObox/pull/152>
+  * Upgrade dependencies by @relf in <https://github.com/relf/EGObox/pull/153>
 
 ## Version 0.18.1 - 10/04/2024
 
-* Fix GP mixture with kpls option on Griewank test function by @relf in <https://github.com/relf/egobox/pull/150>
+* Fix GP mixture with kpls option on Griewank test function by @relf in <https://github.com/relf/EGObox/pull/150>
 
 ## Version 0.18.0 - 08/04/2024
 
-* [Breaking changes] `gp`, `moe`, `egobox` (Python): Rename `predict_derivatives()` as `predict_gradients()` by @relf in <https://github.com/relf/egobox/pull/148>
+* [Breaking changes] `gp`, `moe`, `egobox` (Python): Rename `predict_derivatives()` as `predict_gradients()` by @relf in <https://github.com/relf/EGObox/pull/148>
 
 ## Version 0.17.0 - 04/04/2024
 
-* [Breaking changes] `gp` API renaming by @relf in <https://github.com/relf/egobox/pull/145>
+* [Breaking changes] `gp` API renaming by @relf in <https://github.com/relf/EGObox/pull/145>
   * `predict_values()` is renamed `predict()`
   * `predict_variances()` is renamed `predict_var()`
   * `predict_variance_derivatives()` is renamed `predict_var_derivatives()`
    Derivatives predictions (`predict_derivatives()` and `predict_var_derivatives()`) are made available in Python.
-* Refactor Mixture of Experts by @relf in <https://github.com/relf/egobox/pull/146>
+* Refactor Mixture of Experts by @relf in <https://github.com/relf/EGObox/pull/146>
   Factorize code between full GP and sparse GP implementations
 
 ## Version 0.16.0 - 07/03/2024
 
-* Add `Gpx` accessors by @relf in <https://github.com/relf/egobox/pull/140>
-* Fix `LHS` maximin bug by @relf in <https://github.com/relf/egobox/pull/141>
-* `doe`: Improve classic, centered and maximin LHS performances by @relf in <https://github.com/relf/egobox/pull/138>
-* `doe`: Improve optimized LHS performances (1.25x speedup) by @relf in <https://github.com/relf/egobox/pull/136>
-* Rework (mostly internal) API to avoid awkward &Option by @relf in <https://github.com/relf/egobox/pull/134>
-* Add Python bindings for all LHS flavours by @relf in <https://github.com/relf/egobox/pull/135>
+* Add `Gpx` accessors by @relf in <https://github.com/relf/EGObox/pull/140>
+* Fix `LHS` maximin bug by @relf in <https://github.com/relf/EGObox/pull/141>
+* `doe`: Improve classic, centered and maximin LHS performances by @relf in <https://github.com/relf/EGObox/pull/138>
+* `doe`: Improve optimized LHS performances (1.25x speedup) by @relf in <https://github.com/relf/EGObox/pull/136>
+* Rework (mostly internal) API to avoid awkward &Option by @relf in <https://github.com/relf/EGObox/pull/134>
+* Add Python bindings for all LHS flavours by @relf in <https://github.com/relf/EGObox/pull/135>
 
 ## Version 0.15.0 - 02/01/2024
 
@@ -622,21 +792,21 @@ A few API breaking changes:
 
 ## Version 0.12.0 - 10/11/2023
 
-* `gp` uses pure Rust COBYLA by @relf in <https://github.com/relf/egobox/pull/110,https://github.com/relf/egobox/pull/113>
-* `ego` as pure Rust implementation (`nlopt` is now optional) by @relf in <https://github.com/relf/egobox/pull/112>
-* `egobox` Python module: Simplify mixed-integer type declaration by @relf in <https://github.com/relf/egobox/pull/115>
-* Upgrade dependencies by @relf in <https://github.com/relf/egobox/pull/114>
-* Upgrade edition 2021 by @relf in <https://github.com/relf/egobox/pull/109>
-* CI maintainance by @relf in <https://github.com/relf/egobox/pull/111>
-* Bump actions/checkout from 2 to 4 by @dependabot in <https://github.com/relf/egobox/pull/107>
-* Bump actions/setup-python from 2 to 4 by @dependabot in <https://github.com/relf/egobox/pull/108>
+* `gp` uses pure Rust COBYLA by @relf in <https://github.com/relf/EGObox/pull/110,https://github.com/relf/EGObox/pull/113>
+* `ego` as pure Rust implementation (`nlopt` is now optional) by @relf in <https://github.com/relf/EGObox/pull/112>
+* `egobox` Python module: Simplify mixed-integer type declaration by @relf in <https://github.com/relf/EGObox/pull/115>
+* Upgrade dependencies by @relf in <https://github.com/relf/EGObox/pull/114>
+* Upgrade edition 2021 by @relf in <https://github.com/relf/EGObox/pull/109>
+* CI maintainance by @relf in <https://github.com/relf/EGObox/pull/111>
+* Bump actions/checkout from 2 to 4 by @dependabot in <https://github.com/relf/EGObox/pull/107>
+* Bump actions/setup-python from 2 to 4 by @dependabot in <https://github.com/relf/EGObox/pull/108>
 
 ## Version 0.11.0 - 20/09/2023
 
-* Automate Python package build and upload on Pypi from Github CI by @relf in <https://github.com/relf/egobox/pull/104>
+* Automate Python package build and upload on Pypi from Github CI by @relf in <https://github.com/relf/EGObox/pull/104>
 * Fix FullFactorial when asked nb iof samples is small wrt x dimension
-by @relf in <https://github.com/relf/egobox/pull/105>
-* Make mixed-integer sampling methods available in Python by @relf in <https://github.com/relf/egobox/pull/106>
+by @relf in <https://github.com/relf/EGObox/pull/105>
+* Make mixed-integer sampling methods available in Python by @relf in <https://github.com/relf/EGObox/pull/106>
 
 ## Version 0.10.0 - 22/06/2023
 
@@ -701,7 +871,7 @@ by @relf in <https://github.com/relf/egobox/pull/105>
 * `ego`:
   * Refactor `Egor` using [`argmin 0.7.0` solver framework](http://argmin-rs.org) `EgorSolver` can be used with `argmin::Executor` and benefit from observers and checkpointing features (#67)
   * `Egor` use kriging setting by default (i.e. one cluster with constant mean and squared exponential correlation model)
-* Add [notebook on Manuau Loa CO2 example](https://github.com/relf/egobox/blob/master/notebooks/Gpx_MaunaLoaCO2.ipynb) to show `GpMix`/`Gpx` surrogate model usage (#62)
+* Add [notebook on Manuau Loa CO2 example](https://github.com/relf/EGObox/blob/master/notebooks/Gpx_MaunaLoaCO2.ipynb) to show `GpMix`/`Gpx` surrogate model usage (#62)
 * Use xoshiro instead of isaac random generator (#63)
 * Upgrade `ndarray 0.15`, `linfa 0.6.1`, `PyO3 0.17` (#57, #64)
 

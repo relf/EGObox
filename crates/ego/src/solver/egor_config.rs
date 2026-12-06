@@ -57,12 +57,12 @@
 
 use crate::utils::{EGOR_USE_GP_VAR_PORTFOLIO, EGOR_USE_STATE_RECORDING};
 use crate::{HotStartMode, MooConfig, criteria::*, errors::Result, types::*};
-use egobox_gp::{ParamTuning, ThetaTuning};
-use egobox_moe::NbClusters;
+use egobox_gp::{ParamTuning, ThetaOptimizer, ThetaTuning};
 use egobox_moe::Recombination;
 use egobox_moe::{CorrelationSpec, RegressionSpec};
+use egobox_moe::{DesignSpace, NbClusters, to_continuous_space, to_discrete_space};
 use ndarray::Array1;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayBase, ArrayView2, Data, Ix2};
 use ndarray_rand::rand::SeedableRng;
 use rand_xoshiro::Xoshiro256Plus;
 
@@ -101,6 +101,9 @@ pub struct GpConfig {
     /// and constraints values (no noise by default)
     #[serde(default = "no_noise_ratio")]
     pub(crate) noise_ratio: ParamTuning<f64>,
+    /// Optimizer of GP hyperparameters (COBYLA by default, also for configurations saved without it)
+    #[serde(default)]
+    pub(crate) theta_optimizer: ThetaOptimizer,
 }
 
 /// Default noise ratio tuning: no noise, GP models interpolate function values
@@ -120,6 +123,7 @@ impl Default for GpConfig {
             n_start: EGO_GP_OPTIM_N_START,
             max_eval: EGO_GP_OPTIM_MAX_EVAL,
             noise_ratio: no_noise_ratio(),
+            theta_optimizer: ThetaOptimizer::default(),
         }
     }
 }
@@ -170,6 +174,8 @@ impl GpConfig {
     }
 
     /// Sets the parameter tuning hint of the autocorrelation model
+    ///
+    /// When theta is optimized, the initial theta is clamped within the bounds.
     pub fn theta_tuning(mut self, theta_tuning: ThetaTuning<f64>) -> Self {
         self.theta_tuning = theta_tuning;
         self
@@ -197,6 +203,16 @@ impl GpConfig {
     /// so that GP models smooth noisy values (see [egobox_gp::GpParams::noise_ratio]).
     pub fn noise_ratio(mut self, noise_ratio: ParamTuning<f64>) -> Self {
         self.noise_ratio = noise_ratio;
+        self
+    }
+
+    /// Sets the optimizer of GP hyperparameters (see [egobox_gp::GpParams::theta_optimizer]):
+    /// gradient-free COBYLA (default) or L-BFGS-B using the analytic gradient of the likelihood.
+    ///
+    /// L-BFGS-B usually reaches a higher likelihood, which does not always give better
+    /// optimization results with few points in high dimension.
+    pub fn theta_optimizer(mut self, theta_optimizer: ThetaOptimizer) -> Self {
+        self.theta_optimizer = theta_optimizer;
         self
     }
 }
@@ -363,15 +379,21 @@ pub struct ValidEgorConfig {
     pub(crate) hot_start: HotStartMode,
     /// List of x types allowing the handling of discrete input variables
     pub(crate) xtypes: Vec<XType>,
+    /// Hierarchical design space, whose variable types are `xtypes`: points are
+    /// corrected (excluded variables at their default value, value constraints
+    /// satisfied) wherever discrete values are cast.
+    ///
+    /// Not serialized, so that hot start checkpoints keep their binary layout:
+    /// it is restored from the running configuration when resuming.
+    #[serde(skip)]
+    pub(crate) design_space: Option<DesignSpace>,
     /// A random generator seed used to get reproductible results.
     pub(crate) seed: Option<u64>,
     /// Constrained infill criterion activation
     pub(crate) cstr_infill: bool,
     /// With `cstr_infill`, only the probability of feasibility drives the infill
-    /// until a feasible point is found.
-    /// Not serialized so that hot start checkpoints keep their layout: a resumed run
-    /// takes it from its own configuration.
-    #[serde(skip)]
+    /// until a feasible point is found (false for configurations saved without it).
+    #[serde(default)]
     pub(crate) feasibility_first: bool,
     /// Constraints criterion
     pub(crate) cstr_strategy: ConstraintStrategy,
@@ -413,6 +435,7 @@ impl Default for ValidEgorConfig {
             warm_start: false,
             hot_start: HotStartMode::Disabled,
             xtypes: vec![],
+            design_space: None,
             seed: None,
             cstr_infill: false,
             feasibility_first: false,
@@ -429,9 +452,66 @@ impl Default for ValidEgorConfig {
 }
 
 impl ValidEgorConfig {
-    /// Check whether we are in a discrete optimization context
+    /// Check whether we are in a discrete optimization context: some
+    /// variables are discrete, or a hierarchical design space is set
     pub fn discrete(&self) -> bool {
-        crate::utils::discrete(&self.xtypes)
+        egobox_moe::discrete(&self.xtypes) || self.design_space.is_some()
+    }
+
+    /// Points of the internal continuous (unfolded) space projected on valid
+    /// values, in that same space: discrete values cast and, with a design
+    /// space, excluded variables at their default value and value constraints
+    /// satisfied. Unchanged for continuous problems.
+    pub(crate) fn projected(&self, x: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Array2<f64> {
+        match &self.design_space {
+            Some(ds) => {
+                ds.correct_get_included_unfolded(x)
+                    .expect("points of the internal space are corrected")
+                    .0
+            }
+            None if self.discrete() => {
+                to_continuous_space(&self.xtypes, &to_discrete_space(&self.xtypes, x))
+            }
+            None => x.to_owned(),
+        }
+    }
+
+    /// Points of the internal space as the objective and constraint functions
+    /// expect them: projected (see [`projected`](Self::projected)), then
+    /// folded, with one column per variable
+    pub(crate) fn to_user_space(&self, x: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Array2<f64> {
+        match &self.design_space {
+            Some(_) => to_discrete_space(&self.xtypes, &self.projected(x)),
+            None if self.discrete() => to_discrete_space(&self.xtypes, x),
+            None => x.to_owned(),
+        }
+    }
+
+    /// With a design space, corrects a point of the internal space in place
+    /// and returns the internal columns of its excluded variables, along
+    /// which values are fixed and gradients are zero. Without one, does
+    /// nothing and returns no column.
+    pub(crate) fn correct_point(&self, x: &mut [f64]) -> Vec<usize> {
+        let Some(ds) = &self.design_space else {
+            return vec![];
+        };
+        let (xcorr, included) = ds
+            .correct_get_included_unfolded(&ArrayView2::from_shape((1, x.len()), &*x).unwrap())
+            .expect("points of the internal space are corrected");
+        x.iter_mut().zip(&xcorr).for_each(|(xi, &v)| *xi = v);
+        let mut excluded = vec![];
+        let mut start = 0;
+        for (i, xtype) in self.xtypes.iter().enumerate() {
+            let width = match xtype {
+                XType::Enum(n) => *n,
+                _ => 1,
+            };
+            if !included[[0, i]] {
+                excluded.extend(start..start + width);
+            }
+            start += width;
+        }
+        excluded
     }
 
     /// Returns the number of internal `<= 0` constraints after expanding `cstr_specs`.
@@ -457,6 +537,54 @@ impl ValidEgorConfig {
             .strategy
             .clone()
             .unwrap_or_else(|| crate::moo::config::default_strategy(self.n_obj))
+    }
+
+    /// Check the configuration options compatible with Thompson Sampling infill strategy
+    fn check_thompson_sampling(&self) -> Result<()> {
+        let unsupported = if self.is_per_objective() {
+            Some(format!(
+                "several objectives with {:?} (TS only applies to one objective or ParEGO)",
+                self.moo_strategy()
+            ))
+        } else if self.gp.n_clusters != NbClusters::fixed(1) {
+            // the joint posterior is only available with one GP expert
+            Some(format!(
+                "{:?} clusters (single-cluster surrogates required)",
+                self.gp.n_clusters
+            ))
+        } else if self.iteration_strategy.name() == "TREGO" {
+            Some("TREGO iteration strategy".to_string())
+        } else if self.activity_strategy.is_cooperative() {
+            Some("CoEGO".to_string())
+        } else if self.cstr_infill {
+            // constraint surrogates are sampled (SCBO), not weighting the criterion
+            Some("constrained infill criterion (cstr_infill)".to_string())
+        } else if self.failsafe_strategy == FailsafeStrategy::Viability {
+            Some("Viability failsafe strategy".to_string())
+        } else if self.feasibility_infill.is_enabled() {
+            Some(format!(
+                "{:?} feasible infill strategy",
+                self.feasibility_infill
+            ))
+        } else if self.runtime_flags.use_gp_var_portfolio {
+            Some("GP variance portfolio".to_string())
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.n_draws(self.qei_config.batch) < self.qei_config.batch.max(1)
+        {
+            Some(format!(
+                "{} draws for a batch of {} points (draws >= batch required)",
+                ts.n_draws(self.qei_config.batch),
+                self.qei_config.batch
+            ))
+        } else {
+            None
+        };
+        match unsupported {
+            Some(feature) => Err(crate::EgoError::InvalidConfigError(format!(
+                "EgorConfig invalid: {feature} is not supported with Thompson Sampling (TS) infill strategy"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Whether several objectives are scalarized into one surrogate (ParEGO)
@@ -663,11 +791,16 @@ impl EgorConfig {
             InfillStrategy::LogEI => Box::new(LOG_EI),
             InfillStrategy::WB2 => Box::new(WB2),
             InfillStrategy::WB2S => Box::new(WB2S),
+            InfillStrategy::TS => Box::new(TS),
         };
         self
     }
 
     /// Sets the infill optimizer
+    ///
+    /// [`InfillOptimizer::Lbfgsb`] handles bound constraints only: with constraints, it requires
+    /// the constrained infill criterion (see [`EgorConfig::cstr_infill`]). It is not compatible
+    /// with function constraints nor with [`FailsafeStrategy::Viability`].
     pub fn infill_optimizer(mut self, optimizer: InfillOptimizer) -> Self {
         self.0.infill_optimizer = optimizer;
         self
@@ -725,6 +858,15 @@ impl EgorConfig {
     /// Define design space with given x types
     pub fn xtypes(mut self, xtypes: &[XType]) -> Self {
         self.0.xtypes = xtypes.into();
+        self
+    }
+
+    /// Define a hierarchical design space, along with its x types
+    pub(crate) fn design_space(mut self, design_space: Option<DesignSpace>) -> Self {
+        if let Some(ds) = &design_space {
+            self.0.xtypes = ds.xtypes().to_vec();
+        }
+        self.0.design_space = design_space;
         self
     }
 
@@ -813,6 +955,10 @@ impl EgorConfig {
     }
 
     /// Activate constrained infill criterion
+    ///
+    /// The infill criterion is weighted by the probability of feasibility of the constraint
+    /// surrogates which are then not handled by the infill optimizer, allowing the use of
+    /// [`InfillOptimizer::Lbfgsb`].
     pub fn cstr_infill(mut self, activated: bool) -> Self {
         self.0.cstr_infill = activated;
         self
@@ -930,6 +1076,29 @@ impl EgorConfig {
             )));
         }
 
+        // Initial theta and its bounds: one value, or one per input of the GP models
+        // (the columns of the continuous relaxation) or per PLS component
+        if !config.xtypes.is_empty() {
+            let dim = config
+                .gp
+                .kpls_dim
+                .unwrap_or_else(|| egobox_moe::as_continuous_limits::<f64>(&config.xtypes).nrows());
+            let init = config.gp.theta_tuning.init().len();
+            let bounds = crate::utils::theta_bounds(&config.gp.theta_tuning).len();
+            let expected = if dim == 1 {
+                "1 value".to_string()
+            } else {
+                format!("1 or {dim} values (one per input, or per PLS component with kpls_dim)")
+            };
+            for (what, n) in [("theta init", init), ("theta bounds", bounds)] {
+                if n != 1 && n != dim {
+                    return Err(crate::EgoError::InvalidConfigError(format!(
+                        "EgorConfig invalid: {what} should have {expected}, got {n}"
+                    )));
+                }
+            }
+        }
+
         // Fix theta tuning if n_start is 0
         if config.gp.n_start == 0 {
             log::info!(
@@ -941,6 +1110,37 @@ impl EgorConfig {
                 log::info!("n_start is 0, setting noise ratio value to {init}");
                 config.gp.noise_ratio = ParamTuning::Fixed(init);
             }
+        }
+
+        // CoEGO groups and the configurations of a hierarchical design space both
+        // drive the infill optimization, and are exclusive (see the optional PR 11
+        // of the hierarchical roadmap for combining them)
+        if config.activity_strategy.is_cooperative() && config.design_space.is_some() {
+            return Err(crate::EgoError::InvalidConfigError(
+                "EgorConfig invalid: CoEGO (activity strategy) is not supported with a hierarchical design space"
+                    .to_string(),
+            ));
+        }
+
+        // With a hierarchical design space which has decreed variables, surrogates
+        // use the algebraic kernel when the GP options allow it, otherwise they impute
+        // excluded variables with their default value (see
+        // `MixintGpMixtureParams::design_space`)
+        if config
+            .design_space
+            .as_ref()
+            .is_some_and(DesignSpace::has_decreed)
+            && let Some(option) = egobox_moe::algebraic_kernel_unsupported_option(
+                config.gp.correlation_spec,
+                &config.gp.n_clusters,
+                config.gp.kpls_dim,
+                &egobox_moe::GpType::FullGp,
+            )
+        {
+            log::warn!(
+                "Hierarchical design space with {option}: surrogates impute excluded \
+                 variables instead of using the algebraic kernel"
+            );
         }
 
         // When both CoEGO and KPLS are enabled, KPLS takes priority for GP training
@@ -1042,6 +1242,29 @@ impl EgorConfig {
                 "Feasible infill strategy {:?} is not implemented for LogEI criterion. Consider using EI, WB2 or WB2S instead.",
                 config.feasibility_infill
             )));
+        }
+
+        if config.infill_criterion.thompson_sampling().is_some() {
+            config.check_thompson_sampling()?;
+        }
+
+        // L-BFGS-B handles bound constraints only
+        if config.infill_optimizer == InfillOptimizer::Lbfgsb {
+            if !config.cstr_infill && config.n_internal_cstr() > 0 {
+                return Err(crate::EgoError::InvalidConfigError(
+                    "EgorConfig invalid: L-BFGS-B infill optimizer cannot handle constraint \
+                     surrogates as optimizer constraints: use the constrained infill criterion \
+                     (cstr_infill), or SLSQP or COBYLA"
+                        .to_string(),
+                ));
+            }
+            if config.failsafe_strategy == FailsafeStrategy::Viability {
+                return Err(crate::EgoError::InvalidConfigError(
+                    "EgorConfig invalid: L-BFGS-B infill optimizer cannot handle the viability \
+                     constraint of the Viability failsafe strategy, use SLSQP or COBYLA"
+                        .to_string(),
+                ));
+            }
         }
 
         Ok(config)

@@ -8,7 +8,7 @@ use egobox_gp::correlation_models::{
 };
 #[allow(unused_imports)]
 use egobox_gp::mean_models::{ConstantMean, LinearMean, QuadraticMean};
-use egobox_gp::{Cancellation, GP_COBYLA_MAX_EVAL};
+use egobox_gp::{Cancellation, GP_OPTIM_MAX_EVAL};
 use linfa::{Float, ParamGuard};
 use linfa_clustering::GaussianMixtureModel;
 use ndarray::{Array1, Array2, Array3};
@@ -17,7 +17,7 @@ use rand_xoshiro::Xoshiro256Plus;
 
 use serde::{Deserialize, Serialize};
 
-pub use egobox_gp::{Inducings, ParamTuning, SparseMethod, ThetaTuning};
+pub use egobox_gp::{Inducings, ParamTuning, SparseMethod, ThetaOptimizer, ThetaTuning};
 
 /// Number of clusters specification
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +130,10 @@ pub struct GpMixtureValidParams<F: Float> {
     /// Noise-to-signal ratio tuning of full GP experts (no noise by default)
     #[serde(default = "no_noise_ratio")]
     noise_ratio: ParamTuning<F>,
+    /// Optimizer of the hyperparameters of full GP experts
+    /// (COBYLA by default, also for models saved without it)
+    #[serde(default)]
+    theta_optimizer: ThetaOptimizer,
     /// Gaussian Mixture model used to cluster
     gmm: Option<GaussianMixtureModel<F>>,
     /// GaussianMixture preset
@@ -139,6 +143,14 @@ pub struct GpMixtureValidParams<F: Float> {
     /// Request to stop the training early (run-time hook, not serialized)
     #[serde(skip)]
     cancellation: Cancellation,
+    /// Groups of input columns sharing one theta in full GP experts
+    /// (training option, its effect is saved in the experts)
+    #[serde(skip)]
+    theta_groups: Option<Vec<usize>>,
+    /// Input columns centered but not scaled in full GP experts
+    /// (training option, its effect is saved in the experts)
+    #[serde(skip)]
+    unscaled_columns: Vec<usize>,
 }
 
 impl<F: Float> Default for GpMixtureValidParams<F> {
@@ -152,12 +164,15 @@ impl<F: Float> Default for GpMixtureValidParams<F> {
             theta_tunings: vec![ThetaTuning::default()],
             kpls_dim: None,
             n_start: 10,
-            max_eval: GP_COBYLA_MAX_EVAL,
+            max_eval: GP_OPTIM_MAX_EVAL,
             noise_ratio: no_noise_ratio(),
+            theta_optimizer: ThetaOptimizer::default(),
             gmm: None,
             gmx: None,
             rng: Xoshiro256Plus::from_entropy(),
             cancellation: Cancellation::default(),
+            theta_groups: None,
+            unscaled_columns: vec![],
         }
     }
 }
@@ -218,6 +233,11 @@ impl<F: Float> GpMixtureValidParams<F> {
         &self.noise_ratio
     }
 
+    /// The optimizer of the hyperparameters of full GP experts
+    pub fn theta_optimizer(&self) -> ThetaOptimizer {
+        self.theta_optimizer
+    }
+
     /// An optional gaussian mixture to be fitted to generate multivariate normal
     /// in turns used to cluster
     pub fn gmm(&self) -> Option<&GaussianMixtureModel<F>> {
@@ -237,6 +257,16 @@ impl<F: Float> GpMixtureValidParams<F> {
     /// The request to stop the training early
     pub fn cancellation(&self) -> &Cancellation {
         &self.cancellation
+    }
+
+    /// The groups of input columns sharing one theta in full GP experts
+    pub fn theta_groups(&self) -> Option<&[usize]> {
+        self.theta_groups.as_deref()
+    }
+
+    /// The input columns centered but not scaled in full GP experts
+    pub fn unscaled_columns(&self) -> &[usize] {
+        &self.unscaled_columns
     }
 }
 
@@ -338,11 +368,35 @@ impl<F: Float> GpMixtureParams<F> {
         self
     }
 
+    /// Sets the optimizer of the hyperparameters of full GP experts
+    /// (see [GpParams::theta_optimizer](egobox_gp::GpParams::theta_optimizer)).
+    /// Not used by sparse GP experts which are trained with COBYLA.
+    pub fn theta_optimizer(mut self, theta_optimizer: ThetaOptimizer) -> Self {
+        self.0.theta_optimizer = theta_optimizer;
+        self
+    }
+
     /// Sets a request to stop the training early: once cancelled, the experts training
     /// stops and fails with [`GpError::Interrupted`](egobox_gp::GpError::Interrupted)
     /// (wrapped in [`MoeError::GpError`](crate::MoeError::GpError))
     pub fn cancellation(mut self, cancellation: Cancellation) -> Self {
         self.0.cancellation = cancellation;
+        self
+    }
+
+    /// Sets groups of input columns sharing one theta in full GP experts
+    /// (see [GpParams::theta_groups](egobox_gp::GpParams::theta_groups)).
+    /// Not used by sparse GP experts.
+    pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
+        self.0.theta_groups = groups;
+        self
+    }
+
+    /// Sets input columns centered but not scaled in full GP experts
+    /// (see [GpParams::unscaled_columns](egobox_gp::GpParams::unscaled_columns)).
+    /// Not used by sparse GP experts.
+    pub fn unscaled_columns(mut self, columns: &[usize]) -> Self {
+        self.0.unscaled_columns = columns.to_vec();
         self
     }
 

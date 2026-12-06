@@ -33,10 +33,7 @@ pub(crate) fn scalarized_view(
     rho: f64,
 ) -> Array2<f64> {
     let objs = y_data.slice(s![.., ..n_obj]);
-    let finite: Vec<usize> = (0..objs.nrows())
-        .filter(|&i| objs.row(i).iter().all(|v| v.is_finite()))
-        .collect();
-    let normalization = Normalization::from_rows(&objs, &finite);
+    let normalization = Normalization::from_finite_rows(&objs);
     let mut view = Array2::zeros((y_data.nrows(), 1 + y_data.ncols() - n_obj));
     for (i, mut row) in view.rows_mut().into_iter().enumerate() {
         row[0] = augmented_tchebycheff(&normalization.apply(&objs.row(i)), weights, rho);

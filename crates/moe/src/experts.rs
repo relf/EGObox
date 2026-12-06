@@ -4,11 +4,11 @@
 //! [RegressionSpec] and [CorrelationSpec] of the mixture, using the
 //! cross-validation error of each candidate.
 
+use crate::parameters::GpMixtureValidParams;
 use crate::surrogates::*;
 use crate::types::{CorrelationSpec, RegressionSpec};
 use egobox_gp::{
-    Cancellation, GaussianProcess, Inducings, ParamTuning, SparseGaussianProcess,
-    correlation_models::*, mean_models::*,
+    GaussianProcess, Inducings, SparseGaussianProcess, correlation_models::*, mean_models::*,
 };
 use linfa::Dataset;
 use linfa::dataset::Records;
@@ -149,18 +149,30 @@ pub(crate) fn sgp_expert_params(
     sgp_params!(SquaredExponential, AbsoluteExponential, Matern32, Matern52)
 }
 
+/// Set the options of the mixture which apply to its full GP experts, except
+/// the theta tuning and the hyperparameters optimization budget
+pub(crate) fn configure_full_gp(
+    params: &mut dyn GpSurrogateParams,
+    mixture_params: &GpMixtureValidParams<f64>,
+) {
+    params.kpls_dim(mixture_params.kpls_dim());
+    params.noise_ratio(mixture_params.noise_ratio().clone());
+    params.theta_optimizer(mixture_params.theta_optimizer());
+    params.cancellation(mixture_params.cancellation().clone());
+    params.theta_groups(mixture_params.theta_groups().map(<[usize]>::to_vec));
+    params.unscaled_columns(mixture_params.unscaled_columns());
+}
+
 /// Cross-validation error of the expert (mean of the fold errors) on the dataset.
 ///
 /// The error is infinite when the dataset is too small for the regression model,
 /// or when a fold GP cannot be trained.
 pub(crate) fn cross_validation_error(
     expert: Expert,
-    kpls_dim: Option<usize>,
-    noise_ratio: &ParamTuning<f64>,
+    mixture_params: &GpMixtureValidParams<f64>,
     dataset: &mut Dataset<f64, f64, Ix1>,
-    cancellation: &Cancellation,
 ) -> f64 {
-    if cancellation.is_cancelled() {
+    if mixture_params.cancellation().is_cancelled() {
         return f64::INFINITY; // the expert training will be interrupted anyway
     }
     debug!(
@@ -168,9 +180,7 @@ pub(crate) fn cross_validation_error(
         dataset.nsamples()
     );
     let mut params = gp_expert_params(expert);
-    params.kpls_dim(kpls_dim);
-    params.noise_ratio(noise_ratio.clone());
-    params.cancellation(cancellation.clone());
+    configure_full_gp(&mut *params, mixture_params);
 
     let input_dim = dataset.records().ncols();
     let n_fold = std::cmp::min(dataset.nsamples(), 5);

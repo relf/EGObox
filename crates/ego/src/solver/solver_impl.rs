@@ -2,10 +2,9 @@ use std::marker::PhantomData;
 
 use crate::errors::{EgoError, Result};
 use crate::moo::scalarization::compromise_index;
-use crate::solver::coego;
-use crate::solver::egor_solver::exit_on_training_failure;
+use crate::solver::egor_solver::{exit_on_training_failure, on_training_error};
 use crate::solver::point_selection::SelectionInputs;
-use crate::solver::surrogate_set::{DataClustering, SurrogateSet, ThetaOptimization, TrainSpec};
+use crate::solver::surrogate_set::SurrogateSet;
 use crate::utils::{find_best_result_index_from, is_feasible_at, usable_data};
 use crate::{ActivityStrategy, FullActivity, find_best_result_index};
 use crate::{EgorSolver, ValidEgorConfig};
@@ -16,15 +15,13 @@ use basin::{CostFunction, Problem};
 
 use crate::PendingUpdate;
 use egobox_doe::{Lhs, LhsKind};
-use egobox_gp::{Cancellation, ParamTuning, ThetaTuning};
+use egobox_gp::Cancellation;
 
-use egobox_moe::AffinedSurrogate;
-use egobox_moe::{Clustering, CorrelationSpec, MixtureGpSurrogate, NbClusters, RegressionSpec};
+use egobox_moe::MixtureGpSurrogate;
 use log::{debug, info};
-use ndarray::{Array1, Array2, ArrayBase, Axis, Data, Ix1, Ix2, Zip, concatenate, s};
+use ndarray::{Array1, Array2, ArrayBase, Axis, Data, Ix2, concatenate, s};
 use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
-use rayon::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
 
 impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<SB, C> {
@@ -148,13 +145,7 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
         };
         let candidates = self
             .select_candidates(&inputs, &mut surrogates, &mut rng)
-            .map_err(|err| {
-                if err.is_interruption() {
-                    EgoError::Interrupted
-                } else {
-                    err
-                }
-            })?;
+            .map_err(EgoError::or_interrupted)?;
         // interrupted while optimizing the infill criterion
         self.check_interrupted()?;
         Ok(candidates.x)
@@ -217,471 +208,11 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
     }
 }
 
-/// Minimum number of training points required before considering
-/// the surrogate data-starved wrt to the dimension of the problem.
-const MIN_POINTS_THRESOLD: usize = 50;
-
-/// Below `MIN_POINTS_DIM_FACTOR * dim` training points, the surrogate is
-/// considered data-starved: theta hyperparameters are always (re)optimized
-/// from scratch instead of reused/incrementally updated.
-const MIN_POINTS_DIM_FACTOR: usize = 2;
-
-/// z-score threshold on the newly added point(s) prediction error
-/// `(y_new - y_pred).abs() / var_pred.sqrt()`, above which the incremental
-/// "fast path" model update is abandoned in favor of a full retraining with
-/// theta optimization: a large z-score means the current hyperparameters no
-/// longer explain the data well.
-const ZSCORE_THETA_OPTIM_THRESHOLD: f64 = 1.0;
-
-/// Trained surrogate models with their theta hyperparameters (one row per expert)
-type TrainedModels = (Vec<Box<dyn MixtureGpSurrogate>>, Vec<Array2<f64>>);
-
 impl<SB, C> EgorSolver<SB, C>
 where
     SB: SurrogateBuilder + Serialize + DeserializeOwned,
     C: CstrFn,
 {
-    /// Name of the k-th surrogate model used in logs
-    fn model_name(&self, k: usize) -> String {
-        let n_obj_models = self.config.n_obj_models();
-        if k >= n_obj_models {
-            format!("Constraint[{}]", k - n_obj_models + 1)
-        } else if n_obj_models == 1 {
-            "Objective".to_string()
-        } else {
-            format!("Objective[{}]", k + 1)
-        }
-    }
-
-    /// Whether we have to recluster the data
-    pub(crate) fn needs_reclustering(&self, added: usize, prev_added: usize) -> bool {
-        self.config.gp.n_clusters.is_auto()
-            && (added != 0 && added.is_multiple_of(10) && added - prev_added > 0)
-    }
-
-    /// Copy of the surrogate builder configured with the GP settings,
-    /// the given number of clusters and recombination
-    fn configured_builder(
-        &self,
-        n_clusters: NbClusters,
-        recombination: egobox_moe::Recombination<f64>,
-    ) -> SB {
-        let mut builder = self.surrogate_builder.clone();
-        builder.set_kpls_dim(self.config.gp.kpls_dim);
-        builder.set_regression_spec(self.config.gp.regression_spec);
-        builder.set_correlation_spec(self.config.gp.correlation_spec);
-        builder.set_n_clusters(n_clusters);
-        builder.set_recombination(recombination);
-        builder.set_optim_params(self.config.gp.n_start, self.config.gp.max_eval);
-        builder.set_noise_ratio(self.config.gp.noise_ratio.clone());
-        builder.set_cancellation(self.cancellation.clone());
-        builder
-    }
-
-    /// Train a single-cluster objective surrogate on the given (local) training data
-    /// with the configured GP settings and hyperparameters optimization.
-    /// Returns `None` when the training fails.
-    pub(crate) fn train_local_obj_model(
-        &self,
-        xt: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        yt: &ArrayBase<impl Data<Elem = f64>, Ix1>,
-    ) -> Option<Box<dyn MixtureGpSurrogate>> {
-        let mut builder =
-            self.configured_builder(NbClusters::Fixed { nb: 1 }, egobox_moe::Recombination::Hard);
-        let dim = self.config.gp.kpls_dim.unwrap_or(xt.ncols());
-        let theta_tuning = if self.config.gp.theta_tuning.is_fixed() {
-            self.config.gp.theta_tuning.clone()
-        } else {
-            ThetaTuning::Full {
-                init: self.config.gp.theta_tuning.init().to_owned(),
-                bounds: crate::utils::theta_bounds(&self.config.gp.theta_tuning, dim),
-            }
-        };
-        builder.set_theta_tunings(&[theta_tuning]);
-        match builder.train(xt.view(), yt.view()) {
-            Ok(model) => Some(model),
-            Err(err) => {
-                log::warn!("Local GP training failure, global model used instead: {err:?}");
-                None
-            }
-        }
-    }
-
-    /// Copy of this solver optimizing the objective posterior mean instead of the
-    /// configured infill criterion. Probability of feasibility and feasibility enhanced
-    /// infill criteria are not used with a mean: surrogated constraints are handled as
-    /// optimizer constraints.
-    pub(crate) fn with_mean_criterion(&self) -> Self {
-        let mut solver = self.clone();
-        solver.config.infill_criterion = Box::new(crate::criteria::PosteriorMean);
-        solver.config.cstr_infill = false;
-        solver.config.feasibility_infill = FeasibleInfillStrategy::None;
-        solver
-    }
-
-    /// Build surrogate given training data and surrogate builder
-    /// Reclustering is triggered when make_clustering boolean is true otherwise
-    /// previous clustering is used. theta_init allows to reuse
-    /// previous theta without fully retraining the surrogates
-    /// (faster execution at the cost of surrogate quality)
-    fn make_clustered_surrogate(
-        &self,
-        model_name: &str,
-        xt: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        yt: &ArrayBase<impl Data<Elem = f64>, Ix1>,
-        spec: TrainSpec,
-        clustering: Option<&Clustering>,
-        theta_inits: Option<&Array2<f64>>,
-    ) -> Result<(Box<dyn MixtureGpSurrogate>, Array2<f64>)> {
-        let mut builder = self.configured_builder(
-            self.config.gp.n_clusters.clone(),
-            self.config.gp.recombination,
-        );
-        let mut model = None;
-
-        let dim = self.config.gp.kpls_dim.unwrap_or(xt.ncols());
-
-        let mut best_theta_inits = if let Some(inits) = theta_inits {
-            inits.to_owned()
-        } else {
-            let nb = self.config.gp.n_clusters.n_or_else_one();
-            let mut inits = Array2::zeros((nb, dim));
-            let default_init = self.config.gp.theta_tuning.init();
-            Zip::from(inits.rows_mut()).for_each(|mut r| r.assign(default_init));
-            inits
-        };
-
-        let theta_bounds = crate::utils::theta_bounds(&self.config.gp.theta_tuning, dim);
-
-        let actives = if self.config.gp.kpls_dim.is_some() {
-            // KPLS takes priority: use full theta optimization in PLS-reduced space
-            FullActivity.activity(spec.actives.len())
-        } else {
-            // Otherwise, use activity strategy to determine active variables for theta optimization
-            spec.actives.to_owned()
-        };
-
-        for (i, active) in actives.outer_iter().enumerate() {
-            let gp = match spec.clustering {
-                DataClustering::Regenerate => {
-                    /* init || recluster */
-                    match self.config.gp.n_clusters {
-                        NbClusters::Auto { max: _ } => {
-                            if !self.config.activity_strategy.supports_auto_clustering() {
-                                log::warn!(
-                                    "Automated clustering not available with cooperative activity strategy"
-                                )
-                            }
-                        }
-                        NbClusters::Fixed { nb: _ } => {
-                            let theta_tunings = match spec.theta {
-                                ThetaOptimization::Enabled => {
-                                    // set hyperparameters optimization
-                                    if self.config.gp.kpls_dim.is_some() {
-                                        // KPLS takes priority: use full theta optimization
-                                        // in PLS-reduced space
-                                        best_theta_inits
-                                            .outer_iter()
-                                            .map(|init| ThetaTuning::Full {
-                                                init: init.to_owned(),
-                                                bounds: theta_bounds.to_owned(),
-                                            })
-                                            .collect::<Vec<_>>()
-                                    } else {
-                                        best_theta_inits
-                                            .outer_iter()
-                                            .map(|init| ThetaTuning::Partial {
-                                                init: init.to_owned(),
-                                                bounds: theta_bounds.to_owned(),
-                                                active: coego::strip(&active.to_vec(), init.len()),
-                                            })
-                                            .collect::<Vec<_>>()
-                                    }
-                                }
-                                ThetaOptimization::Disabled => {
-                                    // just use previous hyperparameters
-                                    best_theta_inits
-                                        .outer_iter()
-                                        .map(|init| ThetaTuning::Fixed(init.to_owned()))
-                                        .collect::<Vec<_>>()
-                                }
-                            };
-                            builder.set_theta_tunings(&theta_tunings);
-                            if i == 0 && model_name == "Objective" {
-                                info!(
-                                    "Objective model hyperparameters optim init >>> {theta_tunings:?}"
-                                );
-                            }
-                        }
-                    }
-
-                    if i == 0 {
-                        info!("{model_name} clustering and training...");
-                    }
-                    let gp = builder.train(xt.view(), yt.view())?;
-
-                    if i == 0 {
-                        info!(
-                            "... {} trained ({} / {})",
-                            model_name,
-                            gp.n_clusters(),
-                            gp.recombination()
-                        );
-                    }
-                    gp
-                }
-                DataClustering::Fixed => {
-                    let clustering = clustering.unwrap();
-
-                    let theta_tunings = match spec.theta {
-                        ThetaOptimization::Enabled => {
-                            // set hyperparameters optimization
-                            let mut inits = best_theta_inits
-                                .outer_iter()
-                                .map(|init| ThetaTuning::Full {
-                                    init: init.to_owned(),
-                                    bounds: theta_bounds.to_owned(),
-                                })
-                                .collect::<Vec<_>>();
-                            // When KPLS is active, keep full theta optimization
-                            // in PLS-reduced space instead of partial optimization
-                            if self.config.gp.kpls_dim.is_none() {
-                                self.config
-                                    .activity_strategy
-                                    .adjust_theta_tuning(&active.to_vec(), &mut inits);
-                            }
-                            if i == 0 && model_name == "Objective" {
-                                info!("Objective model hyperparameters optim init >>> {inits:?}");
-                            }
-                            inits
-                        }
-                        ThetaOptimization::Disabled => {
-                            // just use previous hyperparameters
-                            let inits = best_theta_inits
-                                .outer_iter()
-                                .map(|init| ThetaTuning::Fixed(init.to_owned()))
-                                .collect::<Vec<_>>();
-                            if i == 0 && model_name == "Objective" {
-                                info!("Objective model hyperparameters reused >>> {inits:?}");
-                            }
-                            inits
-                        }
-                    };
-
-                    builder.set_theta_tunings(&theta_tunings);
-
-                    builder.train_on_clusters(xt.view(), yt.view(), clustering)?
-                }
-            };
-
-            best_theta_inits = Array2::from_shape_vec(
-                (gp.experts().len(), gp.experts()[0].theta().len()),
-                gp.experts()
-                    .iter()
-                    .flat_map(|expert| expert.theta().to_vec())
-                    .collect(),
-            )
-            .expect("Theta initialization failure");
-
-            if self.config.activity_strategy.is_cooperative()
-                && !self.config.gp.n_clusters.is_mono()
-            {
-                log::warn!(
-                    "Cooperative activity theta update wrt likelihood not implemented in multi-cluster setting"
-                );
-            }
-            model = Some(gp)
-        }
-        Ok((model.expect("Surrogate model is trained"), best_theta_inits))
-    }
-
-    /// Viability surrogate trained on `x_train` (safe points) and `x_fail` (failed points),
-    /// when the failsafe strategy or the feasibility infill strategy requires it
-    /// and there are failed points
-    pub(crate) fn viability_model(
-        &self,
-        x_train: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        x_fail: Option<&Array2<f64>>,
-    ) -> Option<Box<dyn MixtureGpSurrogate>> {
-        let required = self.config.failsafe_strategy == FailsafeStrategy::Viability
-            || self.config.feasibility_infill.is_enabled();
-        match x_fail {
-            Some(x_fail) if required && x_fail.nrows() > 0 => {
-                info!(
-                    "Build viability surrogate with {} safe and {} failed points...",
-                    x_train.nrows(),
-                    x_fail.nrows()
-                );
-                Some(self.train_viability_surrogate(x_train, x_fail))
-            }
-            _ => None,
-        }
-    }
-
-    /// Train GP model for viability surrogate (binary classification)
-    /// given training data and surrogate builder
-    pub(crate) fn train_viability_surrogate(
-        &self,
-        x_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        x_fail: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-    ) -> Box<dyn MixtureGpSurrogate> {
-        let mut builder = self.surrogate_builder.clone();
-
-        // Use kpls reduction if nx>10
-        if x_data.ncols() > 10 {
-            builder.set_kpls_dim(Some(10));
-        }
-
-        builder.set_regression_spec(RegressionSpec::CONSTANT);
-        builder.set_correlation_spec(CorrelationSpec::ABSOLUTEEXPONENTIAL);
-        builder.set_n_clusters(NbClusters::Fixed { nb: 1 });
-        builder.set_recombination(egobox_moe::Recombination::Hard);
-        // builder.set_optim_params(self.config.gp.n_start, self.config.gp.max_eval);
-
-        let xt = concatenate(Axis(0), &[x_data.view(), x_fail.view()]).unwrap();
-
-        let mut yt = Array1::ones(x_data.nrows() + x_fail.nrows());
-        yt.slice_mut(s![x_data.nrows()..]).fill(0.0); // failed points labeled as 0.0
-
-        info!("Viability GP training...");
-        let gp = builder
-            .train(xt.view(), yt.view())
-            .expect("Viability GP training failure");
-        info!(
-            "... Viability GP trained ({} / {})",
-            gp.n_clusters(),
-            gp.recombination()
-        );
-        gp
-    }
-
-    /// Whether GP models a noise on function values, in which case values are estimated
-    /// by surrogate models posterior means (mono-objective optimization only)
-    pub(crate) fn has_noisy_values(&self) -> bool {
-        self.config.n_obj() == 1 && self.config.gp.noise_ratio != ParamTuning::Fixed(0.)
-    }
-
-    /// Value of the incumbent (best point) used by infill criteria: the observed objective value
-    /// or its estimate by the objective model posterior mean when values are noisy
-    pub(crate) fn incumbent_value(
-        &self,
-        obj_model: &dyn MixtureGpSurrogate,
-        x_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        y_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        best_index: usize,
-    ) -> f64 {
-        let observed = y_data[[best_index, 0]];
-        if self.has_noisy_values() {
-            obj_model
-                .predict(&x_data.slice(s![best_index..best_index + 1, ..]))
-                .map_or(observed, |mu| mu[0])
-        } else {
-            observed
-        }
-    }
-
-    /// When values are noisy, estimate objective and constraints values at data points
-    /// with the surrogate models posterior means, and select the best point from these
-    /// estimates (see [`crate::SurrogateState::y_estimate`]).
-    /// Expects persisted models to be trained on the whole data, otherwise estimates are dropped.
-    pub(crate) fn refresh_estimates(&self, state: &mut EgorState<f64>) {
-        state.surrogate.y_estimate = None;
-        if !self.has_noisy_values() {
-            return;
-        }
-        let Some((x_data, y_data, c_data)) = state.surrogate.data.as_ref() else {
-            return;
-        };
-        // Failed points with imputed values are never candidates for the best
-        let excluded = self
-            .config
-            .imputed_rows(x_data, state.surrogate.x_fail.as_ref());
-        let Some(y_est) = Self::estimate_values(&state.surrogate.models, x_data, y_data, &excluded)
-        else {
-            return;
-        };
-
-        let best_index = find_best_result_index(&y_est, c_data, &state.doe.cstr_tol);
-        debug!(
-            "Estimated best fun(x[{best_index}])={} (observed {})",
-            y_est.row(best_index),
-            y_data.row(best_index)
-        );
-        state.surrogate.best_index = Some(best_index);
-        state.surrogate.y_estimate = Some(y_est);
-    }
-
-    /// Estimate objective and constraints values at data points with the posterior means
-    /// of the surrogate `models`. Rows which are not candidates for the best (`excluded` rows,
-    /// rows with non finite values) are NaN.
-    /// Returns `None` when models are not trained on the whole data or a prediction fails.
-    fn estimate_values(
-        models: &[Box<dyn MixtureGpSurrogate>],
-        x_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        y_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-        excluded: &[usize],
-    ) -> Option<Array2<f64>> {
-        if models.len() != y_data.ncols()
-            || models
-                .iter()
-                .any(|m| m.training_data().0.nrows() != x_data.nrows())
-        {
-            return None;
-        }
-
-        let mut y_est = Array2::zeros(y_data.dim());
-        for (mut col, model) in y_est.columns_mut().into_iter().zip(models) {
-            match model.predict(&x_data.view()) {
-                Ok(mu) => col.assign(&mu),
-                Err(err) => {
-                    log::warn!("Cannot estimate function values: {err:?}");
-                    return None;
-                }
-            }
-        }
-        for (i, (mut row, y)) in y_est.rows_mut().into_iter().zip(y_data.rows()).enumerate() {
-            if excluded.contains(&i) || y.iter().any(|v| !v.is_finite()) {
-                row.fill(f64::NAN);
-            }
-        }
-        Some(y_est)
-    }
-
-    /// Train surrogate `models` on the whole data as done for a first iteration, then return
-    /// the index of the best point and its feasibility from the models estimated values.
-    /// Returns `None` when values cannot be estimated.
-    fn train_and_estimate_best(
-        &self,
-        surrogates: &mut SurrogateSet,
-        activity: &Array2<usize>,
-        x_data: &Array2<f64>,
-        y_data: &Array2<f64>,
-        c_data: &Array2<f64>,
-        cstr_tol: &Array1<f64>,
-    ) -> Option<(usize, bool)> {
-        if let Err(err) = self.refresh_models(
-            surrogates,
-            x_data,
-            y_data,
-            activity,
-            DataClustering::Regenerate,
-            0,
-        ) {
-            log::warn!("GP training failure ({err:?}), observed values used instead of estimates");
-            return None;
-        }
-        let y_est = Self::estimate_values(&surrogates.models, x_data, y_data, &[])?;
-        let best_index = find_best_result_index(&y_est, c_data, cstr_tol);
-        let feasibility =
-            is_feasible_at(&y_est.row(best_index), &c_data.row(best_index), 1, cstr_tol);
-        debug!(
-            "Estimated best fun(x[{best_index}])={} (observed {})",
-            y_est.row(best_index),
-            y_data.row(best_index)
-        );
-        Some((best_index, feasibility))
-    }
-
     /// Data of the infill criterion optimization shared by global and local steps:
     /// incumbent value and best point, scalings of the infill criterion and of the constraints
     /// laid out as surrogate constraints, function constraints then probability of viability.
@@ -730,132 +261,10 @@ where
         (infill_data, sampling)
     }
 
-    /// Refresh infill data used to optimize infill criterion
-    pub(crate) fn local_infill_data<
-        O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = crate::EgoError>
-            + Constraints<C>,
-    >(
-        &self,
-        problem: &mut Problem<O>,
-        state: &mut EgorState<f64>,
-        models: &[Box<dyn egobox_moe::MixtureGpSurrogate>],
-    ) -> InfillObjData<f64> {
-        let (obj_model, cstr_models) = models.split_first().unwrap();
-        let pb = problem.inner();
-        let mut rng = state.take_rng().unwrap();
-        let (x_data, y_data, c_data) = state.surrogate.data.as_ref().unwrap();
-        let inputs = SelectionInputs {
-            init: false,
-            iter: state.get_iter(),
-            recluster: false,
-            activity: &state.coego.activity,
-            x_data: x_data.view(),
-            y_data: y_data.view(),
-            c_data: c_data.view(),
-            x_fail: state.surrogate.x_fail.as_ref(),
-            cstr_tol: &state.doe.cstr_tol,
-            best_index: state.surrogate.best_index.unwrap(),
-            feasibility: state.feasibility,
-            fcstrs: pb.constraints(),
-            fcstr_specs: pb.constraint_specs(),
-        };
-        // FIXME: TREGO does not use sigma weighting portfolio
-        let (infill_data, _) =
-            self.infill_obj_data(&inputs, obj_model.as_ref(), cstr_models, 1., &mut rng);
-        *state = state.clone().rng(rng);
-        infill_data
-    }
-
-    /// Train all constraint columns in parallel (no deduplication).
-    fn train_all_columns(
-        &self,
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-        spec: TrainSpec,
-        surrogates: &SurrogateSet,
-    ) -> Result<TrainedModels> {
-        let models_and_inits = (0..self.config.n_surrogates())
-            .into_par_iter()
-            .map(|k| {
-                self.make_clustered_surrogate(
-                    &self.model_name(k),
-                    xt,
-                    &yt.slice(s![.., k]).to_owned(),
-                    spec,
-                    surrogates.clusterings[k].as_ref(),
-                    surrogates.theta_inits[k].as_ref(),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(models_and_inits.into_iter().unzip())
-    }
-
-    /// Train only primary constraint columns and derive transformed ones
-    /// via [`AffinedSurrogate`] wrappers.
-    fn train_with_mapping(
-        &self,
-        mapping: &[InternalCstrKind],
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-        spec: TrainSpec,
-        surrogates: &SurrogateSet,
-    ) -> Result<TrainedModels> {
-        let primary_indices: Vec<usize> = mapping
-            .iter()
-            .enumerate()
-            .filter_map(|(i, kind)| matches!(kind, InternalCstrKind::Primary).then_some(i))
-            .collect();
-
-        let primary_results: Vec<(usize, Box<dyn MixtureGpSurrogate>, Array2<f64>)> =
-            primary_indices
-                .into_par_iter()
-                .map(|k| {
-                    let (model, inits) = self.make_clustered_surrogate(
-                        &self.model_name(k),
-                        xt,
-                        &yt.slice(s![.., k]).to_owned(),
-                        spec,
-                        surrogates.clusterings[k].as_ref(),
-                        surrogates.theta_inits[k].as_ref(),
-                    )?;
-                    Ok((k, model, inits))
-                })
-                .collect::<Result<_>>()?;
-
-        let mut models: Vec<Option<Box<dyn MixtureGpSurrogate>>> =
-            (0..mapping.len()).map(|_| None).collect();
-        let mut inits: Vec<Option<Array2<f64>>> = (0..mapping.len()).map(|_| None).collect();
-
-        for (k, model, init) in primary_results {
-            models[k] = Some(model);
-            inits[k] = Some(init);
-        }
-
-        for (k, kind) in mapping.iter().enumerate() {
-            if let InternalCstrKind::Derived {
-                source,
-                scale,
-                offset,
-            } = kind
-            {
-                let source_model = models[*source].as_ref().unwrap();
-                let cloned = source_model.clone();
-                models[k] = Some(Box::new(AffinedSurrogate::new(cloned, *scale, *offset)));
-                inits[k] = inits[*source].clone();
-            }
-        }
-
-        Ok((
-            models.into_iter().map(|o| o.unwrap()).collect(),
-            inits.into_iter().map(|o| o.unwrap()).collect(),
-        ))
-    }
-
     /// This function is the main EGO algorithm iteration:
     /// * Train surrogates
     /// * Find next promising location(s) of optimum
     /// * Update state: Evaluate true function, update doe and optimum
-    #[allow(clippy::type_complexity)]
     pub(crate) fn global_step<
         O: CostFunction<Param = Array2<f64>, Output = Array2<f64>, Error = crate::EgoError>
             + Constraints<C>,
@@ -932,20 +341,15 @@ where
 
             let inputs = SelectionInputs {
                 init,
-                iter: state.get_iter(),
                 recluster,
-                activity: &state.coego.activity,
-                x_data: x_data.view(),
-                y_data: y_train.view(),
-                c_data: c_data.view(),
-                x_fail: state.surrogate.x_fail.as_ref(),
-                cstr_tol: &state.doe.cstr_tol,
-                best_index: train_best_index,
-                feasibility: state.feasibility,
-                fcstrs,
-                fcstr_specs,
+                ..SelectionInputs::from_state(
+                    &state,
+                    (x_data.view(), y_train.view(), c_data.view()),
+                    train_best_index,
+                    (fcstrs, fcstr_specs),
+                )
             };
-            let candidates = self.select_candidates(&inputs, &mut surrogates, &mut rng)?;
+            let mut candidates = self.select_candidates(&inputs, &mut surrogates, &mut rng)?;
             // interrupted while selecting (models training, infill optimization):
             // no point to evaluate, the iteration is dropped
             self.check_interrupted()?;
@@ -953,8 +357,11 @@ where
             if let Some(models) = persisted_models {
                 surrogates.models = models;
             }
+            // Mixed-integer: points projected on discrete values, as the objective sees them,
+            // so that already evaluated configurations are not evaluated again
+            candidates.x = self.projected(&candidates.x);
             debug!("Try adding {}", candidates.x);
-            let usable_indices = usable_data(&x_data, &candidates.x);
+            let usable_indices = usable_data(&self.projected(&x_data), &candidates.x);
 
             new_state = new_state
                 .clusterings(surrogates.clusterings.clone())
@@ -963,16 +370,7 @@ where
                 .infill_value(candidates.infill_value)
                 .rng(rng.clone());
 
-            info!(
-                "{} criterion {} max found = {}",
-                if self.config.cstr_infill {
-                    "Constrained infill"
-                } else {
-                    "Infill"
-                },
-                self.config.infill_criterion.name(),
-                new_state.get_infill_value()
-            );
+            self.log_infill_value(new_state.get_infill_value());
 
             Self::log_rejections(&candidates.x, &usable_indices);
             if usable_indices.is_empty() {
@@ -1002,43 +400,20 @@ where
         new_state = new_state
             .param(accepted.x.row(0).to_owned())
             .cost(evaluation.y.row(0).to_owned());
-        let (add_count, valid_count, x_fail_points) = (
-            evaluation.add_count,
-            evaluation.valid_count,
-            evaluation.x_fail,
-        );
-
         let new_fails = self.new_failed_points(
             state.get_iter(),
-            x_fail_points,
+            evaluation.x_fail,
             new_state.surrogate.x_fail.as_ref(),
         );
-        new_state = new_state
-            .store_failed_points(new_fails)
-            .count_added_points(add_count);
-        info!(
-            "+{} point(s), total: {} points",
-            add_count, new_state.doe.added
+        new_state = self.record_evaluation(
+            &state,
+            new_state,
+            new_fails,
+            (evaluation.add_count, evaluation.valid_count),
+            (&x_data, &y_data, &c_data),
         );
         new_state.doe.no_point_added_retries = self.config.max_point_addition_retries();
-
-        let best_index = self.updated_best_index(
-            &new_state,
-            state.surrogate.best_index.unwrap(),
-            (&x_data, &y_data, &c_data),
-            valid_count,
-        );
-        new_state =
-            new_state
-                .best_index(best_index)
-                .data((x_data.clone(), y_data.clone(), c_data.clone()));
-        new_state.feasibility = state.feasibility
-            || is_feasible_at(
-                &y_data.row(best_index),
-                &c_data.row(best_index),
-                n_obj,
-                &new_state.doe.cstr_tol,
-            );
+        new_state = new_state.data((x_data.clone(), y_data.clone(), c_data.clone()));
         if self.hypervolume_converged(state.get_iter(), &new_state, (&x_data, &y_data, &c_data)) {
             new_state = new_state.terminate_with(crate::TerminationReason::SolverConverged);
         }
@@ -1048,13 +423,12 @@ where
             // models (never the virtual/Kriging-believer values used only for
             // the batch search above, see `persisted_models`): see
             // `must_optimize_theta` for the full-retrain-vs-fast-path decision.
-            let point_index = state.get_iter() as usize * self.config.qei_config.batch;
             new_state = self.update_after_evaluation(
                 &mut surrogates,
                 (&x_data, &y_data),
                 &state.coego.activity,
                 init || recluster,
-                point_index,
+                self.point_index(state.get_iter()),
                 new_state,
             );
         }
@@ -1145,8 +519,7 @@ where
             pending.point_index,
         ) {
             Ok(()) => Ok(surrogates.put(state)),
-            Err(err) if err.is_interruption() => Err(EgoError::Interrupted),
-            Err(err) => Ok(exit_on_training_failure(err, surrogates.put(state))),
+            Err(err) => on_training_error(err, surrogates.put(state)),
         }
     }
 
@@ -1199,6 +572,56 @@ where
             }
             (x_fail_points, _) => x_fail_points,
         }
+    }
+
+    /// Log the infill criterion value found by this solver
+    pub(crate) fn log_infill_value(&self, value: f64) {
+        info!(
+            "{} criterion {} max found = {value}",
+            if self.config.cstr_infill {
+                "Constrained infill"
+            } else {
+                "Infill"
+            },
+            self.config.infill_criterion.name(),
+        );
+    }
+
+    /// Record in `new_state` the points evaluated by an iteration which started from
+    /// `state`, given the evaluated points data `(x_data, y_data, c_data)`: the new failed
+    /// points `new_fails`, the number of added points `add_count`, the index of the best
+    /// point (the previous one or one of the last `valid_count` points of the data) and
+    /// whether a feasible point is found.
+    pub(crate) fn record_evaluation(
+        &self,
+        state: &EgorState<f64>,
+        new_state: EgorState<f64>,
+        new_fails: Option<Array2<f64>>,
+        (add_count, valid_count): (usize, usize),
+        (x_data, y_data, c_data): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
+    ) -> EgorState<f64> {
+        let new_state = new_state
+            .store_failed_points(new_fails)
+            .count_added_points(add_count);
+        info!(
+            "+{} point(s), total: {} points",
+            add_count, new_state.doe.added
+        );
+        let best_index = self.updated_best_index(
+            &new_state,
+            state.surrogate.best_index.unwrap(),
+            (x_data, y_data, c_data),
+            valid_count,
+        );
+        let mut new_state = new_state.best_index(best_index);
+        new_state.feasibility = state.feasibility
+            || is_feasible_at(
+                &y_data.row(best_index),
+                &c_data.row(best_index),
+                self.config.n_obj(),
+                &new_state.doe.cstr_tol,
+            );
+        new_state
     }
 
     /// Index of the best point once the last `n_valid` evaluated points are appended to the
@@ -1270,235 +693,8 @@ where
         false
     }
 
-    /// Retrain surrogates from scratch (the "slow path"), whatever clustering/theta
-    /// optimization settings are given, and store the resulting models/inits.
-    fn retrain_from_scratch(
-        &self,
-        surrogates: &mut SurrogateSet,
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-        spec: TrainSpec,
-    ) -> Result<Vec<Option<Array2<f64>>>> {
-        let mapping = self
-            .config
-            .cstr_specs
-            .as_ref()
-            .map(|s| output_mapping(self.config.n_obj_models(), s));
-
-        let (models_new, inits) = if let Some(ref mapping) = mapping {
-            self.train_with_mapping(mapping, xt, yt, spec, surrogates)?
-        } else {
-            self.train_all_columns(xt, yt, spec, surrogates)?
-        };
-
-        surrogates.models = models_new;
-        Ok(inits.into_iter().map(Some).collect())
-    }
-
-    /// Check whether the point(s) about to be added trigger the z-score guard:
-    /// for each output `k`, compare the new `y` value(s) to the current model
-    /// prediction `y_pred +- sqrt(var_pred)`. A z-score
-    /// `(y_new - y_pred).abs() / var_pred.sqrt()` greater than
-    /// `ZSCORE_THETA_OPTIM_THRESHOLD` means the new point is a poor surprise
-    /// for the current surrogate, so its hyperparameters can no longer be
-    /// trusted as-is.
-    fn zscore_exceeds_threshold(
-        &self,
-        models: &[Box<dyn MixtureGpSurrogate>],
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-    ) -> bool {
-        for (k, model) in models.iter().enumerate() {
-            let (xt_model, _yt_model) = model.training_data();
-            let n_old = xt_model.nrows();
-            let n_new = xt.nrows();
-            if n_new <= n_old {
-                continue;
-            }
-            let x_new = xt.slice(s![n_old..n_new, ..]);
-            let y_new = yt.slice(s![n_old..n_new, k]);
-
-            let (y_pred, var_pred) = match model.predict_valvar(&x_new.view()) {
-                Ok(pv) => pv,
-                Err(err) => {
-                    info!("z-score check: prediction failed for model {k}: {err}, skipping");
-                    continue;
-                }
-            };
-
-            for i in 0..y_new.len() {
-                let std_pred = var_pred[i].max(0.0).sqrt();
-                let err = (y_new[i] - y_pred[i]).abs();
-                let zscore = if std_pred > f64::EPSILON {
-                    err / std_pred
-                } else if err > f64::EPSILON {
-                    f64::INFINITY
-                } else {
-                    0.0
-                };
-                if zscore > ZSCORE_THETA_OPTIM_THRESHOLD {
-                    info!(
-                        "New point z-score={zscore:.3} > {ZSCORE_THETA_OPTIM_THRESHOLD} for model {k}: triggering theta optimization"
-                    );
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// Whether theta hyperparameters must be fully (re)optimized (as opposed to
-    /// reused as-is / via the fast incremental-update path), given the current
-    /// training set size and clustering state.
-    ///
-    /// True while the surrogate is still data-starved (`nb_points < 10 * dim`),
-    /// whenever the clustering itself is (re)generated, or -- only relevant for
-    /// q-points batches (`batch > 1`), where the incoming points i>0 within a
-    /// batch are Kriging-believer virtual (predicted, not evaluated) values, for
-    /// which the z-score check is not meaningful -- on the legacy periodic
-    /// `optmod` override, kept as a fallback in that case. `point_index` is the
-    /// global point index (`iter * batch [+ i]`) used for that periodic check.
-    pub(crate) fn must_optimize_theta(
-        &self,
-        do_clustering: DataClustering,
-        nb_points: usize,
-        dim: usize,
-        point_index: usize,
-    ) -> bool {
-        if self.config.gp.theta_tuning.is_fixed() {
-            return false;
-        }
-        let periodic_optim = self.config.qei_config.batch > 1
-            && self.config.qei_config.optmod > 1
-            && point_index.is_multiple_of(self.config.qei_config.optmod);
-        do_clustering == DataClustering::Regenerate
-            || nb_points < (MIN_POINTS_DIM_FACTOR * dim).max(MIN_POINTS_THRESOLD)
-            || periodic_optim
-    }
-
-    /// Bring `surrogates` models in line with the whole training data `(x_data, y_data)`
-    /// (see `must_optimize_theta` for the full-retrain-vs-fast-path decision)
-    /// then sync their clusterings/theta inits with the resulting models.
-    /// `point_index` is the global point index used by `must_optimize_theta`.
-    pub(crate) fn refresh_models(
-        &self,
-        surrogates: &mut SurrogateSet,
-        x_data: &Array2<f64>,
-        y_data: &Array2<f64>,
-        actives: &Array2<usize>,
-        do_clustering: DataClustering,
-        point_index: usize,
-    ) -> Result<()> {
-        let dim = self.config.gp.kpls_dim.unwrap_or(x_data.ncols());
-        let optimize_theta: ThetaOptimization = self
-            .must_optimize_theta(do_clustering, x_data.nrows(), dim, point_index)
-            .into();
-        let spec = TrainSpec {
-            clustering: do_clustering,
-            theta: optimize_theta,
-            actives,
-        };
-        self.update_surrogates(surrogates, x_data, y_data, spec)
-    }
-
-    /// Train `surrogates` models on `(xt, yt)` as specified by `spec`, then sync their
-    /// clusterings/theta inits with the resulting models.
-    ///
-    /// With a fixed clustering, models already trained on all `xt` rows are
-    /// left untouched: retraining on the very same data is pointless.
-    pub(crate) fn update_surrogates(
-        &self,
-        surrogates: &mut SurrogateSet,
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-        spec: TrainSpec,
-    ) -> Result<()> {
-        let inits = if surrogates.is_up_to_date(spec.clustering, xt.nrows()) {
-            debug!("Surrogates already up to date with {} points", xt.nrows());
-            vec![None; surrogates.models.len()]
-        } else {
-            info!(
-                "Update surrogates with {} points... clustering={:?} optimize_theta={:?}",
-                xt.nrows(),
-                spec.clustering,
-                spec.theta
-            );
-            self.update_models(surrogates, xt, yt, spec)?
-        };
-        surrogates.sync(&inits);
-        Ok(())
-    }
-
-    /// Update the surrogate models with new data.
-    /// When clustering is fixed and theta optimization is disabled, attempts
-    /// an incremental update of existing models before falling back to full retraining.
-    /// Before performing this incremental "fast path" update, the new point(s) z-score
-    /// is checked against the current models: a large z-score (see
-    /// `ZSCORE_THETA_OPTIM_THRESHOLD`) means the surrogate hyperparameters are no
-    /// longer trustworthy, so a full theta-optimized retraining is triggered instead.
-    fn update_models(
-        &self,
-        surrogates: &mut SurrogateSet,
-        xt: &Array2<f64>,
-        yt: &Array2<f64>,
-        spec: TrainSpec,
-    ) -> Result<Vec<Option<Array2<f64>>>> {
-        if spec.clustering == DataClustering::Regenerate || spec.theta == ThetaOptimization::Enabled
-        {
-            // Slow path: retrain from scratch
-            return self.retrain_from_scratch(surrogates, xt, yt, spec);
-        }
-
-        // Fast path candidate: incremental update.
-        let models = &mut surrogates.models;
-        if !models.is_empty() {
-            // Check the incoming point(s) against the current surrogate before
-            // committing to the cheap incremental update: a large z-score means
-            // the fast path is no longer trustworthy, so escalate to a full
-            // theta-optimized retraining instead of adding the point as-is.
-            if self.zscore_exceeds_threshold(models, xt, yt) {
-                let spec = TrainSpec {
-                    theta: ThetaOptimization::Enabled,
-                    ..spec
-                };
-                return self.retrain_from_scratch(surrogates, xt, yt, spec);
-            }
-
-            let mut update_failed = false;
-            let old_models: Vec<Box<dyn MixtureGpSurrogate>> = std::mem::take(models);
-            let mut results = Vec::with_capacity(old_models.len());
-            let mut old_models = old_models.into_iter().enumerate();
-            for (k, model) in old_models.by_ref() {
-                let (xt_model, _yt_model) = model.training_data();
-                let n_old = xt_model.nrows();
-                let n_new = xt.nrows();
-                if n_new > n_old {
-                    let x_new = xt.slice(s![n_old..n_new, ..]);
-                    let y_new = yt.slice(s![n_old..n_new, k]);
-                    match model.update(&x_new.view(), &y_new.view()) {
-                        Ok(updated) => {
-                            results.push(updated);
-                        }
-                        Err(err) => {
-                            info!("Incremental update failed for model {k}: {err}, retraining...");
-                            update_failed = true;
-                            results.push(model);
-                            break;
-                        }
-                    }
-                } else {
-                    results.push(model);
-                }
-            }
-            // models not updated yet are kept, should retraining fail
-            results.extend(old_models.map(|(_, model)| model));
-            *models = results;
-            if !update_failed {
-                return Ok(vec![None; models.len()]);
-            }
-        }
-
-        // Fall through to slow path: retrain from scratch
-        self.retrain_from_scratch(surrogates, xt, yt, spec)
+    /// Global index of the first point of iteration `iter` (`iter * batch`)
+    pub(crate) fn point_index(&self, iter: u64) -> usize {
+        iter as usize * self.config.qei_config.batch
     }
 }

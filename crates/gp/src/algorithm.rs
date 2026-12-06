@@ -1,12 +1,18 @@
 use crate::errors::{GpError, Result};
-use crate::linalg::{UPLO, cholesky, eigh, qr, singular_values, solve_triangular, tri_solve};
+use crate::linalg::{
+    UPLO, cholesky, cholesky_inverse, eigh, qr, singular_values, solve_triangular, tri_solve,
+};
 use crate::mean_models::*;
 use crate::optimization::{
-    CobylaParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, into_f64,
-    multistart_minimize, pls_rotation, prepare_multistart,
+    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, check_active, check_kpls_dim,
+    group_rotation, into_f64, multistart_minimize, pls_column_scales, pls_rotation,
+    prepare_multistart,
 };
-use crate::parameters::{GpParams, GpValidParams};
-use crate::utils::{DiffMatrix, NormalizedData, check_training_size, pairwise_differences};
+use crate::parameters::{GpParams, GpValidParams, ThetaOptimizer, n_groups};
+use crate::utils::{
+    DiffMatrix, NormalizedData, check_training_size, differences, group_distances, group_jacobian,
+    pairwise_differences,
+};
 use crate::{ParamTuning, ThetaTuning, correlation_models::*};
 
 use linfa::prelude::{DatasetBase, Fit, Float, PredictInplace};
@@ -24,10 +30,16 @@ use std::sync::OnceLock;
 
 /// Default number of multistart for hyperparameters optimization
 pub const GP_OPTIM_N_START: usize = 10;
-/// Minimum of function evaluations for COBYLA optimizer
-pub const GP_COBYLA_MIN_EVAL: usize = 25;
-/// Maximum of function evaluations for COBYLA optimizer
-pub const GP_COBYLA_MAX_EVAL: usize = 1000;
+/// Minimum number of likelihood evaluations of a GP hyperparameters optimization start
+pub const GP_OPTIM_MIN_EVAL: usize = 25;
+/// Default maximum number of likelihood evaluations of a GP hyperparameters optimization start
+pub const GP_OPTIM_MAX_EVAL: usize = 1000;
+/// Minimum number of likelihood evaluations of a GP hyperparameters optimization start
+#[deprecated(since = "0.39.0", note = "use GP_OPTIM_MIN_EVAL")]
+pub const GP_COBYLA_MIN_EVAL: usize = GP_OPTIM_MIN_EVAL;
+/// Default maximum number of likelihood evaluations of a GP hyperparameters optimization start
+#[deprecated(since = "0.39.0", note = "use GP_OPTIM_MAX_EVAL")]
+pub const GP_COBYLA_MAX_EVAL: usize = GP_OPTIM_MAX_EVAL;
 
 /// Internal parameters computed Gp during training
 /// used later on in prediction computations
@@ -328,7 +340,7 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         let corr = self._compute_correlation(&xnorm);
         let (rt, u) = self._compute_rt_u(&xnorm, &corr);
 
-        let cross_dx = pairwise_differences(&xnorm, &xnorm);
+        let cross_dx = self.kernel_distances(pairwise_differences(&xnorm, &xnorm));
         let k = self
             .params
             .corr
@@ -364,7 +376,7 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
     /// Compute correlation matrix given x points specified as a (n, nx) matrix
     fn _compute_correlation(&self, xnorm: &ArrayBase<impl Data<Elem = F>, Ix2>) -> Array2<F> {
         // Get pairwise componentwise L1-distances to the input training set
-        let dx = pairwise_differences(xnorm, &self.xt_norm.data);
+        let dx = self.kernel_distances(pairwise_differences(xnorm, &self.xt_norm.data));
         // Compute the correlation function
         let r = self
             .params
@@ -373,6 +385,64 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         let n_obs = xnorm.nrows();
         let nt = self.xt_norm.data.nrows();
         r.into_shape_with_order((n_obs, nt)).unwrap().to_owned()
+    }
+
+    /// Distances given to the correlation model for the differences `d` (n, nx)
+    /// between normalized points: with theta groups, the Euclidean norms of the
+    /// differences of each group (n, n_groups), otherwise the differences
+    fn kernel_distances(&self, d: Array2<F>) -> Array2<F> {
+        match self.params.theta_groups.as_deref() {
+            Some(groups) => group_distances(&d, groups),
+            None => d,
+        }
+    }
+
+    /// With theta groups, the correlation model sees the normalized point `x` and
+    /// the training points through their group distances: returns the origin and
+    /// the opposite of the group distances (nt, n_groups), a point and training
+    /// points of the correlation model whose differences are the group distances
+    /// (`differences` gives `x - xtrain`), together with the differences (nt, nx)
+    /// and the group distances themselves
+    fn group_distances_from(
+        &self,
+        x: &ArrayBase<impl Data<Elem = F>, Ix1>,
+        groups: &[usize],
+    ) -> (Array1<F>, Array2<F>, Array2<F>, Array2<F>) {
+        let d = differences(x, &self.xt_norm.data);
+        let dist = group_distances(&d, groups);
+        let origin = Array1::zeros(dist.ncols());
+        let xtrain = dist.mapv(|v| -v);
+        (origin, xtrain, d, dist)
+    }
+
+    /// Derivatives of the correlations r(x, xtrain) (nt, nx) wrt the normalized point `x`
+    fn correlation_jac(&self, x: &ArrayBase<impl Data<Elem = F>, Ix1>) -> Array2<F> {
+        let corr = &self.params.corr;
+        match self.params.theta_groups.as_deref() {
+            None => corr.jac(x, &self.xt_norm.data, &self.theta, &self.w_star),
+            Some(groups) => {
+                let (origin, xtrain, d, dist) = self.group_distances_from(x, groups);
+                let jac_dist = corr.jac(&origin, &xtrain, &self.theta, &self.w_star);
+                group_jacobian(&jac_dist, &d, &dist, groups)
+            }
+        }
+    }
+
+    /// Correlations r(x, xtrain) (nt, 1) and their derivatives (nt, nx) wrt the
+    /// normalized point `x`
+    fn correlation_with_jac(
+        &self,
+        x: &ArrayBase<impl Data<Elem = F>, Ix1>,
+    ) -> (Array2<F>, Array2<F>) {
+        let corr = &self.params.corr;
+        match self.params.theta_groups.as_deref() {
+            None => corr.rval_with_jac(x, &self.xt_norm.data, &self.theta, &self.w_star),
+            Some(groups) => {
+                let (origin, xtrain, d, dist) = self.group_distances_from(x, groups);
+                let (r, jac_dist) = corr.rval_with_jac(&origin, &xtrain, &self.theta, &self.w_star);
+                (r, group_jacobian(&jac_dist, &d, &dist, groups))
+            }
+        }
     }
 
     /// Sample the gaussian process for `n_traj` trajectories using cholesky decomposition
@@ -431,9 +501,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         self.likelihood
     }
 
-    /// Retrieve number of PLS components 1 <= n <= x dimension
+    /// Retrieve number of PLS components 1 <= n <= x dimension, `None` without
+    /// dimension reduction (in particular with theta groups alone, where one
+    /// theta component weights each group)
     pub fn kpls_dim(&self) -> Option<usize> {
-        if self.w_star.ncols() < self.xt_norm.ncols() {
+        // The weights map the inputs of the correlation model (input columns, or
+        // groups of columns with theta groups) to the theta components
+        if self.params.kpls_dim.is_some() && self.w_star.ncols() < self.w_star.nrows() {
             Some(self.w_star.ncols())
         } else {
             None
@@ -471,7 +545,8 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
 
         // R22 (m, m): correlation among the new points themselves (+ nugget and noise ratio),
         // built the same way `reduced_likelihood` builds R for a fresh fit.
-        let new_distances = DiffMatrix::new(&xnew_norm);
+        let mut new_distances = DiffMatrix::new(&xnew_norm);
+        new_distances.d = self.kernel_distances(std::mem::take(&mut new_distances.d));
         let rnew =
             self.params
                 .corr
@@ -561,69 +636,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
 
     /// Predict derivatives of the output prediction
     /// wrt the kxth component at a set of n points `x` specified as a (n, nx) matrix where x has nx components.
+    /// This is the `kx` column of [`predict_gradients`](Self::predict_gradients).
     pub fn predict_kth_derivatives(
         &self,
         x: &ArrayBase<impl Data<Elem = F>, Ix2>,
         kx: usize,
     ) -> Array1<F> {
-        let xnorm = (x - &self.xt_norm.mean) / &self.xt_norm.std;
-        let corr = self._compute_correlation(&xnorm);
-
-        let beta = &self.inner_params.beta;
-        let gamma = &self.inner_params.gamma;
-
-        let df_dx_kx = if self.inner_params.beta.nrows() <= 1 + self.xt_norm.data.ncols() {
-            // for constant or linear: df/dx = cst ([0] or [1]) for all x, so takes use x[0] to get the constant
-            let df = self.params.mean.jac(&x.row(0));
-            let df_dx = df.t().row(kx).dot(beta);
-            df_dx.broadcast((x.nrows(), 1)).unwrap().to_owned()
-        } else {
-            // for quadratic df/dx really depends on x
-            let mut dfdx = Array2::zeros((x.nrows(), 1));
-            Zip::from(dfdx.rows_mut())
-                .and(xnorm.rows())
-                .for_each(|mut dfxi, xi| {
-                    let df = self.params.mean.jac(&xi);
-                    let df_dx = (df.t().row(kx)).dot(beta);
-                    dfxi.assign(&df_dx);
-                });
-            dfdx
-        };
-
-        let nr = x.nrows();
-        let nc = self.xt_norm.data.nrows();
-        let d_dx_1 = &xnorm
-            .column(kx)
-            .to_owned()
-            .into_shape_with_order((nr, 1))
-            .unwrap()
-            .broadcast((nr, nc))
-            .unwrap()
-            .to_owned();
-
-        let d_dx_2 = self
-            .xt_norm
-            .data
-            .column(kx)
-            .to_owned()
-            .as_standard_layout()
-            .into_shape_with_order((1, nc))
-            .unwrap()
-            .to_owned();
-
-        let d_dx = d_dx_1 - d_dx_2;
-
-        // Get pairwise componentwise L1-distances to the input training set
-        let theta = &self.theta.to_owned();
-        let d_dx_corr = d_dx * corr;
-
-        // (df(xnew)/dx).beta + (dr(xnew)/dx).R^-1(ytrain - f.beta)
-        // gamma = R^-1(ytrain - f.beta)
-        // Warning: squared exponential only
-        let res = (df_dx_kx - d_dx_corr.dot(gamma).map(|v| F::cast(2.) * theta[kx] * *v))
-            * self.yt_norm.std[0]
-            / self.xt_norm.std[kx];
-        res.column(0).to_owned()
+        self.predict_gradients(x).column(kx).to_owned()
     }
 
     /// Predict derivatives at a set of point `x` specified as a (n, nx) matrix where x has nx components.
@@ -653,10 +672,7 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         let df = self.params.mean.jac(&xnorm.row(0));
         let df_dx = df.t().dot(beta);
 
-        let dr = self
-            .params
-            .corr
-            .jac(&xnorm.row(0), &self.xt_norm.data, &self.theta, &self.w_star);
+        let dr = self.correlation_jac(&xnorm.row(0));
 
         let dr_dx = df_dx + dr.t().dot(gamma);
         Zip::from(jac.rows_mut())
@@ -681,10 +697,7 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         let xnorm = (x - &self.xt_norm.mean) / &self.xt_norm.std;
 
         // r(x, X) (n, 1) and dr(x, X)/dx (n, nx)
-        let (r, dr) =
-            self.params
-                .corr
-                .rval_with_jac(&xnorm, &self.xt_norm.data, &self.theta, &self.w_star);
+        let (r, dr) = self.correlation_with_jac(&xnorm);
         // f(x) (1, p) and df(x)/dx (p, nx)
         let f = self.params.mean.coefs(&xnorm.view().insert_axis(Axis(0)));
         let df = self.params.mean.jac(&xnorm);
@@ -859,24 +872,52 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         let y = dataset.targets().to_owned().insert_axis(Axis(1));
         check_training_size(x)?;
         check_kpls_dim(self.kpls_dim(), x.ncols())?;
+        check_columns_options(self.theta_groups(), self.unscaled_columns(), x.ncols())?;
 
-        let dim = if let Some(n_components) = self.kpls_dim() {
-            *n_components
-        } else {
-            x.ncols()
-        };
+        // Number of theta components
+        let dim = self.theta_dim(x.ncols());
 
         let active = match self.theta_tuning() {
-            ThetaTuning::Partial { active, .. } => active.to_vec(),
+            ThetaTuning::Partial { active, .. } => {
+                check_active(active, dim)?;
+                active.to_vec()
+            }
             ThetaTuning::Fixed(_) | ThetaTuning::Full { .. } => (0..dim).collect::<Vec<_>>(),
         };
-        // Initial guess for theta
-        let theta0 = broadcast_theta0(self.theta_tuning().init(), dim);
+        // Initial guess for theta, also the fixed theta, with one value per component
+        let theta0 = broadcast_theta0(self.theta_tuning().init(), dim)?;
 
-        let xtrain = NormalizedData::new(x);
+        let xtrain = NormalizedData::new_with_unscaled(x, self.unscaled_columns());
         let ytrain = NormalizedData::new(&y);
 
-        let w_star = pls_rotation(x, &y, self.kpls_dim())?;
+        // Weights of the inputs of the correlation model, the input columns or,
+        // with theta groups, the groups of columns: PLS rotations (reduced to one
+        // row per group with groups) or identity. PLS works on the normalized
+        // inputs, the unscaled columns of each group scaled together to a unit
+        // total variance (`pls_column_scales`), and its weights are expressed in
+        // the coordinates the correlation model sees (unscaled columns centered).
+        // Without unscaled columns, PLS standardizes the inputs itself, as
+        // `xtrain` is (same results as before, to the last digit)
+        let pls = || -> Result<Array2<F>> {
+            if self.unscaled_columns().is_empty() {
+                return pls_rotation(x, &y, self.kpls_dim(), true);
+            }
+            let scales =
+                pls_column_scales(&xtrain.data, self.unscaled_columns(), self.theta_groups());
+            let w = pls_rotation(
+                &(&xtrain.data / &scales),
+                &ytrain.data,
+                self.kpls_dim(),
+                false,
+            )?;
+            Ok(w / &scales.insert_axis(Axis(1)))
+        };
+        let w_star = match (self.theta_groups(), self.kpls_dim()) {
+            (Some(groups), None) => Array2::eye(n_groups(groups)),
+            (None, None) => Array2::eye(x.ncols()),
+            (Some(groups), Some(_)) => group_rotation(&pls()?, groups),
+            (None, Some(_)) => pls()?,
+        };
         let mut x_distances = DiffMatrix::new(&xtrain.data);
         let sums = x_distances
             .d
@@ -885,10 +926,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
         if *sums.min().unwrap() == F::zero() {
             log::warn!("Warning: multiple x have the same value (at least same row twice).");
         }
+        // Inputs of the correlation model: with theta groups, the Euclidean norms
+        // of the differences of each group
+        let mut kernel_distances = std::mem::take(&mut x_distances.d);
+        if let Some(groups) = self.theta_groups() {
+            kernel_distances = group_distances(&kernel_distances, groups);
+        }
         // Distances are transformed once for all correlation computations below
-        let prepared_distances = self
-            .corr()
-            .prepare_distances(std::mem::take(&mut x_distances.d));
+        let prepared_distances = self.corr().prepare_distances(kernel_distances);
         let fx = self.mean().coefs(&xtrain.data);
 
         // Noise ratio: either fixed or optimized along with theta
@@ -899,14 +944,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
 
         // Theta base value, components to optimize (none when theta is fixed) and their bounds
         let (theta_base, active, theta_bounds) = match self.theta_tuning() {
-            ThetaTuning::Fixed(init) => (init.to_owned(), vec![], vec![]),
+            ThetaTuning::Fixed(_) => (theta0.to_owned(), vec![], vec![]),
             ThetaTuning::Full { init: _, bounds }
             | ThetaTuning::Partial {
                 init: _,
                 bounds,
                 active: _,
             } => {
-                let bounds = broadcast_bounds(bounds, w_star.ncols());
+                let bounds = broadcast_bounds(bounds, dim)?;
 
                 // Select bounds wrt to activity
                 let active_bounds = bounds
@@ -925,7 +970,24 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
             (Array1::zeros(0), noise0)
         } else {
             let base: f64 = 10.;
-            let objfn = |x: &[f64], _gradient: Option<&mut [f64]>, _params: &mut ()| -> f64 {
+            // Optimizer actually used: COBYLA when L-BFGS-B lacks the likelihood gradient
+            let theta_optimizer = match self.theta_optimizer() {
+                ThetaOptimizer::Lbfgsb if n_theta > 0 && !self.corr().supports_theta_grad() => {
+                    log::info!(
+                        "{} correlation model has no derivatives wrt theta: COBYLA is used instead of L-BFGS-B",
+                        self.corr()
+                    );
+                    ThetaOptimizer::Cobyla
+                }
+                theta_optimizer => theta_optimizer,
+            };
+            let algorithm = match theta_optimizer {
+                ThetaOptimizer::Cobyla => Algorithm::Cobyla,
+                ThetaOptimizer::Lbfgsb => Algorithm::Lbfgsb,
+            };
+            let ystd2 = ytrain.std[0] * ytrain.std[0];
+            // Opposite of the likelihood and its gradient when requested (L-BFGS-B)
+            let objfn = |x: &[f64], gradient: Option<&mut [f64]>, _params: &mut ()| -> f64 {
                 let mut theta = theta_base.to_owned();
                 std::iter::zip(&active, &x[..n_theta])
                     .for_each(|(&i, xi)| theta[i] = F::cast(base.powf(*xi)));
@@ -943,17 +1005,34 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
                 let rxx =
                     self.corr()
                         .rval_from_prepared_distances(&prepared_distances, &theta, &w_star);
-                match reduced_likelihood(
+                let Ok((lkh, inner_params)) = reduced_likelihood(
                     &fx,
-                    rxx,
+                    rxx.view(),
                     &x_distances,
                     &ytrain,
                     self.nugget(),
                     noise_ratio,
-                ) {
-                    Ok(r) => -into_f64(&r.0),
-                    Err(_) => f64::INFINITY,
+                ) else {
+                    return f64::INFINITY;
+                };
+                if let Some(gradient) = gradient {
+                    let Some(grad) = reduced_likelihood_gradient(
+                        self.corr(),
+                        &x_distances,
+                        &prepared_distances,
+                        &rxx,
+                        &theta,
+                        &w_star,
+                        &inner_params,
+                        inner_params.sigma2 / ystd2,
+                        &active,
+                        noise_bounds.map(|_| noise_ratio),
+                    ) else {
+                        return f64::INFINITY;
+                    };
+                    std::iter::zip(gradient.iter_mut(), &grad).for_each(|(g, v)| *g = -into_f64(v));
                 }
+                -into_f64(&lkh)
             };
 
             // Optimization parameters: [theta_active..., [noise_ratio]] (log10 scale)
@@ -966,13 +1045,17 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
             // Multistart: user params0 + LHS samples within bounds
             let (params_inits, bounds) =
                 prepare_multistart(self.n_start(), &Array1::from_vec(params0), &bounds);
+            // Evaluations budget of a start scaled by the optimizer factor
+            let maxeval = theta_optimizer
+                .max_eval((10 * params_inits.ncols()).clamp(GP_OPTIM_MIN_EVAL, self.max_eval()));
             let opt_params = multistart_minimize(
                 objfn,
                 &params_inits,
                 &bounds,
-                CobylaParams {
-                    maxeval: (10 * params_inits.ncols()).clamp(GP_COBYLA_MIN_EVAL, self.max_eval()),
-                    ..CobylaParams::default()
+                OptimParams {
+                    algorithm,
+                    maxeval,
+                    ..OptimParams::default()
                 },
                 self.cancellation(),
             );
@@ -991,15 +1074,15 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>, D: Data<Elem
 
         // Set optimized theta components
         let opt_theta = match self.theta_tuning() {
-            ThetaTuning::Fixed(init) => init.to_owned(),
+            ThetaTuning::Fixed(_) => theta0,
             ThetaTuning::Full { init: _, bounds: _ } => opt_active,
             ThetaTuning::Partial {
-                init,
+                init: _,
                 bounds: _,
                 active,
             } => {
                 // In case of partial optimization we set only active components
-                let mut opt_theta = init.to_owned();
+                let mut opt_theta = theta0;
                 std::iter::zip(active.clone(), opt_active)
                     .for_each(|(i, xi)| opt_theta[i] = F::cast(xi));
                 opt_theta
@@ -1087,6 +1170,55 @@ fn reduced_likelihood<F: Float>(
     gls_params(r_chol, ft, ft_qr, yt, ytrain.std[0])
 }
 
+/// Compute the gradient of the reduced likelihood wrt log10 of the optimized hyperparameters:
+/// the `active` theta components, then the noise ratio when `noise_ratio` is given (optimized).
+/// corr: correlation model providing derivatives wrt theta,
+/// x_distances: pairs of x samples (only indices and number of samples are used),
+/// prepared: distances between x samples prepared by `corr`,
+/// rxx: correlation factors of the pairs (given theta and w_star),
+/// inner_params: internal params computed by [reduced_likelihood] with rxx,
+/// sigma2: process variance estimated on normalized output training values.
+/// Returns None when the correlation model does not provide derivatives wrt theta.
+///
+/// With R the correlation matrix, gamma = R^-1 (y - F beta) and Psi = gamma gamma^t / sigma2 - R^-1,
+/// d(reduced_likelihood)/d(log10 p) = p tr(Psi dR/dp) for any hyperparameter p
+/// as beta and sigma2 derivatives vanish at their optimal values.
+#[allow(clippy::too_many_arguments)]
+fn reduced_likelihood_gradient<F: Float>(
+    corr: &impl CorrelationModel<F>,
+    x_distances: &DiffMatrix<F>,
+    prepared: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    rxx: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    theta: &ArrayBase<impl Data<Elem = F>, Ix1>,
+    w_star: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    inner_params: &GpInnerParams<F>,
+    sigma2: F,
+    active: &[usize],
+    noise_ratio: Option<F>,
+) -> Option<Array1<F>> {
+    let r_inv = cholesky_inverse(&inner_params.r_chol).ok()?;
+    let gamma = inner_params.gamma.column(0);
+    let mut grad = Vec::with_capacity(active.len() + 1);
+    if !active.is_empty() {
+        // dR/dtheta_l is zero on the diagonal and equal to r_ij . dln(r_ij)/dtheta_l otherwise:
+        // tr(Psi dR/dtheta_l) = 2 sum_{i<j} Psi_ij r_ij dln(r_ij)/dtheta_l
+        let coefs = Zip::from(x_distances.d_indices.rows())
+            .and(rxx.column(0))
+            .map_collect(|ij, &r| {
+                (gamma[ij[0]] * gamma[ij[1]] / sigma2 - r_inv[[ij[0], ij[1]]]) * r
+            });
+        let dlog_r = corr.log_rval_theta_grad_dot(prepared, theta, w_star, &coefs)?;
+        let two = F::cast(2.);
+        grad.extend(active.iter().map(|&l| two * theta[l] * dlog_r[l]));
+    }
+    if let Some(noise_ratio) = noise_ratio {
+        // dR/d(noise_ratio) = I: tr(Psi) = gamma^t gamma / sigma2 - tr(R^-1)
+        let tr_psi = gamma.dot(&gamma) / sigma2 - r_inv.diag().sum();
+        grad.push(noise_ratio * tr_psi);
+    }
+    Some(Array1::from_vec(grad))
+}
+
 /// Generalized least squares estimation of the GP parameters and reduced likelihood given
 /// the Cholesky factor `r_chol` of the correlation matrix R, the regression matrix whitened
 /// by R `ft = r_chol^-1 . F` with its QR decomposition, the normalized outputs whitened by R
@@ -1125,6 +1257,28 @@ fn gls_params<F: Float>(
             r_inv_f: OnceLock::new(),
         },
     ))
+}
+
+/// Check theta groups and unscaled columns against the input dimension `nx`
+fn check_columns_options(
+    theta_groups: Option<&[usize]>,
+    unscaled_columns: &[usize],
+    nx: usize,
+) -> Result<()> {
+    if let Some(groups) = theta_groups
+        && groups.len() != nx
+    {
+        return Err(GpError::InvalidValueError(format!(
+            "`theta_groups` should give one group per input column ({nx}), got {}",
+            groups.len()
+        )));
+    }
+    if let Some(j) = unscaled_columns.iter().find(|&&j| j >= nx) {
+        return Err(GpError::InvalidValueError(format!(
+            "unscaled column {j} out of range: the inputs have {nx} columns"
+        )));
+    }
+    Ok(())
 }
 
 /// Sample the gaussian process for `n_traj` trajectories using either
@@ -2237,5 +2391,1112 @@ mod tests {
         assert_eq!(loaded.noise_ratio(), 0.);
         assert_eq!(*loaded.params.noise_ratio(), ParamTuning::Fixed(0.));
         assert_abs_diff_eq!(loaded.predict(&xt).unwrap(), gp.predict(&xt).unwrap());
+    }
+
+    macro_rules! test_reduced_likelihood_gradient {
+        ($regr:ident, $corr:ident, $case:ident) => {
+            paste! {
+                #[test]
+                fn [<test_reduced_likelihood_gradient_ $regr:snake _ $corr:snake _ $case>]() {
+                    let xlimits = array![[-3., 3.], [-3., 3.], [-3., 3.]];
+                    let xt = Lhs::new(&xlimits)
+                        .with_rng(Xoshiro256Plus::seed_from_u64(42))
+                        .sample(25);
+                    let yt = sin_mix(&xt).insert_axis(Axis(1));
+                    let xtrain = NormalizedData::new(&xt);
+                    let ytrain = NormalizedData::new(&yt);
+                    let x_distances = DiffMatrix::new(&xtrain.data);
+                    let fx = [<$regr Mean>]::default().coefs(&xtrain.data);
+                    let corr = [<$corr Corr>]::default();
+                    let nugget = 100. * f64::EPSILON;
+                    let (theta, w_star, active, noise) = match stringify!($case) {
+                        "kpls" => (
+                            array![0.8, 1.7],
+                            array![[0.6, -0.3], [-0.5, 0.8], [0.4, 0.2]],
+                            vec![0, 1],
+                            None,
+                        ),
+                        "partial" => (array![0.8, 1.5, 0.4], Array2::eye(3), vec![0, 2], None),
+                        "noise" => (array![0.8, 1.5, 0.4], Array2::eye(3), vec![0, 1, 2], Some(1e-2)),
+                        // groups [0, 0, 1]: weights of the 2 groups
+                        "groups" => (array![0.8, 1.5], Array2::eye(2), vec![0, 1], None),
+                        "groups_kpls" => (array![1.2], array![[0.7], [-0.4]], vec![0], None),
+                        _ => (array![0.8, 1.5, 0.4], Array2::eye(3), vec![0, 1, 2], None),
+                    };
+                    // Inputs of the correlation model: group distances with groups
+                    let kernel_distances = if stringify!($case).starts_with("groups") {
+                        group_distances(&x_distances.d, &[0, 0, 1])
+                    } else {
+                        x_distances.d.clone()
+                    };
+                    let prepared = corr.prepare_distances(kernel_distances);
+                    let noise_ratio = noise.unwrap_or(0.);
+                    let lkh = |theta: &Array1<f64>, noise_ratio: f64| {
+                        let rxx = corr.rval_from_prepared_distances(&prepared, theta, &w_star);
+                        reduced_likelihood(&fx, rxx, &x_distances, &ytrain, nugget, noise_ratio)
+                            .unwrap()
+                    };
+
+                    let rxx = corr.rval_from_prepared_distances(&prepared, &theta, &w_star);
+                    let (_, inner_params) = lkh(&theta, noise_ratio);
+                    let sigma2 = inner_params.sigma2 / (ytrain.std[0] * ytrain.std[0]);
+                    let grad = reduced_likelihood_gradient(
+                        &corr, &x_distances, &prepared, &rxx, &theta, &w_star, &inner_params,
+                        sigma2, &active, noise,
+                    )
+                    .unwrap();
+                    assert_eq!(grad.len(), active.len() + usize::from(noise.is_some()));
+
+                    // central finite differences wrt log10 of hyperparameters
+                    let e = 1e-6;
+                    let step = 10f64.powf(e);
+                    for (k, &l) in active.iter().enumerate() {
+                        let (mut tp, mut tm) = (theta.clone(), theta.clone());
+                        tp[l] *= step;
+                        tm[l] /= step;
+                        let fdiff = (lkh(&tp, noise_ratio).0 - lkh(&tm, noise_ratio).0) / (2. * e);
+                        assert_abs_diff_eq!(grad[k], fdiff, epsilon = 1e-5 * (1. + fdiff.abs()));
+                    }
+                    if noise.is_some() {
+                        let fdiff = (lkh(&theta, noise_ratio * step).0
+                            - lkh(&theta, noise_ratio / step).0)
+                            / (2. * e);
+                        assert_abs_diff_eq!(
+                            grad[active.len()],
+                            fdiff,
+                            epsilon = 1e-5 * (1. + fdiff.abs())
+                        );
+                    }
+                }
+            }
+        };
+    }
+
+    test_reduced_likelihood_gradient!(Constant, SquaredExponential, full);
+    test_reduced_likelihood_gradient!(Constant, AbsoluteExponential, full);
+    test_reduced_likelihood_gradient!(Constant, Matern32, full);
+    test_reduced_likelihood_gradient!(Constant, Matern52, full);
+    test_reduced_likelihood_gradient!(Linear, SquaredExponential, full);
+    test_reduced_likelihood_gradient!(Linear, Matern52, full);
+    test_reduced_likelihood_gradient!(Quadratic, SquaredExponential, full);
+    test_reduced_likelihood_gradient!(Quadratic, Matern32, full);
+    test_reduced_likelihood_gradient!(Constant, SquaredExponential, kpls);
+    test_reduced_likelihood_gradient!(Linear, Matern52, kpls);
+    test_reduced_likelihood_gradient!(Constant, Matern32, partial);
+    test_reduced_likelihood_gradient!(Quadratic, AbsoluteExponential, partial);
+    test_reduced_likelihood_gradient!(Constant, SquaredExponential, noise);
+    test_reduced_likelihood_gradient!(Linear, Matern52, noise);
+    test_reduced_likelihood_gradient!(Constant, SquaredExponential, groups);
+    test_reduced_likelihood_gradient!(Constant, AbsoluteExponential, groups);
+    test_reduced_likelihood_gradient!(Constant, Matern32, groups);
+    test_reduced_likelihood_gradient!(Linear, Matern52, groups);
+    test_reduced_likelihood_gradient!(Constant, Matern52, groups_kpls);
+    test_reduced_likelihood_gradient!(Constant, AbsoluteExponential, groups_kpls);
+
+    #[test]
+    fn test_lbfgsb_theta_optimizer() {
+        for dim in [2, 5] {
+            let xlimits = array![[-3., 3.]].broadcast((dim, 2)).unwrap().to_owned();
+            let xt = Lhs::new(&xlimits)
+                .with_rng(Xoshiro256Plus::seed_from_u64(42))
+                .sample(12 * dim);
+            let yt = xt.map_axis(Axis(1), |x| {
+                x.iter()
+                    .enumerate()
+                    .map(|(i, &v): (usize, &f64)| (i as f64 + 1.).sqrt() * v.sin() + 0.1 * v * v)
+                    .sum::<f64>()
+            });
+            let fit = |theta_optimizer| {
+                GaussianProcess::<f64, ConstantMean, Matern52Corr>::params(
+                    ConstantMean::default(),
+                    Matern52Corr::default(),
+                )
+                .theta_optimizer(theta_optimizer)
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fitting")
+            };
+            let cobyla = fit(ThetaOptimizer::Cobyla);
+            let lbfgsb = fit(ThetaOptimizer::Lbfgsb);
+            println!(
+                "dim={dim}: likelihood cobyla={} lbfgsb={}",
+                cobyla.likelihood(),
+                lbfgsb.likelihood()
+            );
+            assert_eq!(lbfgsb.params.theta_optimizer(), ThetaOptimizer::Lbfgsb);
+            assert!(lbfgsb.likelihood() >= cobyla.likelihood() - 1e-3 * cobyla.likelihood().abs());
+            // interpolation of training data
+            let ypred = lbfgsb.predict(&xt).unwrap();
+            assert_abs_diff_eq!(ypred, yt, epsilon = 1e-4 * (1. + yt.mapv(f64::abs).sum()));
+        }
+    }
+
+    #[test]
+    fn test_lbfgsb_theta_optimizer_partial() {
+        let xlimits = array![[-3., 3.], [-3., 3.], [-3., 3.]];
+        let xt = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(30);
+        let yt = sin_mix(&xt);
+        let init = array![0.1, 0.5, 0.1];
+        let gp = GaussianProcess::<f64, ConstantMean, Matern52Corr>::params(
+            ConstantMean::default(),
+            Matern52Corr::default(),
+        )
+        .theta_tuning(ThetaTuning::Partial {
+            init: init.clone(),
+            bounds: array![(1e-2, 1e1)],
+            active: vec![0, 2],
+        })
+        .theta_optimizer(ThetaOptimizer::Lbfgsb)
+        .fit(&Dataset::new(xt.clone(), yt.clone()))
+        .expect("GP fitting");
+        // non active component is kept
+        assert_eq!(gp.theta()[1], init[1]);
+        assert!(gp.theta()[0] != init[0] || gp.theta()[2] != init[2]);
+        let ypred = gp.predict(&xt).unwrap();
+        assert_abs_diff_eq!(ypred, yt, epsilon = 1e-4 * (1. + yt.mapv(f64::abs).sum()));
+    }
+
+    #[test]
+    fn test_lbfgsb_with_noise_ratio() {
+        let noise_std = 0.1;
+        let (xt, yt) = noisy_sin(40, noise_std, 42);
+        let fit = |theta_optimizer| {
+            Kriging::params()
+                .noise_ratio(ParamTuning::Optimized {
+                    init: 1e-2,
+                    bounds: (1e-8, 10.),
+                })
+                .theta_optimizer(theta_optimizer)
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fitting")
+        };
+        let cobyla = fit(ThetaOptimizer::Cobyla);
+        let lbfgsb = fit(ThetaOptimizer::Lbfgsb);
+        println!(
+            "likelihood cobyla={} lbfgsb={}, noise variance cobyla={} lbfgsb={}",
+            cobyla.likelihood(),
+            lbfgsb.likelihood(),
+            cobyla.noise_variance(),
+            lbfgsb.noise_variance()
+        );
+        assert!(lbfgsb.likelihood() >= cobyla.likelihood() - 1e-3 * cobyla.likelihood().abs());
+        let noise_var = noise_std * noise_std;
+        assert!(
+            lbfgsb.noise_variance() > noise_var / 4. && lbfgsb.noise_variance() < 4. * noise_var,
+            "noise variance {} should be close to {noise_var}",
+            lbfgsb.noise_variance()
+        );
+    }
+
+    #[test]
+    fn test_lbfgsb_theta_optimizer_fallback() {
+        // correlation model without derivatives wrt theta falls back to COBYLA
+        #[derive(Clone, Copy, Debug, Default)]
+        struct NoThetaGradCorr(SquaredExponentialCorr);
+        impl fmt::Display for NoThetaGradCorr {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "NoThetaGrad")
+            }
+        }
+        impl CorrelationModel<f64> for NoThetaGradCorr {
+            fn rval_from_distances(
+                &self,
+                distances: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+                theta: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+                weights: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+            ) -> Array2<f64> {
+                self.0.rval_from_distances(distances, theta, weights)
+            }
+            fn jac(
+                &self,
+                x: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+                xtrain: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+                theta: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+                weights: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+            ) -> Array2<f64> {
+                self.0.jac(x, xtrain, theta, weights)
+            }
+            fn rval_with_jac(
+                &self,
+                x: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+                xtrain: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+                theta: &ArrayBase<impl Data<Elem = f64>, Ix1>,
+                weights: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+            ) -> (Array2<f64>, Array2<f64>) {
+                self.0.rval_with_jac(x, xtrain, theta, weights)
+            }
+        }
+
+        let xt = array![[0.0], [5.0], [10.0], [15.0], [18.0], [20.0], [25.0]];
+        let yt = array![0.0, 1.0, 1.5, 0.9, 1.0, -0.3, 0.2];
+        let fit = |theta_optimizer| {
+            GaussianProcess::<f64, ConstantMean, NoThetaGradCorr>::params(
+                ConstantMean::default(),
+                NoThetaGradCorr::default(),
+            )
+            .theta_optimizer(theta_optimizer)
+            .fit(&Dataset::new(xt.clone(), yt.clone()))
+            .expect("GP fitting")
+        };
+        assert_eq!(
+            fit(ThetaOptimizer::Lbfgsb).theta(),
+            fit(ThetaOptimizer::Cobyla).theta()
+        );
+    }
+
+    #[test]
+    fn test_theta_optimizer_max_eval() {
+        for n in [1, 25, 30, 50, 1000] {
+            assert_eq!(ThetaOptimizer::Cobyla.max_eval(n), n);
+        }
+        assert_eq!(ThetaOptimizer::Cobyla.max_eval_factor(), 1.);
+        assert_eq!(ThetaOptimizer::Lbfgsb.max_eval(50), 25);
+        assert_eq!(ThetaOptimizer::Lbfgsb.max_eval(25), 13);
+        assert_eq!(ThetaOptimizer::Lbfgsb.max_eval(1), 1);
+        assert_eq!(ThetaOptimizer::Lbfgsb.max_eval(0), 1);
+    }
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_optimizer_serialization() {
+        let (xt, yt) = noisy_sin(20, 0.1, 0);
+        let gp = Kriging::params()
+            .theta_optimizer(ThetaOptimizer::Lbfgsb)
+            .fit(&Dataset::new(xt.clone(), yt))
+            .expect("GP fitting");
+        let mut value = serde_json::to_value(&gp).unwrap();
+        assert_eq!(value["params"]["theta_optimizer"], "Lbfgsb");
+        let loaded: GaussianProcess<f64, ConstantMean, SquaredExponentialCorr> =
+            serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.params.theta_optimizer(), ThetaOptimizer::Lbfgsb);
+        assert_abs_diff_eq!(loaded.predict(&xt).unwrap(), gp.predict(&xt).unwrap());
+
+        // JSON models saved before theta optimizer introduction load with COBYLA
+        value["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("theta_optimizer");
+        let loaded: GaussianProcess<f64, ConstantMean, SquaredExponentialCorr> =
+            serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.params.theta_optimizer(), ThetaOptimizer::Cobyla);
+    }
+
+    /// Training data of the theta optimizer bench: `nt` LHS points in [-3, 3]^dim
+    fn theta_bench_data(dim: usize, nt: usize) -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[-3., 3.]].broadcast((dim, 2)).unwrap().to_owned();
+        let xt = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(nt);
+        let yt = xt.map_axis(Axis(1), |x| {
+            x.iter()
+                .enumerate()
+                .map(|(i, &v): (usize, &f64)| (i as f64 + 1.).sqrt() * v.sin() + 0.1 * v * v)
+                .sum::<f64>()
+        });
+        (xt, yt)
+    }
+
+    /// Time per call of the likelihood and of its gradient parts (Matern52):
+    /// cargo test --release -p egobox-gp -- --ignored --nocapture profile_likelihood_gradient
+    #[test]
+    #[ignore]
+    fn profile_likelihood_gradient() {
+        use std::time::Instant;
+        let time = |reps: usize, mut f: Box<dyn FnMut() + '_>| {
+            f();
+            let now = Instant::now();
+            for _ in 0..reps {
+                f();
+            }
+            now.elapsed().as_secs_f64() * 1e3 / reps as f64
+        };
+        for (dim, nt) in [(5, 60), (10, 120), (20, 200)] {
+            let (xt, yt) = theta_bench_data(dim, nt);
+            let yt = yt.insert_axis(Axis(1));
+            let xtrain = NormalizedData::new(&xt);
+            let ytrain = NormalizedData::new(&yt);
+            let x_distances = DiffMatrix::new(&xtrain.data);
+            let fx = ConstantMean::default().coefs(&xtrain.data);
+            let corr = Matern52Corr::default();
+            let prepared = corr.prepare_distances(x_distances.d.clone());
+            let nugget = 100. * f64::EPSILON;
+            let theta = Array1::from_elem(dim, 0.3);
+            let w_star = Array2::eye(dim);
+            let active = (0..dim).collect::<Vec<_>>();
+            let reps = 20;
+
+            let rxx = corr.rval_from_prepared_distances(&prepared, &theta, &w_star);
+            let (_, inner_params) =
+                reduced_likelihood(&fx, rxx.view(), &x_distances, &ytrain, nugget, 0.).unwrap();
+            let sigma2 = inner_params.sigma2 / (ytrain.std[0] * ytrain.std[0]);
+
+            let t_rval = time(
+                reps,
+                Box::new(|| {
+                    corr.rval_from_prepared_distances(&prepared, &theta, &w_star);
+                }),
+            );
+            let t_chol = time(
+                reps,
+                Box::new(|| {
+                    cholesky(correlation_matrix(&x_distances, &rxx, nugget)).unwrap();
+                }),
+            );
+            let t_lkh = time(
+                reps,
+                Box::new(|| {
+                    let rxx = corr.rval_from_prepared_distances(&prepared, &theta, &w_star);
+                    reduced_likelihood(&fx, rxx, &x_distances, &ytrain, nugget, 0.).unwrap();
+                }),
+            );
+            let t_solve = time(
+                reps,
+                Box::new(|| {
+                    solve_triangular(&inner_params.r_chol, Array2::eye(nt), UPLO::Lower).unwrap();
+                }),
+            );
+            let r_chol_inv =
+                solve_triangular(&inner_params.r_chol, Array2::eye(nt), UPLO::Lower).unwrap();
+            let t_dot = time(
+                reps,
+                Box::new(|| {
+                    r_chol_inv.t().dot(&r_chol_inv);
+                }),
+            );
+            let t_inv = time(
+                reps,
+                Box::new(|| {
+                    cholesky_inverse(&inner_params.r_chol).unwrap();
+                }),
+            );
+            // same inverse as the triangular solve
+            assert_abs_diff_eq!(
+                cholesky_inverse(&inner_params.r_chol).unwrap(),
+                r_chol_inv.t().dot(&r_chol_inv),
+                epsilon = 1e-6 * r_chol_inv.mapv(f64::abs).sum()
+            );
+            let coefs = Array1::from_elem(x_distances.d.nrows(), 1e-3);
+            let t_dlog = time(
+                reps,
+                Box::new(|| {
+                    corr.log_rval_theta_grad_dot(&prepared, &theta, &w_star, &coefs);
+                }),
+            );
+            let t_grad = time(
+                reps,
+                Box::new(|| {
+                    reduced_likelihood_gradient(
+                        &corr,
+                        &x_distances,
+                        &prepared,
+                        &rxx,
+                        &theta,
+                        &w_star,
+                        &inner_params,
+                        sigma2,
+                        &active,
+                        None,
+                    )
+                    .unwrap();
+                }),
+            );
+            println!(
+                "dim={dim} nt={nt} (ms/call): likelihood={t_lkh:.3} [rval={t_rval:.3} cholesky={t_chol:.3}] \
+                 gradient={t_grad:.3} [cholesky_inverse={t_inv:.3} (vs solve(L, I)={t_solve:.3} \
+                 + dot={t_dot:.3}) dlog_r={t_dlog:.3}]"
+            );
+        }
+    }
+
+    /// Evaluations used by each start of the theta optimization (debug log of the basin adapter):
+    /// RUST_LOG=egobox_gp::basin_optimizer=debug cargo test --release -p egobox-gp -- --ignored --nocapture profile_theta_optimizer_evaluations
+    #[test]
+    #[ignore]
+    fn profile_theta_optimizer_evaluations() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        for (dim, nt) in [(5, 60), (10, 120), (20, 200)] {
+            let (xt, yt) = theta_bench_data(dim, nt);
+            for theta_optimizer in [ThetaOptimizer::Cobyla, ThetaOptimizer::Lbfgsb] {
+                println!("=== dim={dim} nt={nt} {theta_optimizer:?}");
+                let now = std::time::Instant::now();
+                let gp = GaussianProcess::<f64, ConstantMean, Matern52Corr>::params(
+                    ConstantMean::default(),
+                    Matern52Corr::default(),
+                )
+                .max_eval(50)
+                .theta_optimizer(theta_optimizer)
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fitting");
+                println!(
+                    "=== dim={dim} {theta_optimizer:?}: likelihood={} in {:?}",
+                    gp.likelihood(),
+                    now.elapsed()
+                );
+            }
+        }
+    }
+
+    /// Smooth function of 3 inputs, the second one ranging over [0, 100]
+    fn three_inputs(x: &Array2<f64>) -> Array1<f64> {
+        x.map_axis(Axis(1), |r| {
+            (r[0] * 3.).sin() + (r[1] / 30.).cos() + r[2] * r[2]
+        })
+    }
+
+    fn three_inputs_data(n: usize) -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[0., 1.], [0., 100.], [-1., 1.]];
+        let xt = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(n);
+        let yt = three_inputs(&xt);
+        (xt, yt)
+    }
+
+    #[test]
+    fn test_identity_theta_groups_as_without_groups() {
+        // One group per column: the same model as without groups
+        let (xt, yt) = three_inputs_data(20);
+        let ds = Dataset::new(xt, yt);
+        let gp = Kriging::params().fit(&ds).expect("GP fit");
+        let grouped = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 2]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_abs_diff_eq!(grouped.theta(), gp.theta(), epsilon = 1e-12);
+        assert_abs_diff_eq!(grouped.likelihood(), gp.likelihood(), epsilon = 1e-12);
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            grouped.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-12
+        );
+        assert_eq!(grouped.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_theta_groups_tie_components() {
+        // Columns 0 and 2 share a theta component: with fixed values, the model
+        // is the one without groups where they have the same value
+        let (xt, yt) = three_inputs_data(20);
+        let ds = Dataset::new(xt, yt);
+        let grouped = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .theta_tuning(ThetaTuning::Fixed(array![0.7, 0.2]))
+            .fit(&ds)
+            .expect("GP fit");
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![0.7, 0.2, 0.7]))
+            .fit(&ds)
+            .expect("GP fit");
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            grouped.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(
+            grouped.predict_gradients(&x),
+            gp.predict_gradients(&x),
+            epsilon = 1e-10
+        );
+        // Optimized: one theta component per group, no PLS
+        let optimized = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(optimized.theta().len(), 2);
+        assert_eq!(optimized.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_unscaled_columns() {
+        // An unscaled column with theta t is a scaled one with theta t * std
+        let (xt, yt) = three_inputs_data(20);
+        let std1 = xt.column(1).std(1.);
+        let ds = Dataset::new(xt.clone(), yt.clone());
+        let unscaled = Kriging::params()
+            .unscaled_columns(&[1])
+            .theta_tuning(ThetaTuning::Fixed(array![2., 0.01, 1.]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(unscaled.xt_norm.std[1], 1.);
+        let mean1 = xt.column(1).mean().unwrap();
+        assert_abs_diff_eq!(
+            unscaled.xt_norm.data.column(1),
+            xt.column(1).mapv(|v| v - mean1),
+            epsilon = 1e-12
+        );
+        let scaled = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![2., 0.01 * std1, 1.]))
+            .fit(&ds)
+            .expect("GP fit");
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            unscaled.predict(&x).unwrap(),
+            scaled.predict(&x).unwrap(),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(
+            unscaled.predict_gradients(&x),
+            scaled.predict_gradients(&x),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_tuning_lengths() {
+        // Theta values given with the wrong length are errors, not panics: one
+        // value, or one per theta component (input, group or PLS component)
+        let (xt, yt) = three_inputs_data(12);
+        let ds = Dataset::new(xt, yt);
+        let full =
+            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
+        let invalid = [
+            (
+                Kriging::params()
+                    .kpls_dim(Some(1))
+                    .theta_tuning(full(array![0.1, 0.1, 0.1], array![(1e-3, 10.)])),
+                "Initial theta should have 1 value, got 3",
+            ),
+            (
+                Kriging::params().theta_tuning(full(array![0.1, 0.1], array![(1e-3, 10.)])),
+                "Initial theta should have 1 or 3 values",
+            ),
+            (
+                Kriging::params().theta_tuning(full(array![0.1], array![(1e-3, 10.), (1e-3, 10.)])),
+                "Theta bounds should have 1 or 3 values",
+            ),
+            (
+                Kriging::params()
+                    .kpls_dim(Some(1))
+                    .theta_tuning(full(array![0.1], Array1::from_elem(3, (1e-3, 10.)))),
+                "Theta bounds should have 1 value, got 3",
+            ),
+            (
+                Kriging::params().theta_tuning(ThetaTuning::Fixed(array![0.5, 0.5])),
+                "Initial theta should have 1 or 3 values",
+            ),
+            (
+                Kriging::params().theta_tuning(ThetaTuning::Partial {
+                    init: array![0.1, 0.1, 0.1],
+                    bounds: array![(1e-3, 10.)],
+                    active: vec![5],
+                }),
+                "Active theta component 5 out of range",
+            ),
+        ];
+        for (params, message) in invalid {
+            let err = params.fit(&ds).expect_err("invalid theta tuning");
+            assert!(err.to_string().contains(message), "{err}");
+        }
+
+        // One fixed value is used for every component
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Fixed(array![0.5]))
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(gp.theta(), &array![0.5, 0.5, 0.5]);
+        let x = array![[0.3, 12., -0.5]];
+        assert_abs_diff_eq!(
+            gp.predict_kth_derivatives(&x, 2),
+            gp.predict_gradients(&x).column(2),
+            epsilon = 1e-10
+        );
+        // Partial optimization from one initial value: the other components keep it
+        let gp = Kriging::params()
+            .theta_tuning(ThetaTuning::Partial {
+                init: array![0.5],
+                bounds: array![(1e-3, 10.)],
+                active: vec![2],
+            })
+            .fit(&ds)
+            .expect("GP fit");
+        assert_eq!(gp.theta().len(), 3);
+        assert_eq!((gp.theta()[0], gp.theta()[1]), (0.5, 0.5));
+    }
+
+    #[test]
+    fn test_invalid_theta_groups_and_unscaled_columns() {
+        use linfa::ParamGuard;
+        let (xt, yt) = three_inputs_data(10);
+        let ds = Dataset::new(xt, yt);
+        // With PLS, at most one component per group and one theta initial
+        // value per component; groups numbered from 0 with no gap, one theta
+        // initial value per group
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(1))
+                .check()
+                .is_ok()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(3))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1., 1.]))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 2, 2]))
+                .check()
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .theta_tuning(ThetaTuning::Fixed(array![1., 1., 1.]))
+                .check()
+                .is_err()
+        );
+        // One group per column, unscaled columns in range
+        assert!(
+            Kriging::<f64>::params()
+                .theta_groups(Some(vec![0, 1]))
+                .fit(&ds)
+                .is_err()
+        );
+        assert!(
+            Kriging::<f64>::params()
+                .unscaled_columns(&[3])
+                .fit(&ds)
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_groups_save_load() {
+        // The grouping is saved with the model, which needs it to predict; unscaled
+        // columns are not, the model's normalization holds them
+        fn check<Corr>(corr: Corr)
+        where
+            Corr: CorrelationModel<f64> + Serialize + for<'de> Deserialize<'de>,
+        {
+            let (xt, yt) = three_inputs_data(20);
+            let gp = GpParams::new(ConstantMean(), corr)
+                .theta_groups(Some(vec![0, 1, 0]))
+                .unscaled_columns(&[1])
+                .fit(&Dataset::new(xt, yt))
+                .expect("GP fit");
+            let json = serde_json::to_string(&gp).unwrap();
+            assert!(json.contains("theta_groups") && !json.contains("unscaled_columns"));
+            let loaded: GaussianProcess<f64, ConstantMean, Corr> =
+                serde_json::from_str(&json).unwrap();
+            let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+            assert_abs_diff_eq!(
+                loaded.predict(&x).unwrap(),
+                gp.predict(&x).unwrap(),
+                epsilon = 1e-12
+            );
+            assert_abs_diff_eq!(
+                loaded.predict_gradients(&x),
+                gp.predict_gradients(&x),
+                epsilon = 1e-12
+            );
+            assert_eq!(loaded.kpls_dim(), None);
+            assert_eq!(loaded.theta().len(), 2);
+        }
+        check(SquaredExponentialCorr());
+        check(Matern52Corr());
+    }
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_groups_saved_without_groups() {
+        // Models saved before the grouping was saved held it in their weights, a
+        // (nx, n_groups) 0/1 matrix, with the squared exponential correlation only:
+        // they load without groups and predict the same
+        let (xt, yt) = three_inputs_data(20);
+        let gp = Kriging::params()
+            .theta_groups(Some(vec![0, 1, 0]))
+            .fit(&Dataset::new(xt, yt))
+            .expect("GP fit");
+        let mut value = serde_json::to_value(&gp).unwrap();
+        value["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("theta_groups");
+        value["w_star"] = serde_json::to_value(array![[1., 0.], [0., 1.], [1., 0.]]).unwrap();
+        let loaded: GaussianProcess<f64, ConstantMean, SquaredExponentialCorr> =
+            serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.params.theta_groups(), None);
+        let x = array![[0.3, 12., -0.5], [0.8, 77., 0.2]];
+        assert_abs_diff_eq!(
+            loaded.predict(&x).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(
+            loaded.predict_var(&x).unwrap(),
+            gp.predict_var(&x).unwrap(),
+            epsilon = 1e-10
+        );
+    }
+
+    /// Training data of a function of three inputs, the first two of the same scale
+    fn grouped_inputs_data() -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[-1., 1.], [-1., 1.], [0., 1.]];
+        let xt: Array2<f64> = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(0))
+            .sample(15);
+        let yt = xt.map_axis(Axis(1), |x| (3. * x[0]).sin() + x[0] * x[1] + x[2] * x[2]);
+        (xt, yt)
+    }
+
+    /// Rotation of the first two columns of `x`
+    fn rotate(x: &Array2<f64>, angle: f64) -> Array2<f64> {
+        let (c, s) = (angle.cos(), angle.sin());
+        let mut rotated = x.to_owned();
+        Zip::from(rotated.rows_mut())
+            .and(x.rows())
+            .for_each(|mut r, x| {
+                r[0] = c * x[0] - s * x[1];
+                r[1] = s * x[0] + c * x[1];
+            });
+        rotated
+    }
+
+    macro_rules! test_theta_groups_any_corr {
+        ($corr:ident) => {
+            paste! {
+                #[test]
+                fn [<test_theta_groups_euclidean_ $corr:snake>]() {
+                    // The first two columns form a group measured by the Euclidean norm
+                    // of their differences: rotating them doesn't change the model
+                    // (they are only centered, rotation commuting with centering)
+                    let (xt, yt) = grouped_inputs_data();
+                    let fit = |xt: &Array2<f64>| {
+                        GpParams::new(ConstantMean(), [<$corr Corr>]())
+                            .theta_groups(Some(vec![0, 0, 1]))
+                            .unscaled_columns(&[0, 1])
+                            .theta_tuning(ThetaTuning::Fixed(array![1.5, 2.]))
+                            .fit(&Dataset::new(xt.to_owned(), yt.to_owned()))
+                            .expect("GP fit")
+                    };
+                    let angle = 0.7;
+                    let gp = fit(&xt);
+                    let gp_rotated = fit(&rotate(&xt, angle));
+                    let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+                    let x_rotated = rotate(&x, angle);
+                    assert_abs_diff_eq!(
+                        gp_rotated.predict(&x_rotated).unwrap(),
+                        gp.predict(&x).unwrap(),
+                        epsilon = 1e-8
+                    );
+                    assert_abs_diff_eq!(
+                        gp_rotated.predict_var(&x_rotated).unwrap(),
+                        gp.predict_var(&x).unwrap(),
+                        epsilon = 1e-8
+                    );
+                    // Training points are still interpolated
+                    assert_abs_diff_eq!(gp.predict(&xt).unwrap(), yt, epsilon = 1e-6);
+                }
+
+                #[test]
+                fn [<test_theta_groups_gradients_ $corr:snake>]() {
+                    let (xt, yt) = grouped_inputs_data();
+                    let gp = GpParams::new(ConstantMean(), [<$corr Corr>]())
+                        .theta_groups(Some(vec![0, 0, 1]))
+                        .fit(&Dataset::new(xt.to_owned(), yt))
+                        .expect("GP fit");
+                    let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+                    let dvals = gp.predict_gradients(&x);
+                    let dvars = gp.predict_var_gradients(&x);
+                    assert_fdiff_close(|x| gp.predict(x).unwrap(), &x, &dvals, 1.);
+                    assert_fdiff_close(|x| gp.predict_var(x).unwrap(), &x, &dvars, gp.variance());
+                    let (dvals2, dvars2) = gp.predict_valvar_gradients(&x);
+                    assert_abs_diff_eq!(dvals2, dvals, epsilon = 1e-12);
+                    assert_abs_diff_eq!(dvars2, dvars, epsilon = 1e-12);
+                    // kth derivatives with groups go through the gradients
+                    assert_abs_diff_eq!(gp.predict_kth_derivatives(&x, 1), dvals.column(1));
+                    // finite at the training points, where a group distance is 0
+                    let dvals = gp.predict_gradients(&xt);
+                    assert!(dvals.iter().all(|g| g.is_finite()));
+                }
+
+                #[test]
+                fn [<test_group_jacobian_with_weights_ $corr:snake>]() {
+                    // Derivatives of the correlations wrt the differences through the
+                    // group distances, with weights reducing the groups to fewer theta
+                    // components (as PLS would)
+                    let corr = [<$corr Corr>]();
+                    let groups = [0, 0, 1, 2, 2];
+                    let theta = array![1.3, 0.6];
+                    let weights = array![[0.8, -0.2], [0.3, 0.9], [-0.5, 0.4]];
+                    let d = Array2::random_using(
+                        (6, 5),
+                        Uniform::new(-1., 1.),
+                        &mut Xoshiro256Plus::seed_from_u64(3),
+                    );
+                    let r = |d: &Array2<f64>| {
+                        corr.rval_from_distances(&group_distances(d, &groups), &theta, &weights)
+                    };
+                    let dist = group_distances(&d, &groups);
+                    let jac_dist = corr.jac(&Array1::zeros(3), &dist.mapv(|v| -v), &theta, &weights);
+                    let jac = group_jacobian(&jac_dist, &d, &dist, &groups);
+                    let e = 1e-6;
+                    for k in 0..d.ncols() {
+                        let (mut dp, mut dm) = (d.clone(), d.clone());
+                        dp.column_mut(k).mapv_inplace(|v| v + e);
+                        dm.column_mut(k).mapv_inplace(|v| v - e);
+                        let fdiff = (r(&dp) - r(&dm)).mapv(|v| v / (2. * e));
+                        for i in 0..d.nrows() {
+                            assert_abs_diff_eq!(
+                                jac[[i, k]],
+                                fdiff[[i, 0]],
+                                epsilon = 1e-6 * (1. + fdiff[[i, 0]].abs())
+                            );
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    test_theta_groups_any_corr!(SquaredExponential);
+    test_theta_groups_any_corr!(AbsoluteExponential);
+    test_theta_groups_any_corr!(Matern32);
+    test_theta_groups_any_corr!(Matern52);
+
+    /// Training data of a function of five inputs, in three groups `[0, 0, 1, 2, 2]`
+    fn five_inputs_data() -> (Array2<f64>, Array1<f64>) {
+        let xlimits = array![[-1., 1.], [-1., 1.], [-1., 1.], [-1., 1.], [0., 1.]];
+        let xt: Array2<f64> = Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(1))
+            .sample(25);
+        let yt = xt.map_axis(Axis(1), |x| {
+            (3. * x[0]).sin() + x[1] * x[2] + x[3] * x[3] + 0.5 * x[4]
+        });
+        (xt, yt)
+    }
+
+    const FIVE_INPUTS_GROUPS: [usize; 5] = [0, 0, 1, 2, 2];
+
+    #[test]
+    fn test_theta_groups_kpls_weights() {
+        // With PLS, the weights of the groups are the root sums of squares of the
+        // PLS rotation rows of their columns, one theta component per PLS component
+        let (xt, yt) = five_inputs_data();
+        let gp = Kriging::params()
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(2))
+            .fit(&Dataset::new(xt.clone(), yt.clone()))
+            .expect("GP fit");
+        assert_eq!(gp.theta().len(), 2);
+        assert_eq!(gp.kpls_dim(), Some(2));
+        let rotation = pls_rotation(&xt, &yt.insert_axis(Axis(1)), Some(&2), true).unwrap();
+        let expected = group_rotation(&rotation, &FIVE_INPUTS_GROUPS);
+        assert_eq!(gp.w_star.dim(), (3, 2));
+        assert_abs_diff_eq!(gp.w_star, expected, epsilon = 1e-12);
+        assert_abs_diff_eq!(
+            expected.row(0).mapv(|v| v * v),
+            rotation.row(0).mapv(|v| v * v) + rotation.row(1).mapv(|v| v * v),
+            epsilon = 1e-12
+        );
+        // as many components as groups: no reduction
+        let gp = Kriging::params()
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(3))
+            .fit(&Dataset::new(xt, five_inputs_data().1))
+            .expect("GP fit");
+        assert_eq!(gp.kpls_dim(), None);
+    }
+
+    #[test]
+    fn test_kpls_unscaled_column_alone() {
+        // An unscaled column alone in its group is standardized for PLS, its
+        // weight being expressed in its centered units: the model is the one
+        // where it is scaled
+        let (mut xt, yt) = five_inputs_data();
+        xt.column_mut(1).mapv_inplace(|v| 10. * v);
+        let fit = |unscaled: &[usize]| {
+            Kriging::params()
+                .unscaled_columns(unscaled)
+                .kpls_dim(Some(2))
+                .theta_tuning(ThetaTuning::Fixed(array![0.7, 1.3]))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fit")
+        };
+        let (gp, gp_scaled) = (fit(&[1]), fit(&[]));
+        let std = gp_scaled.xt_norm.std[1];
+        assert_abs_diff_eq!(
+            gp.w_star.row(1).mapv(|v| v * std),
+            gp_scaled.w_star.row(1),
+            epsilon = 1e-10
+        );
+        let x = xt.slice(s![..5, ..]).mapv(|v| v + 0.05);
+        assert_abs_diff_eq!(
+            gp.predict(&x).unwrap(),
+            gp_scaled.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_group_scale_invariance() {
+        // The unscaled columns of a group are scaled together for PLS, by the
+        // root of their total variance: scaling the variable doesn't change the
+        // model
+        let (xt, yt) = grouped_inputs_data();
+        let fit = |xt: &Array2<f64>| {
+            Kriging::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .unscaled_columns(&[0, 1])
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1.5]))
+                .fit(&Dataset::new(xt.to_owned(), yt.to_owned()))
+                .expect("GP fit")
+        };
+        let scale = |x: &Array2<f64>| {
+            let mut x = x.to_owned();
+            x.slice_mut(s![.., ..2]).mapv_inplace(|v| 10. * v);
+            x
+        };
+        let gp = fit(&xt);
+        let gp_scaled = fit(&scale(&xt));
+        let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+        assert_abs_diff_eq!(
+            gp_scaled.predict(&scale(&x)).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+        assert_abs_diff_eq!(
+            gp_scaled.predict_var(&scale(&x)).unwrap(),
+            gp.predict_var(&x).unwrap(),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_rotation_invariance() {
+        // Rotating the two columns of a group of unscaled columns rotates their
+        // PLS weights, leaving the weight of the group, hence the model, unchanged
+        let (xt, yt) = grouped_inputs_data();
+        let fit = |xt: &Array2<f64>| {
+            Kriging::params()
+                .theta_groups(Some(vec![0, 0, 1]))
+                .unscaled_columns(&[0, 1])
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![1.5]))
+                .fit(&Dataset::new(xt.to_owned(), yt.to_owned()))
+                .expect("GP fit")
+        };
+        let angle = 0.7;
+        let gp = fit(&xt);
+        let gp_rotated = fit(&rotate(&xt, angle));
+        assert_eq!(gp.kpls_dim(), Some(1));
+        assert_abs_diff_eq!(gp_rotated.w_star, gp.w_star, epsilon = 1e-10);
+        let x = array![[0.3, -0.6, 0.5], [-0.8, 0.1, 0.2], [0.05, 0.9, 0.7]];
+        let x_rotated = rotate(&x, angle);
+        assert_abs_diff_eq!(
+            gp_rotated.predict(&x_rotated).unwrap(),
+            gp.predict(&x).unwrap(),
+            epsilon = 1e-8
+        );
+        assert_abs_diff_eq!(
+            gp_rotated.predict_var(&x_rotated).unwrap(),
+            gp.predict_var(&x).unwrap(),
+            epsilon = 1e-8
+        );
+    }
+
+    #[test]
+    fn test_theta_groups_kpls_as_theta_per_group() {
+        // The kernel of each group only depends on its distance: with the squared
+        // exponential (resp. absolute exponential) correlation, the PLS components
+        // `theta_l` give group `g` the theta `‖theta ⊙ w_g‖` (resp. `Σ_l theta_l |w_gl|`)
+        fn check<Corr: CorrelationModel<f64>>(corr: Corr, per_group: fn(&Array1<f64>) -> f64) {
+            let (xt, yt) = five_inputs_data();
+            let theta = array![1.3, 0.4];
+            let gp = GpParams::new(ConstantMean(), corr)
+                .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                .kpls_dim(Some(2))
+                .theta_tuning(ThetaTuning::Fixed(theta.clone()))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect("GP fit");
+            let theta_groups: Array1<f64> = gp
+                .w_star
+                .rows()
+                .into_iter()
+                .map(|w| per_group(&(&theta * &w)))
+                .collect();
+            let gp_groups = GpParams::new(ConstantMean(), corr)
+                .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                .theta_tuning(ThetaTuning::Fixed(theta_groups))
+                .fit(&Dataset::new(xt, yt))
+                .expect("GP fit");
+            let x = array![[0.3, -0.6, 0.5, 0.1, 0.9], [-0.8, 0.1, 0.2, -0.4, 0.3]];
+            assert_abs_diff_eq!(
+                gp.predict(&x).unwrap(),
+                gp_groups.predict(&x).unwrap(),
+                epsilon = 1e-10
+            );
+            assert_abs_diff_eq!(
+                gp.predict_var(&x).unwrap(),
+                gp_groups.predict_var(&x).unwrap(),
+                epsilon = 1e-10
+            );
+        }
+        check(SquaredExponentialCorr(), |tw| {
+            tw.mapv(|v| v * v).sum().sqrt()
+        });
+        check(AbsoluteExponentialCorr(), |tw| tw.mapv(f64::abs).sum());
+    }
+
+    macro_rules! test_theta_groups_kpls_gradients {
+        ($corr:ident) => {
+            paste! {
+                #[test]
+                fn [<test_theta_groups_kpls_gradients_ $corr:snake>]() {
+                    let (xt, yt) = five_inputs_data();
+                    let gp = GpParams::new(ConstantMean(), [<$corr Corr>]())
+                        .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+                        .kpls_dim(Some(2))
+                        .fit(&Dataset::new(xt.clone(), yt))
+                        .expect("GP fit");
+                    let x = array![[0.3, -0.6, 0.5, 0.1, 0.9], [-0.8, 0.1, 0.2, -0.4, 0.3]];
+                    let dvals = gp.predict_gradients(&x);
+                    let dvars = gp.predict_var_gradients(&x);
+                    assert_fdiff_close(|x| gp.predict(x).unwrap(), &x, &dvals, 1.);
+                    assert_fdiff_close(|x| gp.predict_var(x).unwrap(), &x, &dvars, gp.variance());
+                    assert!(gp.predict_gradients(&xt).iter().all(|g| g.is_finite()));
+                }
+            }
+        };
+    }
+
+    test_theta_groups_kpls_gradients!(SquaredExponential);
+    test_theta_groups_kpls_gradients!(AbsoluteExponential);
+    test_theta_groups_kpls_gradients!(Matern52);
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn test_theta_groups_kpls_save_load() {
+        let (xt, yt) = five_inputs_data();
+        let gp = GpParams::new(ConstantMean(), Matern52Corr())
+            .theta_groups(Some(FIVE_INPUTS_GROUPS.to_vec()))
+            .kpls_dim(Some(2))
+            .fit(&Dataset::new(xt.clone(), yt))
+            .expect("GP fit");
+        let json = serde_json::to_string(&gp).unwrap();
+        let loaded: GaussianProcess<f64, ConstantMean, Matern52Corr> =
+            serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.kpls_dim(), Some(2));
+        assert_abs_diff_eq!(
+            loaded.predict(&xt).unwrap(),
+            gp.predict(&xt).unwrap(),
+            epsilon = 1e-12
+        );
     }
 }

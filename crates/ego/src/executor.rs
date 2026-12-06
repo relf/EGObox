@@ -210,14 +210,14 @@ impl OptimizationObserver {
             info!(">>> Save history {:?} in {:?}", hist.shape(), filepath);
             save_npy(filepath, &hist)?;
 
-            // Save EgorState if EGOR_USE_STATE_RECORDING equals "WITH_ITER_STATE"
+            // Save EgorState when state recording is enabled (see `RuntimeFlags`)
             if self.state_recording {
                 let state_filename = format!("{}_{:04}.json", STATE_FILE_PREFIX, state.iter);
                 let state_filepath = std::path::Path::new(&self.dir).join(state_filename);
                 // Do not embed the surrogate GP models in the per-iteration state
                 // dump: they are by far the largest part of the state (GP training
                 // data and Cholesky factorizations) and are saved separately as GP
-                // files by the run recorder. Hot start checkpoints still serialize
+                // model files. Hot start checkpoints still serialize
                 // them for exact continuation.
                 let json = serde_json::to_value(state)
                     .map(|mut value| {
@@ -308,9 +308,9 @@ where
     let (exec, start_iter) = if checkpoint && path.exists() {
         let saved: ExactCheckpoint<EgorSolver<SB, C>, BasinState> = read_exact_checkpoint(&path)?;
         let (mut solver, mut state, counts) = saved.into_parts();
-        // Not saved in checkpoints, taken from the configuration of this run
-        solver.config.feasibility_first = config.feasibility_first;
         solver.cancellation = cancellation;
+        // Not saved in checkpoints (see `ValidEgorConfig::design_space`)
+        solver.config.design_space = config.design_space.clone();
         if let HotStartMode::ExtendedIters(n) = config.hot_start {
             state.inner.max_iters = state.inner.max_iters.checked_add(n).ok_or_else(|| {
                 EgoError::InvalidConfigError("extended iteration budget overflows".into())

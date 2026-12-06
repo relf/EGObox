@@ -4,7 +4,8 @@ use crate::clustering::{find_best_number_of_clusters, sort_by_cluster};
 use crate::errors::MoeError;
 use crate::errors::Result;
 use crate::experts::{
-    Expert, allowed_experts, cross_validation_error, gp_expert_params, sgp_expert_params,
+    Expert, allowed_experts, configure_full_gp, cross_validation_error, gp_expert_params,
+    sgp_expert_params,
 };
 use crate::parameters::{GpMixtureParams, GpMixtureValidParams};
 use crate::persistence::{read_model, write_model};
@@ -206,13 +207,7 @@ impl GpMixtureValidParams<f64> {
                 let errors: Vec<(Expert, f64)> = candidates
                     .iter()
                     .map(|&expert| {
-                        let err = cross_validation_error(
-                            expert,
-                            self.kpls_dim(),
-                            self.noise_ratio(),
-                            &mut dataset,
-                            self.cancellation(),
-                        );
+                        let err = cross_validation_error(expert, self, &mut dataset);
                         (expert, err)
                     })
                     .collect();
@@ -237,9 +232,7 @@ impl GpMixtureValidParams<f64> {
                 let mut expert_params = gp_expert_params(best.0);
                 expert_params.n_start(self.n_start());
                 expert_params.max_eval(self.max_eval());
-                expert_params.kpls_dim(self.kpls_dim());
-                expert_params.noise_ratio(self.noise_ratio().clone());
-                expert_params.cancellation(self.cancellation().clone());
+                configure_full_gp(&mut *expert_params, self);
                 if nc > 0 && self.theta_tunings().len() == 1 {
                     expert_params.theta_tuning(self.theta_tunings()[0].clone());
                 } else {
@@ -2085,6 +2078,68 @@ mod tests {
         assert!(
             estimated > noise_var / 4. && estimated < 4. * noise_var,
             "noise variance {estimated} should be close to {noise_var}"
+        );
+    }
+
+    #[test]
+    fn test_moe_theta_optimizer() {
+        let (xt, yt) = noisy_sin(40, 0.);
+        let ds = Dataset::new(xt, yt);
+        let fit = |theta_optimizer| {
+            GpMixture::params()
+                .n_clusters(NbClusters::fixed(1))
+                .correlation_spec(CorrelationSpec::SQUAREDEXPONENTIAL | CorrelationSpec::MATERN52)
+                .theta_optimizer(theta_optimizer)
+                .with_rng(Xoshiro256Plus::seed_from_u64(0))
+                .fit(&ds)
+                .expect("MOE fitted")
+        };
+        let cobyla = fit(crate::ThetaOptimizer::Cobyla);
+        let lbfgsb = fit(crate::ThetaOptimizer::Lbfgsb);
+        assert_eq!(
+            lbfgsb.params.theta_optimizer(),
+            crate::ThetaOptimizer::Lbfgsb
+        );
+        let (lkh_cobyla, lkh_lbfgsb) = (
+            cobyla.experts()[0].likelihood(),
+            lbfgsb.experts()[0].likelihood(),
+        );
+        println!("likelihood cobyla={lkh_cobyla} lbfgsb={lkh_lbfgsb}");
+        // L-BFGS-B is used to train the selected expert
+        if cobyla.experts()[0].to_string() == lbfgsb.experts()[0].to_string() {
+            assert!(lkh_lbfgsb >= lkh_cobyla - 1e-3 * lkh_cobyla.abs());
+        }
+    }
+
+    #[test]
+    fn test_single_cluster_smooth_gradients() {
+        // Fewer points than dimensions: the gaussian mixture density underflows
+        // away from the data, and smooth gradients used to be NaN there
+        let xt = Array2::from_shape_fn((5, 7), |(i, j)| ((i * 7 + j) as f64 * 0.37).sin());
+        let yt = xt.column(0).mapv(|v| v * v) + xt.column(3);
+        let train = |recombination| {
+            GpMixtureParams::new_with_rng(GpType::FullGp, Xoshiro256Plus::seed_from_u64(0))
+                .recombination(recombination)
+                .check()
+                .unwrap()
+                .train(&xt, &yt)
+                .unwrap()
+        };
+        let smooth = train(Recombination::Smooth(Some(1.)));
+        let hard = train(Recombination::Hard);
+        let x = Array2::from_shape_fn((20, 7), |(i, j)| -2. + 0.2 * i as f64 + 0.1 * j as f64);
+        let grads = smooth.predict_gradients(&x.view()).unwrap();
+        assert!(grads.iter().all(|g| g.is_finite()));
+        assert_abs_diff_eq!(
+            grads,
+            hard.predict_gradients(&x.view()).unwrap(),
+            epsilon = 1e-12
+        );
+        let var_grads = smooth.predict_var_gradients(&x.view()).unwrap();
+        assert_abs_diff_eq!(
+            var_grads,
+            hard.predict_var_gradients(&x.view()).unwrap(),
+            epsilon = 1e-12
         );
     }
 }

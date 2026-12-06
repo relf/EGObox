@@ -4,7 +4,7 @@
 
 mod context;
 mod sampling;
-mod space;
+pub(crate) mod space;
 mod surrogate;
 
 pub use context::MixintContext;
@@ -15,11 +15,12 @@ pub use surrogate::MixintGpMixture;
 use crate::errors::{MoeError, Result};
 use crate::xtypes::XType;
 use crate::{
-    Clustering, CorrelationSpec, GpMixtureParams, MixtureGpSurrogate, NbClusters, Recombination,
-    RegressionSpec,
+    Clustering, CorrelationSpec, DesignSpace, GpMixtureParams, HierarchicalGpMixtureParams,
+    HierarchicalGpMixtureValidParams, MixtureGpSurrogate, NbClusters, Recombination,
+    RegressionSpec, algebraic_kernel_unsupported_option,
 };
 use crate::{GpType, SurrogateBuilder};
-use egobox_gp::{ParamTuning, ThetaTuning};
+use egobox_gp::{ParamTuning, ThetaOptimizer, ThetaTuning};
 use linfa::traits::Fit;
 use linfa::{DatasetBase, ParamGuard};
 use ndarray::{ArrayBase, ArrayView1, ArrayView2, CowArray, Data, Ix1, Ix2};
@@ -42,6 +43,9 @@ pub struct MixintGpMixtureValidParams {
     /// whether data are in given in folded space (enum indexes) or not (enum masks)
     /// i.e for "blue" in ["red", "green", "blue"] either \[2\] or [0, 0, 1]
     work_in_folded_space: bool,
+    /// Optional hierarchical design space of the variables (training option)
+    #[serde(skip)]
+    design_space: Option<DesignSpace>,
 }
 
 impl MixintGpMixtureValidParams {
@@ -54,6 +58,40 @@ impl MixintGpMixtureValidParams {
     /// Sets the specification
     pub fn xtypes(&self) -> Option<&Vec<XType>> {
         self.xtypes.as_ref()
+    }
+
+    /// The optional hierarchical design space of the variables
+    pub fn design_space(&self) -> Option<&DesignSpace> {
+        self.design_space.as_ref()
+    }
+
+    /// Parameters of the hierarchical mixture to train instead of the
+    /// mixed-integer one: `None` without design space, without decreed
+    /// variable, or when the GP options don't allow the algebraic kernel
+    fn hierarchical_params(&self) -> Result<Option<HierarchicalGpMixtureValidParams>> {
+        let Some(design_space) = &self.design_space else {
+            return Ok(None);
+        };
+        if !design_space.has_decreed() {
+            // every variable is always included: nothing for the algebraic
+            // kernel to model, the points being corrected beforehand
+            log::debug!("Mixed-integer surrogate trained: no decreed variable");
+            return Ok(None);
+        }
+        let gpmix = self.gpmix_params.check_ref()?;
+        if let Some(option) = algebraic_kernel_unsupported_option(
+            gpmix.correlation_spec(),
+            &gpmix.n_clusters(),
+            gpmix.kpls_dim(),
+            gpmix.gp_type(),
+        ) {
+            log::debug!("Imputation surrogate trained: algebraic kernel unavailable with {option}");
+            return Ok(None);
+        }
+        HierarchicalGpMixtureParams::new(design_space, &self.gpmix_params)
+            .work_in_folded_space(self.work_in_folded_space)
+            .check()
+            .map(Some)
     }
 }
 
@@ -70,6 +108,7 @@ impl MixintGpMixtureParams {
             gpmix_params: surrogate_builder.clone(),
             xtypes: xtypes.map(|xt| xt.to_vec()),
             work_in_folded_space: false,
+            design_space: None,
         })
     }
 
@@ -81,6 +120,7 @@ impl MixintGpMixtureParams {
             gpmix_params: surrogate_builder.clone(),
             xtypes: None,
             work_in_folded_space: false,
+            design_space: None,
         })
     }
 
@@ -93,6 +133,26 @@ impl MixintGpMixtureParams {
     /// Gets the domain specification
     pub fn xtypes(&self) -> Option<&Vec<XType>> {
         self.0.xtypes.as_ref()
+    }
+
+    /// Sets the hierarchical design space of the variables, whose types should
+    /// be the given `xtypes`.
+    ///
+    /// With a design space which has decreed variables
+    /// ([`DesignSpace::has_decreed`]), training gives a
+    /// [`HierarchicalGpMixture`](crate::HierarchicalGpMixture) (with the
+    /// algebraic kernel) when the GP options allow it (see
+    /// [`algebraic_kernel_unsupported_option`]), otherwise a
+    /// [`MixintGpMixture`], which imputes excluded variables with their
+    /// default value when given corrected points. Without decreed variables,
+    /// every variable is always included and training gives a
+    /// [`MixintGpMixture`], as without design space.
+    ///
+    /// This only applies to the [`SurrogateBuilder`] training methods: fitting
+    /// these parameters always gives a [`MixintGpMixture`].
+    pub fn design_space(mut self, design_space: Option<DesignSpace>) -> Self {
+        self.0.design_space = design_space;
+        self
     }
 
     /// Sets the number of clusters
@@ -166,6 +226,12 @@ impl MixintGpMixtureParams {
     /// Sets the noise-to-signal ratio tuning of full GP experts
     pub fn noise_ratio(mut self, noise_ratio: ParamTuning<f64>) -> Self {
         self.0.gpmix_params = self.0.gpmix_params.noise_ratio(noise_ratio);
+        self
+    }
+
+    /// Sets the optimizer of the hyperparameters of full GP experts
+    pub fn theta_optimizer(mut self, theta_optimizer: ThetaOptimizer) -> Self {
+        self.0.gpmix_params = self.0.gpmix_params.theta_optimizer(theta_optimizer);
         self
     }
 
@@ -280,6 +346,11 @@ impl SurrogateBuilder for MixintGpMixtureParams {
         self.0.gpmix_params.set_noise_ratio(noise_ratio);
     }
 
+    /// Sets the optimizer of the hyperparameters of full GP experts
+    fn set_theta_optimizer(&mut self, theta_optimizer: ThetaOptimizer) {
+        self.0.gpmix_params.set_theta_optimizer(theta_optimizer);
+    }
+
     /// Sets the random generator used during training (e.g. clustering)
     fn set_rng(&mut self, rng: Xoshiro256Plus) {
         self.0.gpmix_params.set_rng(rng);
@@ -290,12 +361,21 @@ impl SurrogateBuilder for MixintGpMixtureParams {
         self.0.gpmix_params.set_cancellation(cancellation);
     }
 
+    /// Sets the hierarchical design space (see [`MixintGpMixtureParams::design_space`])
+    fn set_design_space(&mut self, design_space: Option<DesignSpace>) {
+        self.0.design_space = design_space;
+    }
+
     fn train(
         &self,
         xt: ArrayView2<f64>,
         yt: ArrayView1<f64>,
     ) -> Result<Box<dyn MixtureGpSurrogate>> {
-        let mixmoe = self.check_ref()?._train(&xt, &yt)?;
+        let params = self.check_ref()?;
+        if let Some(hierarchical) = params.hierarchical_params()? {
+            return Ok(Box::new(hierarchical.train(&xt, &yt)?));
+        }
+        let mixmoe = params._train(&xt, &yt)?;
         Ok(mixmoe).map(|mixmoe| Box::new(mixmoe) as Box<dyn MixtureGpSurrogate>)
     }
 
@@ -305,7 +385,13 @@ impl SurrogateBuilder for MixintGpMixtureParams {
         yt: ArrayView1<f64>,
         clustering: &Clustering,
     ) -> Result<Box<dyn MixtureGpSurrogate>> {
-        let mixmoe = self.check_ref()?._train_on_clusters(&xt, &yt, clustering)?;
+        let params = self.check_ref()?;
+        if let Some(hierarchical) = params.hierarchical_params()? {
+            return Ok(Box::new(
+                hierarchical.train_on_clusters(&xt, &yt, clustering)?,
+            ));
+        }
+        let mixmoe = params._train_on_clusters(&xt, &yt, clustering)?;
         Ok(mixmoe).map(|mixmoe| Box::new(mixmoe) as Box<dyn MixtureGpSurrogate>)
     }
 }
@@ -355,7 +441,7 @@ mod tests {
     };
 
     use egobox_doe::{Lhs, SamplingMethod};
-    use egobox_gp::{ParamTuning, ThetaTuning};
+    use egobox_gp::{ParamTuning, ThetaOptimizer, ThetaTuning};
     use linfa::Dataset;
     use linfa::ParamGuard;
     use linfa::traits::Fit;
@@ -377,6 +463,7 @@ mod tests {
         builder.set_theta_tunings(&theta_tunings);
         builder.set_optim_params(3, 42);
         builder.set_noise_ratio(ParamTuning::Fixed(0.1));
+        builder.set_theta_optimizer(ThetaOptimizer::Lbfgsb);
 
         assert_eq!(
             format!("{:?}", builder.xtypes()),
@@ -392,6 +479,7 @@ mod tests {
         assert_eq!(inner.theta_tunings(), &theta_tunings.to_vec());
         assert_eq!((inner.n_start(), inner.max_eval()), (3, 42));
         assert_eq!(inner.noise_ratio(), &ParamTuning::Fixed(0.1));
+        assert_eq!(inner.theta_optimizer(), ThetaOptimizer::Lbfgsb);
     }
 
     #[test]

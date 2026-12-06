@@ -80,16 +80,13 @@ pub(crate) fn hypervolume_progress(
     n_prev_rows: usize,
     excluded: &[usize],
 ) -> (f64, f64) {
-    use super::pareto::{ideal_and_nadir, pareto_front_indices};
+    use super::pareto::pareto_front_indices;
     use super::scalarization::Normalization;
     use crate::utils::is_feasible_at;
-    use ndarray::{Array2, s};
+    use ndarray::s;
 
     let objs = y_data.slice(s![.., ..n_obj]);
-    let finite: Vec<usize> = (0..objs.nrows())
-        .filter(|&i| objs.row(i).iter().all(|v| v.is_finite()))
-        .collect();
-    let normalization = Normalization::from_rows(&objs, &finite);
+    let normalization = Normalization::from_finite_rows(&objs);
     // Feasible Pareto front of the first rows (pareto_front_indices falls back to the least
     // infeasible point when no point is feasible)
     let feasible_front = |n_rows: usize| -> Vec<usize> {
@@ -109,18 +106,12 @@ pub(crate) fn hypervolume_progress(
         return (0., 0.);
     }
     let front_prev = feasible_front(n_prev_rows);
-    let normalized = |rows: &[usize]| {
-        let mut front = Array2::zeros((rows.len(), n_obj));
-        for (k, &i) in rows.iter().enumerate() {
-            front.row_mut(k).assign(&normalization.apply(&objs.row(i)));
-        }
-        front
-    };
-    let (front_now, front_prev) = (normalized(&front_now), normalized(&front_prev));
+    let (front_now, front_prev) = (
+        normalization.apply_rows(&objs, &front_now),
+        normalization.apply_rows(&objs, &front_prev),
+    );
     let both = ndarray::concatenate![ndarray::Axis(0), front_now, front_prev];
-    let all: Vec<usize> = (0..both.nrows()).collect();
-    let (ideal, nadir) = ideal_and_nadir(&both, &all);
-    let ref_point = reference_point(&ideal, &nadir, 0.1);
+    let (ideal, ref_point) = ideal_and_reference_point(&both);
     if exact_hypervolume_cost(both.nrows(), n_obj) <= MAX_EXACT_HYPERVOLUME_COST {
         (
             hypervolume(&front_prev, &ref_point),
@@ -183,6 +174,15 @@ fn hypervolumes_monte_carlo(
             volume * dominated as f64 / N_HYPERVOLUME_SAMPLES as f64
         })
         .collect()
+}
+
+/// Ideal point and reference point (nadir point plus 10 % of the range) of the
+/// (normalized) `front`
+pub(crate) fn ideal_and_reference_point(front: &Array2<f64>) -> (Array1<f64>, Array1<f64>) {
+    let all: Vec<usize> = (0..front.nrows()).collect();
+    let (ideal, nadir) = super::pareto::ideal_and_nadir(front, &all);
+    let ref_point = reference_point(&ideal, &nadir, 0.1);
+    (ideal, ref_point)
 }
 
 /// Reference point built from the nadir point of the front with a relative `margin`

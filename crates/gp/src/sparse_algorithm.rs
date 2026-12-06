@@ -1,12 +1,12 @@
 use crate::ThetaTuning;
 use crate::errors::{GpError, Result};
 use crate::optimization::{
-    CobylaParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, into_f64,
-    multistart_minimize, pls_rotation, prepare_multistart,
+    OptimParams, broadcast_bounds, broadcast_theta0, check_kpls_dim, into_f64, multistart_minimize,
+    pls_rotation, prepare_multistart,
 };
 use crate::parameters::ParamTuning;
 use crate::sparse_parameters::{Inducings, SgpParams, SgpValidParams, SparseMethod};
-use crate::utils::{check_training_size, pairwise_differences};
+use crate::utils::{NormalizedData, check_training_size, pairwise_differences};
 use crate::{GpSamplingMethod, correlation_models::*, sample};
 use finitediff::ndarr;
 use linfa::prelude::{DatasetBase, Fit, Float, PredictInplace};
@@ -433,7 +433,19 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
         let xtrain = x;
         let ytrain = y;
 
-        let w_star = pls_rotation(xtrain, &ytrain, self.kpls_dim())?;
+        // The correlation model works on the inputs as given: the PLS rotations of
+        // the standardized inputs are expressed in input units, row j divided by
+        // the standard deviation of input j, so that the projection of a
+        // difference d is the one of the standardized difference, sum_j w_j d_j / std_j
+        let w_star = match self.kpls_dim() {
+            Some(_) => {
+                let xnorm = NormalizedData::new(xtrain);
+                let ynorm = NormalizedData::new(&ytrain);
+                pls_rotation(&xnorm.data, &ynorm.data, self.kpls_dim(), false)?
+                    / &xnorm.std.insert_axis(Axis(1))
+            }
+            None => Array2::eye(xtrain.ncols()),
+        };
 
         let mut rng = match self.seed() {
             Some(seed) => Xoshiro256Plus::seed_from_u64(*seed),
@@ -464,7 +476,7 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
 
         // Initial guess for theta
         let theta0_dim = self.theta_tuning().init().len();
-        let theta0 = broadcast_theta0(self.theta_tuning().init(), w_star.ncols());
+        let theta0 = broadcast_theta0(self.theta_tuning().init(), w_star.ncols())?;
 
         // Initial guess for variance
         let y_std = ytrain.std_axis(Axis(0), F::one());
@@ -535,7 +547,7 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
         let bounds = if let Some(theta_bounds) = theta_bounds {
             // Bounds of theta, then variance and optionally noise variance slots: the latter
             // take the first theta bounds to seed the multistart and are set right after
-            let mut bounds = broadcast_bounds(theta_bounds, w_star.ncols());
+            let mut bounds = broadcast_bounds(theta_bounds, w_star.ncols())?;
             bounds.resize(params_0.len(), bounds[0]);
             bounds
         } else {
@@ -562,12 +574,12 @@ impl<F: Float, Corr: CorrelationModel<F>, D: Data<Elem = F> + Sync>
             objfn,
             &theta_inits,
             &bounds,
-            CobylaParams {
-                maxeval: (10 * theta0_dim).clamp(crate::GP_COBYLA_MIN_EVAL, self.max_eval()),
+            OptimParams {
+                maxeval: (10 * theta0_dim).clamp(crate::GP_OPTIM_MIN_EVAL, self.max_eval()),
                 // Sparse covariance factorizations need the variance
                 // and noise bounds during trial evaluations too.
                 bounded_evaluations: true,
-                ..CobylaParams::default()
+                ..OptimParams::default()
             },
             self.cancellation(),
         );
@@ -999,6 +1011,65 @@ mod tests {
             assert_eq!(sgp.theta().len(), 2);
             assert!(sgp.theta()[0] >= 1e-2 && sgp.theta()[0] <= 1e1);
             assert!(sgp.theta()[1] >= 1e-3 && sgp.theta()[1] <= 1e2);
+        }
+    }
+
+    #[test]
+    fn test_sgp_kpls_input_scale_invariance() {
+        // PLS weights are expressed in input units: scaling an input scales its
+        // weight inversely, leaving the correlation model unchanged
+        let (xt, yt) = make_2d_test_data(60);
+        let fit = |xt: &Array2<f64>| {
+            SparseKriging::params(Inducings::Randomized(10))
+                .kpls_dim(Some(1))
+                .theta_tuning(ThetaTuning::Fixed(array![0.8]))
+                .seed(Some(42))
+                .fit(&Dataset::new(xt.to_owned(), yt.clone()))
+                .expect("SGP fit")
+        };
+        let scale = |x: &Array2<f64>| {
+            let mut x = x.to_owned();
+            x.column_mut(0).mapv_inplace(|v| 100. * v);
+            x
+        };
+        let sgp = fit(&xt);
+        let sgp_scaled = fit(&scale(&xt));
+        assert_abs_diff_eq!(
+            sgp_scaled.w_star.row(0).mapv(|v| 100. * v),
+            sgp.w_star.row(0),
+            epsilon = 1e-10
+        );
+        assert_abs_diff_eq!(sgp_scaled.w_star.row(1), sgp.w_star.row(1), epsilon = 1e-10);
+        // Same inducing points, scaled, and same covariances for a given variance
+        // (the variances, optimized, are left out: they depend on the optimizer)
+        assert_abs_diff_eq!(sgp_scaled.inducings, scale(&sgp.inducings), epsilon = 1e-12);
+        let x = array![[0.3, -0.6], [-0.8, 0.1], [0.05, 0.9]];
+        let k = |sgp: &SparseGaussianProcess<f64, SquaredExponentialCorr>, x: &Array2<f64>| {
+            sgp.compute_k(x, &sgp.inducings, &sgp.w_star, &sgp.theta, 1.)
+        };
+        assert_abs_diff_eq!(k(&sgp_scaled, &scale(&x)), k(&sgp, &x), epsilon = 1e-10);
+    }
+
+    #[test]
+    fn test_sgp_theta_tuning_lengths() {
+        // Theta values given with the wrong length are errors, not panics
+        let (xt, yt) = make_2d_test_data(30);
+        for tuning in [
+            ThetaTuning::Fixed(array![0.5, 0.5, 0.5]),
+            ThetaTuning::Full {
+                init: array![0.1],
+                bounds: Array1::from_elem(3, (1e-3, 10.)),
+            },
+        ] {
+            let err = SparseKriging::params(Inducings::Randomized(5))
+                .theta_tuning(tuning)
+                .seed(Some(42))
+                .fit(&Dataset::new(xt.clone(), yt.clone()))
+                .expect_err("invalid theta tuning");
+            assert!(
+                err.to_string().contains("should have 1 or 2 values"),
+                "{err}"
+            );
         }
     }
 

@@ -1,20 +1,17 @@
 use crate::domain;
-use egobox_doe::{LhsKind, SamplingMethod};
-use egobox_moe::MixintContext;
+use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, SamplingMethod};
+use egobox_moe::{HierarchicalSampling, MixintContext, as_continuous_limits};
+use ndarray::Array2;
+use ndarray_rand::rand::SeedableRng;
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_stub_gen::derive::{gen_stub_pyclass_enum, gen_stub_pyfunction};
+use rand_xoshiro::Xoshiro256Plus;
 
 /// Sampling specifies the method used to generate samples, see `sampling()`.
 #[gen_stub_pyclass_enum]
-#[pyclass(
-    skip_from_py_object,
-    module = "egobox",
-    eq,
-    eq_int,
-    rename_all = "SCREAMING_SNAKE_CASE"
-)]
+#[pyclass(module = "egobox", eq, eq_int, rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sampling {
     /// Optimized Latin Hypercube Sampling: sample locations are optimized using the
@@ -64,8 +61,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Sampling {
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
-///     Specifications of the nx input variables
+/// xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
+///     Specifications of the nx input variables. With a hierarchical DesignSpace,
+///     samples are valid points spread over the valid configurations of the
+///     discrete variables, excluded variables being at their default value.
 /// n_samples : int
 ///     number of samples
 /// method : Sampling, optional
@@ -84,13 +83,16 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Sampling {
 #[pyo3(signature = (xspecs, n_samples, method=Sampling::Lhs, seed=None))]
 pub fn sampling<'py>(
     py: Python<'py>,
-    #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64]", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+    #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
     xspecs: Py<PyAny>,
     n_samples: usize,
     method: Sampling,
     seed: Option<u64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let xtypes: Vec<egobox_moe::XType> = domain::parse(py, xspecs)?;
+    let (xtypes, design_space) = domain::parse(py, xspecs)?;
+    if let Some(ds) = design_space {
+        return Ok(hierarchical_sampling(ds, n_samples, method, seed).into_pyarray(py));
+    }
     let mixin = MixintContext::new(&xtypes);
     let doe = match method {
         Sampling::Lhs => Box::new(mixin.create_lhs_sampling(LhsKind::default(), seed))
@@ -114,13 +116,49 @@ pub fn sampling<'py>(
     Ok(doe.into_pyarray(py))
 }
 
+/// Samples of a hierarchical design space, in folded space, `method` sampling the
+/// relaxed space within each configuration
+fn hierarchical_sampling(
+    ds: egobox_moe::DesignSpace,
+    n_samples: usize,
+    method: Sampling,
+    seed: Option<u64>,
+) -> Array2<f64> {
+    let rng = || {
+        seed.map_or_else(Xoshiro256Plus::from_entropy, |seed| {
+            Xoshiro256Plus::seed_from_u64(seed)
+        })
+    };
+    let xlimits = as_continuous_limits(ds.xtypes());
+    let lhs = |kind: LhsKind| Lhs::new(&xlimits).kind(kind).with_rng(rng());
+    fn sample<S: SamplingMethod<f64>>(
+        method: S,
+        ds: egobox_moe::DesignSpace,
+        rng: Xoshiro256Plus,
+        n_samples: usize,
+    ) -> Array2<f64> {
+        let mut sampler = HierarchicalSampling::new(method, ds).with_rng(rng);
+        sampler.work_in_folded_space(true);
+        sampler.sample(n_samples)
+    }
+    match method {
+        Sampling::Lhs => sample(lhs(LhsKind::default()), ds, rng(), n_samples),
+        Sampling::LhsClassic => sample(lhs(LhsKind::Classic), ds, rng(), n_samples),
+        Sampling::LhsMaximin => sample(lhs(LhsKind::Maximin), ds, rng(), n_samples),
+        Sampling::LhsCentered => sample(lhs(LhsKind::Centered), ds, rng(), n_samples),
+        Sampling::LhsCenteredMaximin => sample(lhs(LhsKind::CenteredMaximin), ds, rng(), n_samples),
+        Sampling::FullFactorial => sample(FullFactorial::new(&xlimits), ds, rng(), n_samples),
+        Sampling::Random => sample(Random::new(&xlimits).with_rng(rng()), ds, rng(), n_samples),
+    }
+}
+
 /// Samples generation using optimized Latin Hypercube Sampling,
 /// same as `sampling(xspecs, n_samples, method=Sampling.LHS, seed=seed)`
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
-///     Specifications of the nx input variables
+/// xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
+///     Specifications of the nx input variables (see `sampling()`)
 /// n_samples : int
 ///     number of samples
 /// seed : int >= 0, optional
@@ -136,7 +174,7 @@ pub fn sampling<'py>(
 #[pyo3(signature = (xspecs, n_samples, seed=None))]
 pub(crate) fn lhs(
     py: Python,
-    #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64]", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+    #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
     xspecs: Py<PyAny>,
     n_samples: usize,
     seed: Option<u64>,

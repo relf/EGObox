@@ -24,7 +24,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 /// Parameters
 /// ----------
-/// xspecs : list of XSpec, list of [lower, upper] or array[nx, 2]
+/// xspecs : list of XSpec, list of [lower, upper], array[nx, 2] or DesignSpace
 ///     Specifications of the nx components of the input x (eg. len(xspecs) == nx),
 ///     see Egor for details.
 /// n_obj : int >= 1
@@ -66,8 +66,8 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///     Constraint management, either ConstraintStrategy.MC (mean constraint, default) or
 ///     ConstraintStrategy.UTB (upper trust bound).
 /// infill_optimizer : InfillOptimizer
-///     Internal optimizer used to optimize infill criteria, InfillOptimizer.COBYLA (default)
-///     or InfillOptimizer.SLSQP.
+///     Internal optimizer used to optimize infill criteria, InfillOptimizer.COBYLA (default),
+///     InfillOptimizer.SLSQP or InfillOptimizer.LBFGSB (requires `cstr_infill=True` with constraints, see Egor).
 /// failsafe_strategy : FailsafeStrategy
 ///     Strategy to handle objective computation failure (NaN values) at a given x point:
 ///     FailsafeStrategy.REJECTION (default), FailsafeStrategy.IMPUTATION (not with
@@ -87,7 +87,7 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///     A multi-objective optimizer which can be used to optimize a function using the minimize method.
 ///
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 pub(crate) struct Belfegor {
     egor: Egor,
     moo: MooSetup,
@@ -122,7 +122,7 @@ impl Belfegor {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python,
-        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64]", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
+        #[gen_stub(override_type(type_repr = "typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[builtins.float]] | numpy.typing.NDArray[numpy.float64] | DesignSpace", imports = ("typing", "builtins", "numpy", "numpy.typing")))]
         xspecs: Py<PyAny>,
         n_obj: usize,
         #[gen_stub(override_type(type_repr = "MooConfig | builtins.dict[builtins.str, typing.Any] | None", imports = ("typing", "builtins")))]
@@ -499,7 +499,7 @@ impl Belfegor {
 /// y values hold the objectives and the raw constraint values as returned by the objective
 /// function (ny = n_obj + n_cstr columns, even when `cstr_specs` is used).
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 #[derive(Debug)]
 pub(crate) struct ParetoResult {
     /// Pareto set: x values of the points of the (constrained) Pareto front
@@ -547,7 +547,7 @@ impl ParetoResult {
 /// `x_opt`, `y_opt`, `x_doe`, `y_doe`) and the output can be unpacked as
 /// `x_pareto, y_pareto = belfegor.minimize(...)`.
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 #[derive(Debug)]
 pub(crate) struct BelfegorOptim {
     /// Result of optimization run

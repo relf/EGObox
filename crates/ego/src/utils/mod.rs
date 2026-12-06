@@ -2,24 +2,25 @@ mod bounds;
 mod cstr_pof;
 mod find_result;
 mod hot_start;
+mod linalg;
 mod logei_helper;
 mod misc;
 mod portfolio;
-mod sort_axis;
 mod start_points;
 
 pub(crate) mod gp_recorder;
 pub(crate) mod logging;
 
-pub use bounds::*;
-pub use cstr_pof::*;
+pub(crate) use bounds::*;
+pub(crate) use cstr_pof::*;
 pub use find_result::*;
 pub use gp_recorder::*;
 pub use hot_start::*;
-pub use logei_helper::*;
-pub use misc::*;
-pub use portfolio::*;
-pub use start_points::*;
+pub(crate) use linalg::*;
+pub(crate) use logei_helper::*;
+pub(crate) use misc::*;
+pub(crate) use portfolio::*;
+pub(crate) use start_points::*;
 
 /// Env variable to enable logging feature
 pub const EGOBOX_LOG: &str = "EGOBOX_LOG";

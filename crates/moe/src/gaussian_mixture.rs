@@ -121,6 +121,12 @@ impl<F: Float> GaussianMixture<F> {
         &self,
         x: &ArrayBase<D, Ix1>,
     ) -> Array2<F> {
+        if self.n_clusters() == 1 {
+            // The probability is constantly 1 (see `predict_probas`). Computed
+            // from the densities, it would be 0/0 where they underflow, i.e.
+            // away from the data in high dimension or with few points.
+            return Array2::zeros((1, self.means.ncols()));
+        }
         let v = self.weights.to_owned().dot(&self.pdfs(x));
         let precs = &self.precisions / self.heaviside_factor;
         let mut deriv = Array2::zeros((self.means.nrows(), self.means.ncols()));
@@ -326,6 +332,10 @@ mod tests {
         assert_abs_diff_eq!(_preds, Array::from_elem((11,), 0));
         let probas = gmix.predict_probas(&obs);
         assert_abs_diff_eq!(probas, Array::from_elem((11, 1), 1.0));
+        // constant probability, even where the density underflows
+        let far = array![[1e3, -1e3], [2., 3.]];
+        let drv = gmix.predict_probas_derivatives(&far);
+        assert_eq!(drv, Array3::<f64>::zeros((2, 1, 2)));
     }
 
     fn test_case(

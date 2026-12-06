@@ -151,7 +151,7 @@
 //! the objective function, an optional random seed (to get reproducible runs) and
 //! a design space specifying the domain and dimensions of the inputs `x`.
 //!  
-//! The `min_within()` and `min_within_mixed_space()` methods return an [`Egor`] object, the optimizer,
+//! The `min_within()` and `min_within_mixint_space()` methods return an [`Egor`] object, the optimizer,
 //! which can be further configured.
 //! The first one is used for continuous input space (eg floats only), the second one for mixed-integer input
 //! space (some variables, components of `x`, may be integer, ordered or categorical).
@@ -180,7 +180,8 @@
 //! ```
 //!
 //! * If the default infill strategy (WB2, Watson and Barnes 2nd criterion),
-//!   you can switch for either EI (Expected Improvement) or WB2S (scaled version of WB2).
+//!   you can switch for either EI (Expected Improvement), WB2S (scaled version of WB2)
+//!   or TS (Thompson Sampling on a discrete candidate set, see [`criteria::ThompsonSampling`]).
 //!   See \[[Priem2019](#Priem2019)\]
 //!
 //! ```no_run
@@ -353,10 +354,12 @@
 //! * Mixture of experts and PLS dimension reduction is explained in \[[Bartoli2019](#Bartoli2019)\]
 //! * Parallel evaluation is available through the selection of a qei strategy. See in \[[Ginsbourger2010](#Ginsbourger2010)\]
 //! * Mixed integer approach is implemented using continuous relaxation. See \[[Garrido2018](#Garrido2018)\]
+//! * Hierarchical design spaces (decreed variables, value constraints, see `EgorBuilder::min_within_design_space`)
+//!   are handled by correcting points to valid ones, searching the infill within each configuration of the meta
+//!   variables, and using the algebraic kernel of hierarchical spaces. See \[[Saves2026](#Saves2026)\]
 //! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\]
 //! * CoEGO approach is implemented with CCBO setting where expensive evaluations are run after context vector update.
-//!   See \[[Zhan2024](#Zhan024)\] and \[[Pretsch2024](#Pretsch2024)\]
-//! * Theta bounds are implemented as in \[[Appriou2023](#Appriou2023)\]
+//!   See \[[Zhan2024](#Zhan2024)\] and \[[Pretsch2024](#Pretsch2024)\]
 //! * Logarithm of Expected Improvement is implemented as in \[[Ament2025](#Ament2025)\]
 //! * Hidden constraints handling is implemented as in \[[Bussemaker2024](#Bussemaker2024)\] and \[[Tfaily2024](#Tfaily2024)\]
 //! * Multi-objective optimization is implemented with ParEGO \[[Knowles2006](#Knowles2006)\], EIM \[[Zhan2017](#Zhan2017)\]
@@ -368,12 +371,6 @@
 //! \[<a id="Bartoli2019">Bartoli2019</a>\]: Bartoli, Nathalie, et al. [Adaptive modeling strategy for constrained global
 //! optimization with application to aerodynamic wing design](https://www.sciencedirect.com/science/article/pii/S1270963818306011)
 //!  Aerospace Science and technology 90 (2019): 85-102.
-//!
-//! \[<a id="Ginsbourger2010">Ginsbourger2010</a>\]: Ginsbourger, D., Le Riche, R., & Carraro, L. (2010).
-//! Kriging is well-suited to parallelize optimization.
-//!  
-//! \[<a id="Garrido2018">Garrido2018</a>\]: E.C. Garrido-Merchan and D. Hernandez-Lobato. Dealing with categorical and
-//! integer-valued variables in Bayesian Optimization with Gaussian processes.
 //!
 //! Bouhlel, M. A., Bartoli, N., Otsmane, A., & Morlier, J. (2016). [Improving kriging surrogates
 //! of high-dimensional design models by partial least squares dimension reduction.](https://doi.org/10.1007/s00158-015-1395-9)
@@ -420,10 +417,6 @@
 //! [Bayesian optimization of cooperative components for multi-stage aero-structural compressor blade design](https://www.researchgate.net/publication/391492598_Bayesian_optimization_of_cooperative_components_for_multi-stage_aero-structural_compressor_blade_design).
 //! Struct Multidisc Optim 68, 84 (2025)
 //!
-//! \[<a id="Appriou2023">Appriou2023</a>\]: Appriou, T., Rullière, D. & Gaudrie, D,
-//! [Combination of optimization-free kriging models for high-dimensional problems](https://doi.org/10.1007/s00180-023-01424-7),
-//! Comput Stat 39, 3049–3071 (2024).
-//!
 //! \[<a id="Ament2025">Ament2025</a>\]: S Ament, S Daulton, D Eriksson, M Balandat, E Bakshy,
 //! [Unexpected improvements to expected improvement for bayesian optimization](https://arxiv.org/pdf/2310.20708),
 //! Advances in Neural Information Processing Systems, 2023
@@ -453,6 +446,10 @@
 //! [Single- and multiobjective evolutionary optimization assisted by Gaussian random field metamodels](https://doi.org/10.1109/TEVC.2005.859463).
 //! IEEE Transactions on Evolutionary Computation, 10(4), 421–439.
 //!
+//! \[<a id="Saves2026">Saves2026</a>\]: Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+//! [Modeling hierarchical spaces: a review and unified framework for surrogate-based architecture design](https://doi.org/10.1007/s00158-026-04249-2).
+//! Structural and Multidisciplinary Optimization, 69, 65.
+//!
 //! smtorg. (2018). Surrogate modeling toolbox. In [GitHub repository](https://github.com/SMTOrg/smt)
 //!
 #![warn(missing_docs)]
@@ -477,7 +474,7 @@ pub use crate::utils::{
     EGOBOX_LOG, EGOR_USE_GP_VAR_PORTFOLIO, HotStartMode, find_best_result_index,
     find_compromise_index, find_pareto_front_indices, load_gp_models,
 };
-pub use egobox_moe::{CorrelationSpec, ParamTuning, RegressionSpec};
+pub use egobox_moe::{CorrelationSpec, DesignSpace, ParamTuning, RegressionSpec, ThetaOptimizer};
 
 mod moo;
 mod optimizers;

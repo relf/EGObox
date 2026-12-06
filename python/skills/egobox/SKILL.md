@@ -5,7 +5,8 @@ description: >
   for Bayesian optimization, Gaussian processes, surrogate modeling, or efficient global
   optimization (EGO). Triggers on any mention of: egobox, Egor optimizer, Gpx surrogate,
   Bayesian optimization in Rust/Python, latin hypercube sampling with egobox, mixed-integer
-  optimization with egobox, or requests to minimize expensive black-box functions using
+  optimization with egobox, hierarchical (conditional) design spaces with decreed variables
+  (egx.DesignSpace), or requests to minimize expensive black-box functions using
   surrogate models. Also use when the user pastes egobox code or imports like
   `import egobox as egx`.
 ---
@@ -30,6 +31,7 @@ pip install egobox
 | `Belfegor` | Multi-objective Bayesian optimizer — approximates the Pareto front of several objectives |
 | `Gpx` | Mixture of Gaussian Processes — surrogate model for regression/prediction |
 | `XType` | Variable type enum for mixed-integer spaces |
+| `DesignSpace` | Hierarchical design space — variables included only for some values of others |
 | `CstrSpec` | Constraint specification — describes the form of each constraint |
 | `InfillStrategy` | Criterion used to select next evaluation point |
 | DOE | Design of Experiments — initial sampling of the space |
@@ -241,6 +243,65 @@ optim = egx.Egor(xspecs).minimize(f_mixed, max_iters=30, seed=42)
 | `XType.ORD` | `[v1, v2, ...]` | Ordered discrete — one of the listed values |
 | `XType.ENUM` | `[n]` or `tags=[...]` | Unordered categorical with n levels |
 
+### Hierarchical design spaces
+
+When some variables only exist for some values of other variables (number of layers and units per
+layer, optimizer-specific hyperparameters, number of motors and their propellers), declare them in an
+`egx.DesignSpace` and give it **in place of `xspecs`** to `Egor`, `Belfegor`, `Gpx.builder()`,
+`egx.lhs()` and `egx.sampling()`:
+
+```python
+import egobox as egx
+
+ASGD, ADAM = 0, 1  # category indices of the "optimizer" ENUM
+ds = egx.DesignSpace(
+    [
+        egx.XSpec(egx.XType.ENUM, tags=["ASGD", "Adam"]),
+        egx.XSpec(egx.XType.FLOAT, [0.0, 1.0]),  # decay, ASGD only
+        egx.XSpec(egx.XType.INT, [1, 3]),  # number of layers
+        egx.XSpec(egx.XType.ORD, [25, 30, 35, 40, 45]),  # units of layer 1
+        egx.XSpec(egx.XType.ORD, [25, 30, 35, 40, 45]),  # units of layer 2
+    ],
+    names=["optimizer", "decay", "layers", "units_1", "units_2"],  # default x0, x1, ...
+)
+ds.decreed_var("decay", "optimizer", [ASGD])  # included only with ASGD
+ds.decreed_var("units_2", "layers", [2, 3])  # variables given by name or index
+ds.forbid("units_1", [40, 45], "optimizer", [ASGD])  # forbidden combination of values
+
+x_doe = egx.lhs(ds, 20, seed=42)  # valid points
+xc, included = ds.correct(x_doe)  # correction, inclusion mask
+optim = egx.Egor(ds).minimize(f, max_iters=30, seed=42)
+gpx = egx.Gpx.builder(ds).fit(xt, yt)
+```
+
+- `decreed_var(decreed, meta, values)`: `meta` must be discrete (INT, ORD or ENUM); values are given as
+  integers, ORD levels or ENUM category indices. Several declarations for one variable combine with AND.
+- `decreed_var_in_range(decreed, meta, lower=None, upper=None)`: `meta` is continuous (FLOAT) and
+  `decreed` is included when `lower <= meta < upper` (half-open, thresholds strictly within the bounds),
+  e.g. `ds.decreed_var_in_range("battery", "reserve", upper=200.0)`. The thresholds split `meta` into
+  intervals, counted as values by `n_valid()`; sampling spreads the points over them, and `Egor` optimizes
+  `meta` within each interval. A variable that decrees others cannot be bounded with `at_least`.
+- `forbid(var1, values1, var2, values2)`: both discrete; the variable later in the decree order is
+  restricted. Declarations raise `ValueError` on unknown variables, invalid values or cycles.
+- `at_least(var, other, offset=0.0)`: continuous `var` is at least `other + offset` (`other` FLOAT, INT
+  or ORD), e.g. `ds.at_least("p_input", "p_min")` for `p_min <= p_input`, or
+  `ds.at_least("length", "motors", 1.0)`. The upper bound of `other` plus `offset` must not exceed the
+  upper bound of `var`; `var` is raised by `ds.correct(x)` and sampled within its interval, and `Egor`
+  keeps it in its infill searches as a linear constraint.
+- `ds.to_dot()` returns the role graph in the Graphviz DOT language (render with `dot -Tpng`).
+- `egx.from_smt(smt_ds)` converts an SMT design space (`smt.design_space.DesignSpace`,
+  `smt_design_space_ext` ConfigSpace or ADSG implementations) or an adsg-core graph: decrees, value
+  constraints, and float `"<"` constraints as `at_least`. Categorical variables become ENUM (category
+  index), ordinal ones ORD with their values when numeric (points hold the value, not SMT's index).
+- Points keep one column per variable; excluded variables are set to a default value (lower bound,
+  smallest ORD level, first ENUM category) by `ds.correct(x)`. `Egor` only evaluates valid points and
+  corrects a given `x_doe`. `ds.n_valid()` counts the valid discrete configurations.
+- With decreed variables, the GPs use the algebraic kernel of hierarchical spaces (one theta per variable),
+  which requires the squared exponential correlation only, one cluster and no `kpls_dim`. Otherwise `Egor`
+  falls back to GPs trained on corrected points (logged), and `Gpx.builder(ds, ...).fit()` raises `ValueError`.
+  Without decreed variables (only value constraints), the GPs are the same as with plain `xspecs`.
+- CoEGO (`coego_n_coop`) is not supported with a design space.
+
 ---
 
 ## 4. Infill Strategies & Advanced Options
@@ -250,6 +311,23 @@ egx.InfillStrategy.LOG_EI  # Log Expected Improvement (default), Ament et al. 20
 egx.InfillStrategy.EI  # Expected Improvement (classic)
 egx.InfillStrategy.WB2  # Watson & Barnes 2nd criterion — balanced
 egx.InfillStrategy.WB2S  # Scaled WB2
+egx.InfillStrategy.TS  # Thompson Sampling, exact on a discrete candidate set
+```
+
+**Thompson Sampling** (`InfillStrategy.TS`): at each iteration, joint samples of the GP posterior are
+drawn on a candidate set (a LHS of the domain plus points around the best point), each sample minimizer
+being a candidate, without replacement. No infill criterion optimization is run. It suits batches in low
+dimension (nx ≲ 8): the batch points come from independent samples with a single GP training per
+iteration (no Kriging Believer fantasy points).
+
+```python
+optim = egx.Egor(
+    [[-3.0, 3.0]] * 4,
+    n_cstr=2,  # constraint surrogates are sampled as well (SCBO rule)
+    n_doe=15,  # TS follows the GP belief: spread the initial DOE
+    infill_strategy=egx.InfillStrategy.TS,
+    qei_config=egx.QEiConfig(batch=4),  # 4 points per iteration
+).minimize(f_obj, max_iters=20, seed=42)
 ```
 
 **TREGO variant** (trust-region, good for high-dimensional problems):
@@ -372,10 +450,21 @@ rnd = egx.random(xlimits, n_samples=20, seed=42)  # Random
 - **Function constraints** (`minimize(fcstrs=...)`, cheap, not surrogate-modeled) are `g(x) <= 0` and given as `(g, grad_g)`, `{"fun": g, "jac": grad_g}` or `g(x, return_grad)`. Unlike scipy, no `"type"` key: use `fcstr_specs` for other bounds.
 - **Two multistarts**: `Egor(infill_n_start=...)` is the infill criterion multistart, `GpConfig(theta_n_start=...)` the GP hyperparameters multistart
   (`theta_max_eval` its likelihood evaluations budget). The former `n_start` / `max_eval` names were removed in 1.0.0.
+- **GP hyperparameters optimizer**: `GpConfig(theta_optimizer=egx.ThetaOptimizer.LBFGSB)` (also `GpMix`) uses
+  L-BFGS-B with the analytic likelihood gradient instead of the default gradient-free COBYLA. It reaches a higher
+  likelihood, which does not always give better `Egor` results with few points in high dimension: keep the default
+  unless a comparison on the problem shows a gain. Sparse GPs (`SparseGpMix`) always use COBYLA.
 - **Best point of a DOE**: `egor.best_result(x_doe, y_doe)` / `egor.best_index(y_doe)` (`get_result` / `get_result_index` were removed in 1.0.0).
 - **`cstr_infill` vs `feasible_infill_strategy`**: the former weights the criterion by the probability of feasibility of the `n_cstr` constraints, the latter (`EFI_P`, `EFI_FE`) by the probability of viability, i.e. of `fun` not failing. They are independent.
 - **`feasibility_first`** (default `False`, only with `cstr_infill=True`): when `True`, the probability of feasibility alone drives the infill until a feasible point is found, as in 0.38.0 to 1.0.1; when `False`, the criterion weighted by the probability of feasibility is used from the first iteration, as up to 0.37.
+- **`InfillStrategy.TS`**: constraints are sampled, so keep `cstr_infill=False`. `ValueError` with `cstr_infill=True`,
+  `trego`, `coego_n_coop > 0`, `feasible_infill_strategy`, `FailsafeStrategy.VIABILITY`, `GpConfig(n_clusters != 1)`
+  or several `Belfegor` objectives (unless ParEGO). Only `QEiConfig.batch` is used (not `strategy` nor `optim_every`),
+  `infill_optimizer` and `infill_n_start` have no effect. The number of samples (`max(10, 4 * batch)`) and candidate
+  points (`min(100 * nx, 1000)`) can only be changed from Rust (`ThompsonSampling::draws` / `candidates`).
 - **`xtypes` vs `xlimits`**: pass a flat list of `[lo, hi]` for continuous-only; use `XSpec` objects for mixed-integer.
+- **Hierarchical spaces**: give the `DesignSpace` itself as `xspecs` (not its specs), and keep the GP
+  configuration at its defaults (squared exponential, one cluster, no `kpls_dim`) to get the hierarchical kernel.
 - **Low `n_doe`**: default is `max(n_dims + 1, 5)`. For complex functions, use `n_doe = 3 * n_dims` or more.
 
 ---

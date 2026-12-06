@@ -1,0 +1,14 @@
+{# Sidebar item of a subsection `s` listing its pages when visited #}
+{% set in_section = s.path in current_path %}
+<li class="{% if in_section and current_path == s.path %}active{% endif %}">
+    <a href="{{ s.permalink }}" data-page-link="true">{{ s.title }}</a>
+    {% if in_section %}
+    <ul class="subsection-links open">
+        {% for p in s.pages %}
+        <li class="{% if current_path == p.path %}active{% endif %}">
+            <a href="{{ p.permalink }}" data-page-link="true">{{ p.title }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+</li>

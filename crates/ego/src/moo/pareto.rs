@@ -1,6 +1,6 @@
 //! Pareto dominance utilities (minimization of all objectives)
 
-use crate::utils::{cstr_sum_at, is_feasible_at};
+use crate::utils::{cstr_sum_at, first_argmin, is_feasible_at};
 use ndarray::{Array1, ArrayBase, ArrayView1, Axis, Data, Ix1, Ix2, concatenate};
 
 /// Whether `a` dominates `b`: `a` is not worse on any objective and better on at least one.
@@ -38,7 +38,7 @@ fn non_dominated_among(
 
 /// Indices of the non-dominated rows of `objs` (ascending order).
 /// Rows with non finite values are never part of the front.
-#[allow(dead_code)] // used by upcoming per-objective strategies
+#[cfg(test)]
 pub(crate) fn non_dominated_indices(objs: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Vec<usize> {
     let candidates: Vec<usize> = (0..objs.nrows())
         .filter(|&i| objs.row(i).iter().all(|v| v.is_finite()))
@@ -76,18 +76,12 @@ pub(crate) fn pareto_front_indices(
         .filter(|&i| is_feasible_at(&y_data.row(i), &c_data.row(i), n_obj, cstr_tol))
         .collect();
     if feasible.is_empty() {
-        finite
-            .iter()
-            .copied()
-            .map(|i| {
-                let yc = concatenate![Axis(0), y_data.row(i), c_data.row(i)];
-                (i, cstr_sum_at(&yc, n_obj, cstr_tol))
-            })
-            .fold(None, |best: Option<(usize, f64)>, (i, v)| match best {
-                Some((_, bv)) if bv <= v => best,
-                _ => Some((i, v)),
-            })
-            .map(|(i, _)| vec![i])
+        let violations = finite.iter().copied().map(|i| {
+            let yc = concatenate![Axis(0), y_data.row(i), c_data.row(i)];
+            (i, cstr_sum_at(&yc, n_obj, cstr_tol))
+        });
+        first_argmin(violations)
+            .map(|i| vec![i])
             .unwrap_or_default()
     } else {
         let objs = y_data.slice(ndarray::s![.., ..n_obj]);

@@ -58,11 +58,18 @@
 //!
 //! ### Internal Implementation
 //!
-//! - [`solver_impl`] - Core EGO iteration logic, surrogate training, point addition
-//! - [`solver_computations`] - Infill criterion computation, scaling, multistart strategies
-//! - [`solver_infill_optim`] - Infill criterion optimization (SLSQP, Cobyla backends)
-//! - [`trego`] - TREGO local step execution and phase state machine
-//! - [`coego`] - CoEGO cooperative variable handling utilities
+//! - `egor_solver` - Solver definition, initial state and iteration dispatch (global or local step)
+//! - `solver_impl` - Ask-and-tell API, global step, evaluation bookkeeping, interrupted updates
+//! - `training` - Surrogate models training (clustering, theta hyperparameters, full or
+//!   incremental updates) and viability model
+//! - `noisy` - Noisy function values estimated by the surrogate models
+//! - `point_selection` - Candidate points of an iteration (infill optimization per batch point,
+//!   GP variance portfolio, Thompson sampling)
+//! - `solver_computations` - Infill scaling, constraint predictions, virtual points, evaluations
+//! - `solver_infill_optim` - Infill criterion optimization (SLSQP, Cobyla, L-BFGS-B backends)
+//! - `multistart` - Starting points of the infill criterion optimization
+//! - `trego` - Local step (TREGO, STREGO): local models, trust region search
+//! - `coego` - CoEGO cooperative variable handling utilities
 //!
 //! ## Configuration
 //!
@@ -81,18 +88,22 @@
 mod acquisition;
 pub mod activity_strategy;
 mod coego;
+mod configurations;
 mod egor_config;
 mod egor_service;
 mod egor_solver;
 mod egor_state;
 pub mod iteration_strategy;
 mod multistart;
+mod noisy;
 mod point_selection;
 mod solver_computations;
 mod solver_impl;
 mod solver_infill_optim;
 mod surrogate_set;
 mod termination;
+mod thompson;
+mod training;
 mod trego;
 
 pub use activity_strategy::{ActivityStrategy, CooperativeActivity, FullActivity};

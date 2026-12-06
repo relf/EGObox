@@ -71,7 +71,7 @@ plt.show()
 
 See also [this example written in Rust](crates/gp/examples/kriging.rs)
 
-See the [tutorial notebooks](https://github.com/relf/egobox/tree/master/notebooks/README.md) and [examples folder](https://github.com/relf/egobox/tree/master/python/examples) for more information on the usage of the optimizer and mixture of Gaussian processes surrogate model.
+See the [tutorial notebooks](https://github.com/relf/EGObox/tree/master/notebooks/README.md) and [examples folder](https://github.com/relf/EGObox/tree/master/python/examples) for more information on the usage of the optimizer and mixture of Gaussian processes surrogate model.
 
 ## The Rust libraries
 
@@ -79,10 +79,10 @@ See the [tutorial notebooks](https://github.com/relf/egobox/tree/master/notebook
 
 | Name                                                         | Version                                                                                         | Documentation                                                               | Description                                                                               |
 | :----------------------------------------------------------- | :---------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------- |
-| [doe](https://github.com/relf/egobox/tree/master/crates/doe) | [![crates.io](https://img.shields.io/crates/v/egobox-doe)](https://crates.io/crates/egobox-doe) | [![docs](https://docs.rs/egobox-doe/badge.svg)](https://docs.rs/egobox-doe) | sampling methods; contains LHS, FullFactorial, Random methods                             |
-| [gp](https://github.com/relf/egobox/tree/master/crates/gp)   | [![crates.io](https://img.shields.io/crates/v/egobox-gp)](https://crates.io/crates/egobox-gp)   | [![docs](https://docs.rs/egobox-gp/badge.svg)](https://docs.rs/egobox-gp)   | gaussian process regression; contains Kriging, PLS dimension reduction and sparse methods |
-| [moe](https://github.com/relf/egobox/tree/master/crates/moe) | [![crates.io](https://img.shields.io/crates/v/egobox-moe)](https://crates.io/crates/egobox-moe) | [![docs](https://docs.rs/egobox-moe/badge.svg)](https://docs.rs/egobox-moe) | mixture of experts using GP models                                                        |
-| [ego](https://github.com/relf/egobox/tree/master/crates/ego) | [![crates.io](https://img.shields.io/crates/v/egobox-ego)](https://crates.io/crates/egobox-ego) | [![docs](https://docs.rs/egobox-ego/badge.svg)](https://docs.rs/egobox-ego) | efficient global optimization with constraints, mixed integer handling and multi-objective optimization (experimental) |
+| [doe](https://github.com/relf/EGObox/tree/master/crates/doe) | [![crates.io](https://img.shields.io/crates/v/egobox-doe)](https://crates.io/crates/egobox-doe) | [![docs](https://docs.rs/egobox-doe/badge.svg)](https://docs.rs/egobox-doe) | sampling methods; contains LHS, FullFactorial, Random methods                             |
+| [gp](https://github.com/relf/EGObox/tree/master/crates/gp)   | [![crates.io](https://img.shields.io/crates/v/egobox-gp)](https://crates.io/crates/egobox-gp)   | [![docs](https://docs.rs/egobox-gp/badge.svg)](https://docs.rs/egobox-gp)   | gaussian process regression; contains Kriging, PLS dimension reduction and sparse methods |
+| [moe](https://github.com/relf/EGObox/tree/master/crates/moe) | [![crates.io](https://img.shields.io/crates/v/egobox-moe)](https://crates.io/crates/egobox-moe) | [![docs](https://docs.rs/egobox-moe/badge.svg)](https://docs.rs/egobox-moe) | mixture of experts using GP models                                                        |
+| [ego](https://github.com/relf/EGObox/tree/master/crates/ego) | [![crates.io](https://img.shields.io/crates/v/egobox-ego)](https://crates.io/crates/egobox-ego) | [![docs](https://docs.rs/egobox-ego/badge.svg)](https://docs.rs/egobox-ego) | efficient global optimization with constraints, mixed integer handling and multi-objective optimization (experimental) |
 
 ### Usage
 
@@ -124,9 +124,11 @@ On `moe` and `ego`, `blas` enables the feature on `gp`, where the GP linear alge
 #### Optimizers
 
 [Basin](https://basin.rs) pure Rust optimizers are used: COBYLA for GP hyperparameters training (`gp`, `moe`)
-and COBYLA/SLSQP for infill criterion optimization (`ego`), which also uses Basin to execute the EGO loop.
+and COBYLA/SLSQP for infill criterion optimization (`ego`), which also uses Basin to execute the EGO loop and
+save its hot start checkpoints. L-BFGS-B, using analytic gradients, can be selected instead for both
+(`ThetaOptimizer::Lbfgsb`, `InfillOptimizer::Lbfgsb`).
 The `c-cobyla` and `c-slsqp` features, which selected the C-ported NLopt optimizers instead, are removed since
-`egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0. See [Basin integration](doc/basin.md) for checkpoint behavior and reproducible comparisons.
+`egobox-gp` 0.39.0, `egobox-moe` 0.39.0, `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0.
 
 ### Examples
 
@@ -238,6 +240,10 @@ Emmerich, M. T. M., Giannakoglou, K. C., & Naujoks, B. (2006).
 [Single- and multiobjective evolutionary optimization assisted by Gaussian random field metamodels](https://doi.org/10.1109/TEVC.2005.859463).
 IEEE Transactions on Evolutionary Computation, 10(4), 421–439.
 
+Saves, P., Hallé-Hannan, E., Bussemaker, J., Diouane, Y., & Bartoli, N. (2026).
+[Modeling hierarchical spaces: a review and unified framework for surrogate-based architecture design](https://doi.org/10.1007/s00158-026-04249-2).
+Structural and Multidisciplinary Optimization, 69, 65.
+
 Daulton, S., Balandat, M., & Bakshy, E. (2020).
 [Differentiable Expected Hypervolume Improvement for Parallel Multi-Objective Bayesian Optimization](https://arxiv.org/abs/2006.05078).
 Advances in Neural Information Processing Systems 33 (NeurIPS 2020), 9851–9864.
@@ -270,10 +276,6 @@ Journal of Global Optimization 88.2 (2024): 327-357
 
 Lisa Pretsch et al. (2025).
 [Bayesian optimization of cooperative components for multi-stage aero-structural compressor blade design](https://www.researchgate.net/publication/391492598_Bayesian_optimization_of_cooperative_components_for_multi-stage_aero-structural_compressor_blade_design). Struct Multidisc Optim 68, 84 (2025)
-
-Appriou, T., Rullière, D. & Gaudrie, D, (2024)
-[Combination of optimization-free kriging models for high-dimensional problems](https://doi.org/10.1007/s00180-023-01424-7),
-Comput Stat 39, 3049–3071 (2024).
 
 S. Ament, S. Daulton, D. Eriksson, M. Balandat, E. Bakshy, (2023).
 [Unexpected improvements to expected improvement for bayesian optimization](https://arxiv.org/pdf/2310.20708),

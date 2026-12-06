@@ -1,7 +1,7 @@
 use crate::correlation_models::CorrelationModel;
 use crate::errors::{GpError, Result};
 use crate::mean_models::RegressionModel;
-use crate::{Cancellation, GP_COBYLA_MAX_EVAL, GP_COBYLA_MIN_EVAL, GP_OPTIM_N_START};
+use crate::{Cancellation, GP_OPTIM_MAX_EVAL, GP_OPTIM_MIN_EVAL, GP_OPTIM_N_START};
 use linfa::{Float, ParamGuard};
 
 use ndarray::{Array1, array};
@@ -47,7 +47,10 @@ impl<F: Float> Default for ThetaTuning<F> {
 impl<F: Float> ThetaTuning<F> {
     /// Default initial theta value
     pub const DEFAULT_INIT: f64 = 1e-1;
-    /// Default bounds for theta values
+    /// Default bounds for theta values, whatever the input dimension.
+    ///
+    /// With about 100 inputs or more, a higher lower bound such as `2e-2` may improve
+    /// Egor optimization results.
     pub const DEFAULT_BOUNDS: (f64, f64) = (1e-2, 1e1);
 
     /// Get initial theta value
@@ -111,6 +114,46 @@ impl<F: Float> Default for ParamTuning<F> {
     }
 }
 
+/// Optimizer used to tune GP hyperparameters (theta and noise ratio) by maximizing
+/// the likelihood
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serializable", derive(Serialize, Deserialize))]
+pub enum ThetaOptimizer {
+    /// Gradient-free COBYLA optimizer
+    #[default]
+    Cobyla,
+    /// Gradient-based L-BFGS-B optimizer using the analytic gradient of the likelihood.
+    ///
+    /// Its likelihood evaluations budget is the COBYLA one scaled by
+    /// [`ThetaOptimizer::max_eval_factor`], one evaluation also computing the gradient:
+    /// the training takes about the COBYLA time.
+    /// Its steps change each log10 hyperparameter by at most half a decade.
+    /// It usually reaches a higher likelihood than COBYLA, which does not always give a
+    /// better prediction with few training points.
+    /// Falls back to COBYLA when the correlation model does not provide derivatives
+    /// wrt theta (see [`CorrelationModel::supports_theta_grad`]).
+    Lbfgsb,
+}
+
+impl ThetaOptimizer {
+    /// Factor applied to the COBYLA likelihood evaluations budget of an optimization start
+    /// (see [`GpParams::max_eval`]): 1 for COBYLA, 0.5 for L-BFGS-B whose evaluation also
+    /// computes the gradient (about 1.7 times the cost of a likelihood alone), so that
+    /// both optimizers take about the same time.
+    pub const fn max_eval_factor(self) -> f64 {
+        match self {
+            ThetaOptimizer::Cobyla => 1.0,
+            ThetaOptimizer::Lbfgsb => 0.5,
+        }
+    }
+
+    /// Likelihood evaluations budget of an optimization start given the COBYLA one,
+    /// scaled by [`ThetaOptimizer::max_eval_factor`] (at least one evaluation)
+    pub fn max_eval(self, cobyla_max_eval: usize) -> usize {
+        ((cobyla_max_eval as f64 * self.max_eval_factor()).ceil() as usize).max(1)
+    }
+}
+
 /// A set of validated GP parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -140,9 +183,23 @@ pub struct GpValidParams<F: Float, Mean: RegressionModel<F>, Corr: CorrelationMo
     /// gaussian noise on training outputs (no noise by default, i.e. interpolation)
     #[cfg_attr(feature = "serializable", serde(default = "no_noise_ratio"))]
     pub(crate) noise_ratio: ParamTuning<F>,
+    /// Optimizer of the hyperparameters (COBYLA by default, also for models saved without it)
+    #[cfg_attr(feature = "serializable", serde(default))]
+    pub(crate) theta_optimizer: ThetaOptimizer,
     /// Request to stop the training early (run-time hook, not serialized)
     #[cfg_attr(feature = "serializable", serde(skip))]
     pub(crate) cancellation: Cancellation,
+    /// Groups of input columns measured together by the correlation model, with
+    /// the Euclidean norm of their differences: `groups[j]` is the group of
+    /// column `j` (saved with the trained model, which needs it to predict;
+    /// models saved without it have no groups)
+    #[cfg_attr(feature = "serializable", serde(default))]
+    pub(crate) theta_groups: Option<Vec<usize>>,
+    /// Input columns centered but not divided by their standard deviation
+    /// (training option, not serialized: the trained model's normalization
+    /// holds it)
+    #[cfg_attr(feature = "serializable", serde(skip))]
+    pub(crate) unscaled_columns: Vec<usize>,
 }
 
 /// Default noise ratio tuning: no noise, the GP interpolates training outputs
@@ -160,10 +217,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> Default
             corr: Corr::default(),
             kpls_dim: None,
             n_start: GP_OPTIM_N_START,
-            max_eval: GP_COBYLA_MAX_EVAL,
+            max_eval: GP_OPTIM_MAX_EVAL,
             nugget: F::cast(100.0) * F::epsilon(),
             noise_ratio: no_noise_ratio(),
+            theta_optimizer: ThetaOptimizer::default(),
             cancellation: Cancellation::default(),
+            theta_groups: None,
+            unscaled_columns: vec![],
         }
     }
 }
@@ -209,10 +269,41 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpValidParam
         &self.noise_ratio
     }
 
+    /// Get the optimizer of the hyperparameters
+    pub fn theta_optimizer(&self) -> ThetaOptimizer {
+        self.theta_optimizer
+    }
+
     /// Get the request to stop the training early
     pub fn cancellation(&self) -> &Cancellation {
         &self.cancellation
     }
+
+    /// Get the groups of input columns sharing one theta component, if any
+    pub fn theta_groups(&self) -> Option<&[usize]> {
+        self.theta_groups.as_deref()
+    }
+
+    /// Get the input columns centered but not scaled
+    pub fn unscaled_columns(&self) -> &[usize] {
+        &self.unscaled_columns
+    }
+
+    /// Number of theta components: the PLS dimension with KPLS (with or without
+    /// theta groups), the number of groups with theta groups alone, the input
+    /// dimension `nx` otherwise
+    pub(crate) fn theta_dim(&self, nx: usize) -> usize {
+        match (&self.theta_groups, self.kpls_dim) {
+            (_, Some(d)) => d,
+            (Some(groups), None) => n_groups(groups),
+            (None, None) => nx,
+        }
+    }
+}
+
+/// Number of groups of a valid grouping: groups are numbered from 0
+pub(crate) fn n_groups(groups: &[usize]) -> usize {
+    groups.iter().max().map_or(0, |g| g + 1)
 }
 
 #[derive(Clone, Debug)]
@@ -250,9 +341,44 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     }
 
     /// Set the number of PLS components.
-    /// Should be 0 < n < pb size (i.e. x dimension)
+    /// Should be 0 < n < pb size (i.e. x dimension), or with
+    /// [`theta_groups`](Self::theta_groups), 0 < n <= number of groups.
     pub fn kpls_dim(mut self, kpls_dim: Option<usize>) -> Self {
         self.0.kpls_dim = kpls_dim;
+        self
+    }
+
+    /// Set groups of input columns sharing one theta component: `groups[j]`
+    /// is the group of column `j`, groups being numbered from 0 with no gap.
+    /// The model then has one theta component per group, and `theta_tuning`
+    /// initial values and bounds are given per group.
+    ///
+    /// The correlation model is applied to the Euclidean norm of the differences
+    /// of each group instead of the difference of each column, whatever the
+    /// correlation model: with the squared exponential one,
+    /// `exp(-½ Σ_g theta_g² ‖d_g‖²)`, with the absolute exponential one,
+    /// `exp(-Σ_g theta_g ‖d_g‖)`. A group of one column is the same as no group.
+    /// The grouping is saved with the trained model.
+    ///
+    /// With [`kpls_dim`](Self::kpls_dim) `h` (at most the number of groups), the
+    /// theta components are the `h` PLS components instead: the PLS rotation of
+    /// the input columns is reduced to one row per group, the root sum of squares
+    /// of the rows of its columns, so that the columns of a group keep a common
+    /// weight and their Euclidean norm. `theta_tuning` is then given per PLS
+    /// component.
+    pub fn theta_groups(mut self, groups: Option<Vec<usize>>) -> Self {
+        self.0.theta_groups = groups;
+        self
+    }
+
+    /// Set input columns that are centered but not divided by their standard
+    /// deviation, keeping their scale relative to each other (e.g. the
+    /// coordinates of an embedding). With [`GpParams::kpls_dim`], PLS scales
+    /// the unscaled columns of each theta group together, to a unit total
+    /// variance (each column alone without theta groups), and the PLS weights
+    /// are expressed in their centered units
+    pub fn unscaled_columns(mut self, columns: &[usize]) -> Self {
+        self.0.unscaled_columns = columns.to_vec();
         self
     }
 
@@ -314,10 +440,14 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     }
 
     /// Set the max number of internal likelihood evaluations during one optimization
-    /// Given max_eval has to be greater than [crate::GP_COBYLA_MIN_EVAL] otherwise
-    /// max_eval is set to [crate::GP_COBYLA_MAX_EVAL].
+    /// (default [crate::GP_OPTIM_MAX_EVAL]). A max_eval below [crate::GP_OPTIM_MIN_EVAL]
+    /// is raised to it.
+    ///
+    /// Each COBYLA start gets clamp(10 * n_params, [crate::GP_OPTIM_MIN_EVAL], max_eval)
+    /// evaluations, n_params being the number of optimized hyperparameters, scaled by
+    /// [`ThetaOptimizer::max_eval_factor`] for the other optimizers (see [`ThetaOptimizer::max_eval`]).
     pub fn max_eval(mut self, max_eval: usize) -> Self {
-        self.0.max_eval = GP_COBYLA_MIN_EVAL.max(max_eval);
+        self.0.max_eval = GP_OPTIM_MIN_EVAL.max(max_eval);
         self
     }
 
@@ -339,6 +469,13 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GpParams<F, 
     /// The fitted noise variance is available with [`crate::GaussianProcess::noise_variance`].
     pub fn noise_ratio(mut self, noise_ratio: ParamTuning<F>) -> Self {
         self.0.noise_ratio = noise_ratio;
+        self
+    }
+
+    /// Set the optimizer of the hyperparameters (theta and noise ratio when optimized):
+    /// gradient-free COBYLA (default) or L-BFGS-B using the analytic gradient of the likelihood
+    pub fn theta_optimizer(mut self, theta_optimizer: ThetaOptimizer) -> Self {
+        self.0.theta_optimizer = theta_optimizer;
         self
     }
 
@@ -365,6 +502,30 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> ParamGuard
     type Error = GpError;
 
     fn check_ref(&self) -> Result<&Self::Checked> {
+        if let Some(groups) = &self.0.theta_groups {
+            let n = n_groups(groups);
+            if n == 0 || (0..n).any(|g| !groups.contains(&g)) {
+                return Err(GpError::InvalidValueError(format!(
+                    "`theta_groups` should number groups from 0 with no gap, got {groups:?}"
+                )));
+            }
+            if let Some(d) = self.0.kpls_dim
+                && d > n
+            {
+                return Err(GpError::InvalidValueError(format!(
+                    "Dimension reduction ({d}) should not exceed the number of theta groups ({n})"
+                )));
+            }
+            // one theta component per group, or per PLS component with KPLS
+            let dim = self.0.kpls_dim.unwrap_or(n);
+            let theta = self.0.theta_tuning().init();
+            if theta.len() > 1 && theta.len() != dim {
+                return Err(GpError::InvalidValueError(format!(
+                    "Initial theta length ({}) should be the number of theta components ({dim})",
+                    theta.len()
+                )));
+            }
+        }
         if let Some(d) = self.0.kpls_dim {
             if d == 0 {
                 return Err(GpError::InvalidValueError(

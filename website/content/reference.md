@@ -10,6 +10,7 @@ weight = 60
 - [PyPI package](https://pypi.org/project/egobox/)
 - [Cookbook recipes](cookbook)
 - [Python API tables](python-api)
+- [Changelog](https://github.com/relf/EGObox/blob/master/CHANGELOG.md)
 
 ## Rust crates
 
@@ -17,6 +18,7 @@ weight = 60
 - [egobox-gp on docs.rs](https://docs.rs/egobox-gp)
 - [egobox-moe on docs.rs](https://docs.rs/egobox-moe)
 - [egobox-ego on docs.rs](https://docs.rs/egobox-ego)
+- [egobox-gpx on docs.rs](https://docs.rs/egobox-gpx)
 
 ## Repository entry points
 

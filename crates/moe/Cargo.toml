@@ -4,8 +4,8 @@ authors.workspace = true
 version = "0.39.0"
 license.workspace = true
 edition.workspace = true
-homepage.workspace = true
 repository.workspace = true
+readme = "README.md"
 description = "A library for mixture of expert gaussian processes"
 keywords = [
     "machine-learning",
@@ -26,15 +26,14 @@ egobox-gp = { version = "0.39.0", path = "../gp", features = ["serializable"] }
 
 linfa.workspace = true
 linfa-linalg.workspace = true
-linfa-clustering = { version = "0.8", default-features = false, features = [
+linfa-clustering = { version = "0.9", default-features = false, features = [
     "serde",
 ] }
-linfa-pls = { version = "0.8", default-features = false }
+linfa-pls = { version = "0.9", default-features = false }
 
 ndarray.workspace = true
 ndarray-stats.workspace = true
 ndarray-rand.workspace = true
-ndarray-npy.workspace = true
 rand_xoshiro.workspace = true
 statrs.workspace = true
 
@@ -42,12 +41,11 @@ paste = "1.0"
 bitflags = { version = "2.4.1", features = ["serde"] }
 dyn-clonable = "0.9"
 log.workspace = true
-env_logger.workspace = true
 thiserror.workspace = true
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
-bincode.workspace = true
+postcard.workspace = true
 
 typetag = { version = "0.2" }
 
