@@ -227,7 +227,7 @@ impl Belfegor {
     ///     The iteration budget, number of fun calls is "n_doe + batch * max_iters"
     ///     (batch being moo_config.batch).
     /// run_info : RunInfo or dict, optional
-    ///     Information about the run (fname, num) used for checkpoint file naming.
+    ///     Information about the run (fname, num), given back in the returned status (`RunStatus.info`).
     /// outdir : str, optional
     ///     Directory to write optimization history and used as search path for warm start doe
     /// warm_start : bool

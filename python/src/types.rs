@@ -794,7 +794,7 @@ pub(crate) struct RunInfo {
 }
 
 impl RunInfo {
-    /// Default function name, the same as the one used by the Rust `egobox_ego::RunInfo`
+    /// Default function name
     pub(crate) const DEFAULT_FNAME: &'static str = "objective_function";
 }
 

@@ -200,7 +200,7 @@ impl CstrSpec {
 }
 
 /// Compute the total number of internal constraints from a slice of [`CstrSpec`]
-pub fn n_internal_cstrs(specs: &[CstrSpec]) -> usize {
+pub(crate) fn n_internal_cstrs(specs: &[CstrSpec]) -> usize {
     specs.iter().map(|s| s.n_internal()).sum()
 }
 
@@ -209,7 +209,7 @@ pub fn n_internal_cstrs(specs: &[CstrSpec]) -> usize {
 /// Used during surrogate training to decide whether a column requires
 /// a fresh GP training or can be derived from another surrogate.
 #[derive(Clone, Debug)]
-pub enum InternalCstrKind {
+pub(crate) enum InternalCstrKind {
     /// A directly-trained constraint (internal column index used as training target).
     Primary,
     /// An affine transform of another internal constraint column.
@@ -223,19 +223,14 @@ pub enum InternalCstrKind {
     },
 }
 
-/// Build a mapping from internal constraint column indices to their kind.
+/// Build a mapping from internal output column indices to their kind.
 ///
-/// Index 0 is the objective (always `Primary`).
+/// The `n_obj` first indices are the objectives (always `Primary`).
 /// Subsequent indices correspond to expanded internal constraints.
 ///
 /// For `Leq`/`Geq` specs: one `Primary` column.
 /// For `Eq(z)` specs: `Primary` then `Derived { source, scale: -1.0, offset: 0.0 }`.
 /// For `Btw(lo, hi)` specs: `Primary` then `Derived { source, scale: -1.0, offset: lo - hi }`.
-pub fn internal_cstr_mapping(specs: &[CstrSpec]) -> Vec<InternalCstrKind> {
-    output_mapping(1, specs)
-}
-
-/// Same as [`internal_cstr_mapping`] with `n_obj` leading objective columns (always `Primary`).
 pub(crate) fn output_mapping(n_obj: usize, specs: &[CstrSpec]) -> Vec<InternalCstrKind> {
     let mut mapping = vec![InternalCstrKind::Primary; n_obj];
     for spec in specs {
@@ -317,7 +312,8 @@ pub fn transform_constraints_at(y: &Array2<f64>, n_obj: usize, specs: &[CstrSpec
 ///
 /// Returns a new array with shape `(nrows, 1 + n_user_cstrs)`. For Equal/Between specs,
 /// the raw value is recovered from the first of the two internal columns.
-pub fn untransform_constraints(y: &Array2<f64>, specs: &[CstrSpec]) -> Array2<f64> {
+#[cfg(test)]
+pub(crate) fn untransform_constraints(y: &Array2<f64>, specs: &[CstrSpec]) -> Array2<f64> {
     untransform_constraints_at(y, 1, specs)
 }
 
@@ -352,33 +348,6 @@ pub(crate) fn untransform_constraints_at(
     result
 }
 
-/// Transform raw function-constraint columns in `c_data` according to `specs`.
-///
-/// Input `c_data` has shape `(nrows, n_user_fcstrs)` with one column per user
-/// function constraint. Output has shape `(nrows, n_internal_fcstrs)` where
-/// Equal/Between specs expand to two columns.
-pub fn transform_function_constraints(c_data: &Array2<f64>, specs: &[CstrSpec]) -> Array2<f64> {
-    let nrows = c_data.nrows();
-    let n_intern = n_internal_cstrs(specs);
-    let mut result = Array2::zeros((nrows, n_intern));
-
-    for row_idx in 0..nrows {
-        let mut col = 0usize;
-        for (i, spec) in specs.iter().enumerate() {
-            let raw = c_data[[row_idx, i]];
-            for v in spec
-                .terms()
-                .into_iter()
-                .map(|(scale, offset)| scale * raw + offset)
-            {
-                result[[row_idx, col]] = v;
-                col += 1;
-            }
-        }
-    }
-    result
-}
-
 /// Build affine expansion mapping for function constraints.
 ///
 /// Returns tuples `(raw_index, scale, offset)` describing each internal function
@@ -386,7 +355,7 @@ pub fn transform_function_constraints(c_data: &Array2<f64>, specs: &[CstrSpec]) 
 ///
 /// If `specs` is `None`, legacy behavior is preserved with one identity mapping
 /// per function constraint.
-pub fn function_cstr_affine_mapping(
+pub(crate) fn function_cstr_affine_mapping(
     n_fcstrs: usize,
     specs: Option<&[CstrSpec]>,
 ) -> Result<Vec<(usize, f64, f64)>> {
@@ -544,7 +513,7 @@ pub trait Constraints<C: CstrFn> {
 /// As structure to handle the objective and constraints functions for implementing
 /// the optimization problem and `basin::CostFunction` to be used with basin framework.
 #[derive(Clone)]
-pub struct ProblemFunc<O: ObjFn, C: CstrFn> {
+pub(crate) struct ProblemFunc<O: ObjFn, C: CstrFn> {
     fobj: O,
     fcstrs: Vec<C>,
     fcstr_specs: Option<Vec<CstrSpec>>,

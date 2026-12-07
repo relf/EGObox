@@ -381,7 +381,7 @@ where
                         self.config.max_point_addition_retries()
                     );
                     info!("Consider solver has converged");
-                    return Err(EgoError::NoMorePointToAddError(Box::new(new_state)));
+                    return Ok(new_state.terminate_with(crate::TerminationReason::SolverConverged));
                 }
             } else {
                 // ok point added we can go on

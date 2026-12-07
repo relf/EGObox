@@ -6,14 +6,13 @@ use serde::{Deserialize, Serialize};
 ///
 /// When not set with [`MooConfig::strategy`], the strategy depends on the number of objectives:
 /// [`MooStrategy::Ehvi`] for 2 or 3 objectives, [`MooStrategy::ParEgo`] beyond.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MooStrategy {
     /// ParEGO (Knowles 2006): at each iteration, objectives normalized with their observed
     /// bounds are aggregated with an augmented Tchebycheff function using a weight vector
     /// randomly drawn from a simplex lattice, then the mono-objective EGO machinery is applied
     /// to that scalarized objective.
-    #[default]
     ParEgo,
     /// Expected Improvement Matrix (Zhan et al. 2017): one surrogate per objective, the
     /// expected improvements of each objective over each point of the current Pareto front

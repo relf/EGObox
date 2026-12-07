@@ -1,6 +1,6 @@
 use clap::Parser;
 
-use egobox_ego::{EgorBuilder, InfillOptimizer, InfillStrategy, OptimResult, Result, RunInfo};
+use egobox_ego::{EgorBuilder, InfillOptimizer, InfillStrategy, OptimResult, Result};
 use egobox_moe::{CorrelationSpec, RegressionSpec};
 use ndarray::{Array, Array2, ArrayView2, Zip};
 
@@ -72,10 +72,6 @@ fn run_egor(dim: usize, outdir: &String, num: usize) -> Result<OptimResult<f64>>
         })
         .min_within(&xlimits)
         .expect("Egor configured")
-        .run_info(RunInfo {
-            fname: "michalewicz".to_string(),
-            num,
-        })
         .run()
 }
 

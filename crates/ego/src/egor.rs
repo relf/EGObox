@@ -166,24 +166,6 @@ use ndarray::{ArrayBase, Axis, Data, Ix2, concatenate};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-/// Egor run metadata
-#[derive(Clone)]
-pub struct RunInfo {
-    /// The objective function name
-    pub fname: String,
-    /// A number of replication
-    pub num: usize,
-}
-
-impl Default for RunInfo {
-    fn default() -> Self {
-        RunInfo {
-            fname: "objective_function".to_string(),
-            num: 1,
-        }
-    }
-}
-
 /// EGO optimizer builder allowing to specify function to be minimized
 /// subject to constraints intended to be negative.
 ///
@@ -192,7 +174,6 @@ pub struct EgorFactory<O: ObjFn, C: CstrFn = Cstr> {
     fcstrs: Vec<C>,
     fcstr_specs: Option<Vec<CstrSpec>>,
     config: EgorConfig,
-    run_info: RunInfo,
     verbose: Option<log::LevelFilter>,
 }
 
@@ -208,7 +189,6 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
             fcstrs: vec![],
             fcstr_specs: None,
             config: EgorConfig::default(),
-            run_info: RunInfo::default(),
             verbose: None,
         }
     }
@@ -242,12 +222,6 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
     fn n_internal_fcstrs(&self) -> Result<usize> {
         crate::types::function_cstr_affine_mapping(self.fcstrs.len(), self.fcstr_specs.as_deref())
             .map(|mapping| mapping.len())
-    }
-
-    /// Set execution metadata used to qualify optimization run
-    pub fn run_info(mut self, info: RunInfo) -> Self {
-        self.run_info = info;
-        self
     }
 
     /// Set log level filter (see `log::LevelFilter`) for the optimization run.
@@ -336,7 +310,6 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
                 None => ProblemFunc::new(self.fobj).subject_to(self.fcstrs),
             },
             solver: EgorSolver::new(config),
-            run_info: self.run_info,
             interrupt_check: None,
         })
     }
@@ -352,7 +325,6 @@ pub struct Egor<
 > {
     fobj: ProblemFunc<O, C>,
     solver: EgorSolver<SB, C>,
-    run_info: RunInfo,
     interrupt_check: Option<crate::executor::InterruptCheck>,
 }
 
@@ -488,12 +460,6 @@ impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> E
             y_doe: res.y_doe,
             state: res.state,
         })
-    }
-
-    /// Set execution metadata used to qualify optimization run
-    pub fn run_info(mut self, info: RunInfo) -> Self {
-        self.run_info = info;
-        self
     }
 
     /// Interrupt the optimization when the given `check` returns true,
@@ -1677,7 +1643,7 @@ mod tests {
         let res = g24_fcstrs_run(Some(specs.clone()));
         let (x_data, _, c_data) = res.state.surrogate.data.as_ref().unwrap();
         assert!(x_data.nrows() > res.state.doe.doe_size);
-        let expected = transform_function_constraints(&g24_fcstrs_values(x_data), &specs);
+        let expected = transform_constraints_at(&g24_fcstrs_values(x_data), 0, &specs);
         assert_abs_diff_eq!(c_data, &expected, epsilon = 1e-12);
     }
 

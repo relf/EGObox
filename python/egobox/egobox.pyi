@@ -154,7 +154,7 @@ class Belfegor:
             The iteration budget, number of fun calls is "n_doe + batch * max_iters"
             (batch being moo_config.batch).
         run_info : RunInfo or dict, optional
-            Information about the run (fname, num) used for checkpoint file naming.
+            Information about the run (fname, num), given back in the returned status (`RunStatus.info`).
         outdir : str, optional
             Directory to write optimization history and used as search path for warm start doe
         warm_start : bool
@@ -828,10 +828,10 @@ class Egor:
             The iteration budget, number of fun calls is "n_doe + q_batch * max_iters".
             Not to be confused with `GpConfig(theta_max_eval=...)`, the likelihood evaluations budget.
         run_info : RunInfo or dict, optional
-            Information about the run to be passed to the optimizer with the following attributes:
+            Information about the run, given back in the returned status (`RunStatus.info`):
         
-            * fname (str): name of the function under optimization, used for checkpoint file naming
-            * num (int): number of the run, used for checkpoint file naming
+            * fname (str): name of the function under optimization
+            * num (int): number of the run (e.g. a replication number)
         outdir : str, optional
             Directory to write optimization history and used as search path for warm start doe
         warm_start : bool

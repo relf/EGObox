@@ -155,12 +155,6 @@ impl GpConfig {
         self
     }
 
-    /// Removes any PLS dimension reduction usage
-    pub fn no_kpls(mut self) -> Self {
-        self.kpls_dim = None;
-        self
-    }
-
     /// Sets the number of clusters used by the mixture of surrogate experts.
     pub fn n_clusters(mut self, n_clusters: NbClusters) -> Self {
         self.n_clusters = n_clusters;
@@ -323,7 +317,7 @@ impl RuntimeFlags {
     }
 
     /// Enable state data recording to JSON.
-    pub fn use_state_recorder(mut self, enabled: bool) -> Self {
+    pub fn use_state_recording(mut self, enabled: bool) -> Self {
         self.use_state_recording = enabled;
         self
     }
@@ -622,7 +616,7 @@ impl ValidEgorConfig {
     /// Max number of tries without adding a point before the solver is considered converged.
     /// With ParEGO, every weight vector is tried once.
     pub(crate) fn max_point_addition_retries(&self) -> i32 {
-        let retries = crate::MAX_POINT_ADDITION_RETRY;
+        let retries = crate::solver::MAX_POINT_ADDITION_RETRY;
         if self.is_scalarized() {
             retries.max(crate::moo::parego::n_weights(self.n_obj, self.moo.n_divisions) as i32)
         } else {
@@ -790,12 +784,6 @@ impl EgorConfig {
         self
     }
 
-    /// Removes any previously specified initial doe to get the default doe usage
-    pub fn default_doe(mut self) -> Self {
-        self.0.doe = None;
-        self
-    }
-
     /// Configure qEI parameters
     pub fn configure_qei<F: FnOnce(QEiConfig) -> QEiConfig>(mut self, init: F) -> Self {
         self.0.qei_config = init(self.0.qei_config);
@@ -846,11 +834,6 @@ impl EgorConfig {
     /// Sets a directory to write optimization history and used as search path for warm start doe
     pub fn outdir(mut self, outdir: impl Into<String>) -> Self {
         self.0.outdir = Some(outdir.into());
-        self
-    }
-    /// Do not write optimization history
-    pub fn no_outdir(mut self) -> Self {
-        self.0.outdir = None;
         self
     }
 
@@ -1044,12 +1027,6 @@ impl EgorConfig {
         init: F,
     ) -> Self {
         self.0.runtime_flags = init(self.0.runtime_flags);
-        self
-    }
-
-    /// Sets runtime flags directly.
-    pub fn runtime_flags(mut self, flags: RuntimeFlags) -> Self {
-        self.0.runtime_flags = flags;
         self
     }
 
