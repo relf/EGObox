@@ -31,11 +31,12 @@ together with a single version bump. The bug fixes come last.
 | 2. Duplicated solver step logic | `refactor/ego-solver-dedup` | merged, #609 |
 | 3. Solver file layout | `refactor/ego-solver-layout` | merged, #610 |
 | 4. Shared helpers | `refactor/ego-shared-helpers` | merged, #611 |
-| 5. Configuration checks | `refactor/ego-config-check` | open, #612 |
+| 5. Configuration checks | `refactor/ego-config-check` | merged, #612 |
 | 6. Dead public API, 0.46.0 | | to do |
 | 7. Dead checkpoint fields | | to do |
 | 8. `egor.rs` test suite | | to do |
-| B1 to B5. Bug fixes | | to do |
+| B3. LogEI gradient, null variance | `fix/logei-gradient-degenerate` | open, #615 |
+| Other bug fixes | | to do |
 
 The branches are stacked: each one starts from the previous one. After a PR
 is merged, the next branch is rebased onto `master`. Each PR adds its

@@ -57,6 +57,10 @@
 * `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
   (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
   by @relf in <https://github.com/relf/EGObox/pull/612>
+* **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
+  every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
+  points are proposed instead of rejected bound points until `SolverConverged`
+  by @relf in <https://github.com/relf/EGObox/pull/615>
 
 ## Version 1.2.0 - 01/12/2026
 
