@@ -558,20 +558,37 @@ mod tests {
     static TRAININGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     /// Trainings of [`FailingBuilder`] fail from this one on
     const FAILING_TRAINING: usize = 4;
+    /// Number of viability model trainings done by [`FailingBuilder`]
+    static VIABILITY_TRAININGS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    /// When set (not `usize::MAX`), only viability model trainings of [`FailingBuilder`] fail,
+    /// from this one on
+    static FAILING_VIABILITY_TRAINING: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(usize::MAX);
 
     /// GP mixture builder whose trainings fail from the `FAILING_TRAINING`-th one on,
     /// as when the GP correlation matrix is numerically singular
+    /// (or only the viability model trainings, see [`FAILING_VIABILITY_TRAINING`])
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct FailingBuilder(GpMixtureParams<f64>);
 
     impl FailingBuilder {
-        fn check_training() -> std::result::Result<(), egobox_moe::MoeError> {
-            if TRAININGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < FAILING_TRAINING {
-                Ok(())
-            } else {
+        fn check_training(yt: &ArrayView1<f64>) -> std::result::Result<(), egobox_moe::MoeError> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let fails = match FAILING_VIABILITY_TRAINING.load(Relaxed) {
+                usize::MAX => TRAININGS.fetch_add(1, Relaxed) >= FAILING_TRAINING,
+                // the viability model is trained on labels: 1 (safe point) and 0 (failed point)
+                failing => {
+                    yt.iter().all(|&v| v == 0. || v == 1.)
+                        && VIABILITY_TRAININGS.fetch_add(1, Relaxed) >= failing
+                }
+            };
+            if fails {
                 Err(egobox_moe::MoeError::GpError(
                     egobox_gp::GpError::LinalgError(linfa_linalg::LinalgError::NotPositiveDefinite),
                 ))
+            } else {
+                Ok(())
             }
         }
     }
@@ -615,7 +632,7 @@ mod tests {
             xt: ArrayView2<f64>,
             yt: ArrayView1<f64>,
         ) -> std::result::Result<Box<dyn MixtureGpSurrogate>, egobox_moe::MoeError> {
-            Self::check_training()?;
+            Self::check_training(&yt)?;
             self.0.train(xt, yt)
         }
         fn train_on_clusters(
@@ -624,7 +641,7 @@ mod tests {
             yt: ArrayView1<f64>,
             clustering: &egobox_moe::Clustering,
         ) -> std::result::Result<Box<dyn MixtureGpSurrogate>, egobox_moe::MoeError> {
-            Self::check_training()?;
+            Self::check_training(&yt)?;
             self.0.train_on_clusters(xt, yt, clustering)
         }
     }
@@ -664,6 +681,53 @@ mod tests {
             // evaluated points kept: initial DOE (5 points), then one point per iteration
             assert_eq!(res.x_doe.nrows(), 5 + res.state.iter as usize);
             assert_eq!(res.y_doe.nrows(), res.x_doe.nrows());
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn test_viability_training_failure_exits_with_best_point() {
+        // A failure of the viability model training stops the run as the other GP training
+        // failures (instead of a panic), in a global step (first viability training) or in
+        // a TREGO local step (second one, the first iteration being a global step)
+        use std::sync::atomic::Ordering::Relaxed;
+        let initial_doe = Lhs::new(&array![[0.0, 1.0], [0.0, 1.0]])
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(15);
+        let n_failed =
+            |res: &OptimResult<f64>| res.state.surrogate.x_fail.as_ref().map_or(0, |x| x.nrows());
+        for (trego, failing) in [(false, 0), (true, 1)] {
+            VIABILITY_TRAININGS.store(0, Relaxed);
+            FAILING_VIABILITY_TRAINING.store(failing, Relaxed);
+            let res = EgorBuilder::optimize(branin_with_nans)
+                .configure(|cfg| {
+                    cfg.doe(&initial_doe)
+                        .failsafe_strategy(FailsafeStrategy::Viability)
+                        .trego(trego)
+                        .max_iters(5)
+                        .seed(42)
+                })
+                .build::<FailingBuilder>(&to_xtypes(&array![[0.0, 1.0], [0.0, 1.0]]))
+                .unwrap()
+                .run();
+            FAILING_VIABILITY_TRAINING.store(usize::MAX, Relaxed);
+            let res = res.expect("run stopped without error");
+            println!(
+                "trego={trego}: iterations={}, viability trainings={} ({:?})",
+                res.state.iter,
+                VIABILITY_TRAININGS.load(Relaxed),
+                res.state.termination_status
+            );
+            assert_eq!(
+                res.state.termination_status,
+                TerminationStatus::Terminated(TerminationReason::SolverExit(
+                    crate::GP_TRAINING_ERROR.to_string()
+                ))
+            );
+            // stopped at the iteration (counted) where the viability training failed,
+            // no point being added
+            assert_eq!(res.state.iter as usize, failing + 1);
+            assert_eq!(res.x_doe.nrows() + n_failed(&res), 15 + failing);
         }
     }
 

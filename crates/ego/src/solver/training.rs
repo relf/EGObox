@@ -260,12 +260,12 @@ where
 
     /// Viability surrogate trained on `x_train` (safe points) and `x_fail` (failed points),
     /// when the failsafe strategy or the feasibility infill strategy requires it
-    /// and there are failed points
+    /// and there are failed points. Errors when its training fails or is interrupted.
     pub(crate) fn viability_model(
         &self,
         x_train: &ArrayBase<impl Data<Elem = f64>, Ix2>,
         x_fail: Option<&Array2<f64>>,
-    ) -> Option<Box<dyn MixtureGpSurrogate>> {
+    ) -> Result<Option<Box<dyn MixtureGpSurrogate>>> {
         let required = self.config.failsafe_strategy == FailsafeStrategy::Viability
             || self.config.feasibility_infill.is_enabled();
         match x_fail {
@@ -275,20 +275,24 @@ where
                     x_train.nrows(),
                     x_fail.nrows()
                 );
-                Some(self.train_viability_surrogate(x_train, x_fail))
+                self.train_viability_surrogate(x_train, x_fail).map(Some)
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
     /// Train GP model for viability surrogate (binary classification)
-    /// given training data and surrogate builder
+    /// given training data and surrogate builder.
+    /// The GP settings of the objective and constraints models do not apply: the viability
+    /// model has its own (single cluster, constant regression, absolute exponential correlation).
     pub(crate) fn train_viability_surrogate(
         &self,
         x_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
         x_fail: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-    ) -> Box<dyn MixtureGpSurrogate> {
+    ) -> Result<Box<dyn MixtureGpSurrogate>> {
         let mut builder = self.surrogate_builder.clone();
+        builder.set_cancellation(self.cancellation.clone());
+        builder.set_design_space(self.config.design_space.clone());
 
         // Use kpls reduction if nx>10
         if x_data.ncols() > 10 {
@@ -306,15 +310,13 @@ where
         yt.slice_mut(s![x_data.nrows()..]).fill(0.0); // failed points labeled as 0.0
 
         info!("Viability GP training...");
-        let gp = builder
-            .train(xt.view(), yt.view())
-            .expect("Viability GP training failure");
+        let gp = builder.train(xt.view(), yt.view())?;
         info!(
             "... Viability GP trained ({} / {})",
             gp.n_clusters(),
             gp.recombination()
         );
-        gp
+        Ok(gp)
     }
 
     /// Train all output columns in parallel (no deduplication).

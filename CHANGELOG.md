@@ -67,6 +67,10 @@
   every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
   points are proposed instead of rejected bound points until `SolverConverged`
   by @relf in <https://github.com/relf/EGObox/pull/615>
+* **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
+  strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
+  training can be interrupted
+  by @relf in <https://github.com/relf/EGObox/pull/616>
 
 ## Version 1.2.0 - 01/12/2026
 
