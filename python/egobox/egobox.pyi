@@ -2256,8 +2256,12 @@ class TregoConfig:
         rho(sigma) = alpha * sigma * sigma
     beta : float
         Trust region contraction factor in ]0., 1.[
+    
     sigma0 : float
-        Initial trust region radius.
+        Deprecated and ignored.
+    
+    The initial trust region radius is 0.5 * 0.2^(1/nx), the trust region covering
+    20% of the volume of the design space, as in the TREGO paper.
     """
     @property
     def n_global_local_steps(self) -> tuple[builtins.int, builtins.int]:
@@ -2302,16 +2306,13 @@ class TregoConfig:
         Trust region contraction factor
         """
     @property
-    def sigma0(self) -> builtins.float:
+    def sigma0(self) -> typing.Optional[builtins.float]:
         r"""
-        Initial trust region radius
+        Deprecated and ignored: the initial trust region radius is 0.5 * 0.2^(1/nx).
         """
     @sigma0.setter
-    def sigma0(self, value: builtins.float) -> None:
-        r"""
-        Initial trust region radius
-        """
-    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: builtins.float = 0.1) -> TregoConfig:
+    def sigma0(self, value: typing.Optional[builtins.float]) -> None: ...
+    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: typing.Optional[builtins.float] = None) -> TregoConfig:
         r"""
         Create a new TReGO configuration.
         
@@ -2325,8 +2326,12 @@ class TregoConfig:
             Threshold ratio for iteration acceptance (default: 1.0)
         beta : float, optional
             Trust region contraction factor (default: 0.9)
+        
+        Deprecated
+        ----------
         sigma0 : float, optional
-            Initial trust region radius (default: 0.1)
+            Ignored: the initial trust region radius is 0.5 * 0.2^(1/nx),
+            the trust region covering 20% of the design space volume.
         
         Returns
         -------

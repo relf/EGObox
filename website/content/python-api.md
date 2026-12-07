@@ -64,7 +64,7 @@ Egor(
 | `cstr_strategy` | `ConstraintStrategy` | `ConstraintStrategy.MC` | Constraint handling strategy. Possible values: `ConstraintStrategy.MC` (alias `MEAN_CONSTRAINT`), `ConstraintStrategy.UTB` (alias `UPPER_TRUST_BOUND`). |
 | `qei_config` | `Optional[QEiConfig \| dict]` | `None` (`QEiConfig()`) | Parallel/qEI batch configuration. See [QEiConfig](#qeiconfig) for details. |
 | `infill_optimizer` | `InfillOptimizer` | `InfillOptimizer.COBYLA` | Internal optimizer for infill criterion. Possible values: `InfillOptimizer.COBYLA`, `InfillOptimizer.SLSQP`, `InfillOptimizer.LBFGSB` (gradient based, bound constraints only: requires `cstr_infill=True` with constraints, no `fcstrs`, no `FailsafeStrategy.VIABILITY`, see the [cookbook](../cookbook#recipe-15-gradient-based-l-bfgs-b-optimizers)). |
-| `trego` | `Optional[Any]` | `None` | TREGO toggle/config. Possible values: `None`, `False`, `True` (uses `TregoConfig()` defaults), `TregoConfig(...)`, or a dict with keys `n_global_local_steps`, `radius_bounds`, `alpha`, `beta`, `sigma0`. |
+| `trego` | `Optional[Any]` | `None` | TREGO toggle/config. Possible values: `None`, `False`, `True` (uses `TregoConfig()` defaults), `TregoConfig(...)`, or a dict with keys `n_global_local_steps`, `radius_bounds`, `alpha`, `beta` (`sigma0` is deprecated and ignored). |
 | `coego_n_coop` | `int` | `0` | Number of cooperative groups for CoEGO (high-dimensional mode). |
 | `target` | `Optional[float]` | `None` | Known optimum used as stopping criterion: the optimization stops once an objective value lower than or equal to `target` is found. No target when `None`. |
 | `failsafe_strategy` | `FailsafeStrategy` | `FailsafeStrategy.REJECTION` | Failure handling for NaN objective values. Possible values: `FailsafeStrategy.REJECTION`, `FailsafeStrategy.IMPUTATION`, `FailsafeStrategy.VIABILITY`. |
@@ -111,7 +111,9 @@ When `trego=True` in `Egor(...)`, the Python binding activates TREGO with `Trego
 | `radius_bounds` | `tuple[float, float]` | `(1e-6, 1.0)` | Trust-region radius bounds `(dmin, dmax)`. |
 | `alpha` | `float` | `1.0` | Acceptance threshold coefficient in `rho(sigma) = alpha * sigma^2`. |
 | `beta` | `float` | `0.9` | Trust-region contraction factor. |
-| `sigma0` | `float` | `0.1` | Initial trust-region radius. |
+| `sigma0` | `Optional[float]` | `None` | Deprecated and ignored (emits a `DeprecationWarning`). |
+
+The initial trust-region radius is `0.5 * 0.2^(1/nx)`, the trust region covering 20% of the volume of the design space, as in the TREGO paper.
 
 ## Egor.minimize
 

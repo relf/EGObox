@@ -40,7 +40,7 @@ impl State for BasinState {
         self.inner.increment_iter();
     }
     fn cost_evals(&self) -> u64 {
-        *self.inner.counts.get("cost_count").unwrap_or(&0)
+        self.inner.cost_count
     }
     fn param(&self) -> &Self::Param {
         self.inner
@@ -81,9 +81,7 @@ impl State for BasinState {
 
 impl CountsMirror for BasinState {
     fn mirror(&mut self, counts: &EvalCounts) {
-        self.inner
-            .counts
-            .insert("cost_count".into(), counts.cost_evals);
+        self.inner.cost_count = counts.cost_evals;
         self.inner.time = self.started.map(|start| start.elapsed());
     }
 }

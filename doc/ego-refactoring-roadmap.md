@@ -32,8 +32,8 @@ together with a single version bump. The bug fixes come last.
 | 3. Solver file layout | `refactor/ego-solver-layout` | merged, #610 |
 | 4. Shared helpers | `refactor/ego-shared-helpers` | merged, #611 |
 | 5. Configuration checks | `refactor/ego-config-check` | merged, #612 |
-| 6. Dead public API, 0.46.0 | `refactor/ego-public-api` | open, #618 |
-| 7. Dead checkpoint fields | | to do |
+| 6. Dead public API, 0.46.0 | `refactor/ego-public-api` | merged, #618 |
+| 7. Dead checkpoint fields | `refactor/ego-checkpoint-fields` | open, #619 |
 | 8. `egor.rs` test suite | | to do |
 | B1. Fixed WB2 scale | `fix/wb2-fixed-scale` | merged, #613 |
 | B2. EI gradient with viability | `fix/ei-gradient-pov` | merged, #614 |
@@ -200,8 +200,9 @@ CHANGELOG entry once its number is known.
   - in #173, the state started from its own hard-coded 0.1;
   - since #351 the initial radius is `0.5 * 0.2^(1/nx)`.
 
-  Remove it in Rust and Python (`TregoConfig`, stubs, `test_api.py` repr,
-  `website/content/python-api.md`), without deprecation.
+  Remove it in Rust. In Python, deprecate `TregoConfig.sigma0` instead
+  (argument, attribute and `trego` dict key ignored with a
+  `DeprecationWarning`), so that nothing breaks.
 - In a separate commit, re-record the ego compat fixtures with
   `EGOBOX_UPDATE_COMPAT_FIXTURES=1`.
 
