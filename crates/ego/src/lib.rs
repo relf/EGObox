@@ -512,4 +512,6 @@ pub use egobox_moe::{
 mod moo;
 mod optimizers;
 mod outputs;
+#[cfg(test)]
+mod test_utils;
 mod utils;

@@ -265,12 +265,13 @@ pub const LOG_EI: LogExpectedImprovement = LogExpectedImprovement {};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::xsinx;
     use crate::types::*;
     use approx::assert_abs_diff_eq;
     use egobox_moe::{MixintContext, MoeBuilder};
     use finitediff::vec;
     use linfa::Dataset;
-    use ndarray::{Array2, ArrayView2, array};
+    use ndarray::array;
 
     #[test]
     fn test_ei_gradients() {
@@ -356,10 +357,6 @@ mod tests {
         );
         let grad = LOG_EI.grad(&[6.], &obj_model, 0., None, None, None, None);
         assert_eq!(grad, array![0.]);
-    }
-
-    fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {
-        (x - 3.5) * ((x - 3.5) / std::f64::consts::PI).mapv(|v| v.sin())
     }
 
     #[test]

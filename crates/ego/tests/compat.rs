@@ -48,6 +48,8 @@ fn fixture(name: &str) -> PathBuf {
     dir.join(name)
 }
 
+// G24 variant whose constraints lack the constant terms (-2 and -36) of the G24 problem
+// (see tests/common/functions.rs): kept as is, the fixtures being recorded with it
 fn g24(x: &ArrayView1<f64>) -> f64 {
     -x[0] - x[1]
 }

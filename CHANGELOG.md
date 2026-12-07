@@ -91,6 +91,10 @@
   design space volume, as in the TREGO paper). **Deprecations**: Python `TregoConfig.sigma0` (argument, attribute,
   `trego` dict key) is ignored, as it always was, and emits a `DeprecationWarning`
   by @relf in <https://github.com/relf/EGObox/pull/619>
+* `egobox-ego` tests: test functions shared by the unit tests and by the integration tests, run helpers and
+  table-driven tests in the `egor.rs` test suite, per-test output directories, and `#[serial]` only where tests
+  share state
+  by @relf in <https://github.com/relf/EGObox/pull/620>
 
 ## Version 1.2.0 - 01/12/2026
 
