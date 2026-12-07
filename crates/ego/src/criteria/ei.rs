@@ -228,8 +228,9 @@ impl InfillCriterion for LogExpectedImprovement {
 
         match obj_model.predict_valvar_with_gradients(&pt) {
             Ok((p, s, y_prime, var_prime)) => {
+                // LogEI is floored at f64::MIN (a constant) where the variance vanishes
                 if s[0] < f64::EPSILON {
-                    Array1::from_elem(pt.len(), f64::MIN)
+                    Array1::zeros(pt.len())
                 } else {
                     let pred = p[0];
                     let diff_y = fmin - pred;
@@ -253,7 +254,7 @@ impl InfillCriterion for LogExpectedImprovement {
                     arg1 + arg2
                 }
             }
-            _ => Array1::from_elem(pt.len(), f64::MIN),
+            _ => Array1::zeros(pt.len()),
         }
     }
 }
@@ -336,6 +337,25 @@ mod tests {
         // the gradient does not vanish where the point is not viable (default alpha 0)
         let grad = EI.grad(&[5.5], &obj_model, 0., Some(viab), None, None, None);
         assert!(grad[0].abs() > 1e-6, "{grad}");
+    }
+
+    #[test]
+    fn test_logei_gradient_with_null_variance() {
+        // constant outputs (e.g. a plateau of the objective): null variance everywhere
+        let mixi = MixintContext::new(&[XType::Float(0., 25.)]);
+        let obj_model = mixi
+            .create_surrogate(
+                &MoeBuilder::new(),
+                &Dataset::new(array![[0.], [12.5], [25.]], array![2., 2., 2.]),
+            )
+            .expect("Mixint surrogate creation");
+        // LogEI floored at f64::MIN, hence a null gradient
+        assert_eq!(
+            LOG_EI.value(&[6.], &obj_model, 0., None, None, None, None),
+            f64::MIN
+        );
+        let grad = LOG_EI.grad(&[6.], &obj_model, 0., None, None, None, None);
+        assert_eq!(grad, array![0.]);
     }
 
     fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {

@@ -413,18 +413,18 @@ fn test_mono_objective_run_pareto_returns_optimum() {
 #[test]
 #[serial]
 fn test_parego_rejected_tries_keep_raw_state() {
-    // Constant objectives: the infill criterion is flat, proposed points are the current
-    // best one, hence rejected at every try and the solver converges
+    // Every value of the integer variable is evaluated by the DOE: proposed points duplicate
+    // evaluated ones, hence are rejected at every try and the solver converges
     let f = |x: &ArrayView2<f64>| Array2::zeros((x.nrows(), 2));
     let res = EgorBuilder::optimize(f)
         .configure(|cfg| {
             cfg.n_obj(2)
                 .configure_moo(|moo| moo.strategy(MooStrategy::ParEgo))
-                .doe(&array![[0.], [0.5], [1.]])
+                .doe(&array![[0.], [1.], [2.]])
                 .max_iters(3)
                 .seed(42)
         })
-        .min_within(&array![[0., 1.]])
+        .min_within_mixint_space(&[XType::Int(0, 2)])
         .expect("Egor configured")
         .run_pareto()
         .expect("optimization");
