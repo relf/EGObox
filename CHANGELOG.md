@@ -57,6 +57,9 @@
 * `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
   (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
   by @relf in <https://github.com/relf/EGObox/pull/612>
+* **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
+  probability of viability is null, and used the gradient of the viability prediction where it is clamped
+  by @relf in <https://github.com/relf/EGObox/pull/614>
 
 ## Version 1.2.0 - 01/12/2026
 
