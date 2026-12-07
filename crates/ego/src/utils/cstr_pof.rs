@@ -191,10 +191,9 @@ mod tests {
             pof_grad(&x, &*cstr_models[0], cstr_tols[0]) * pof(&x, &*cstr_models[1], cstr_tols[1]);
         let term2 =
             pof_grad(&x, &*cstr_models[1], cstr_tols[1]) * pof(&x, &*cstr_models[0], cstr_tols[0]);
+        // product rule: d(pof1 * pof2) = dpof1 * pof2 + dpof2 * pof1
         let expected = term1 + term2;
-        println!("expected = {expected:?}");
-        println!("grad = {grad:?}");
-        println!("grad_central = {grad_central:?}");
+        assert_abs_diff_eq!(grad[0], expected[0], epsilon = 1e-12);
         assert_abs_diff_eq!(grad[0], grad_central[0], epsilon = 1e-6);
     }
 }

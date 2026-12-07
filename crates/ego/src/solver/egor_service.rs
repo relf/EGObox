@@ -212,15 +212,12 @@ pub type EgorServiceBuilder = EgorServiceFactory;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::xsinx;
     use approx::assert_abs_diff_eq;
     use egobox_moe::{CorrelationSpec, RegressionSpec};
     use ndarray::{Array1, ArrayView2, Axis, array, concatenate};
 
     use ndarray_stats::QuantileExt;
-
-    fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {
-        (x - 3.5) * ((x - 3.5) / std::f64::consts::PI).mapv(|v| v.sin())
-    }
 
     #[test]
     fn test_suggest_interrupted() {

@@ -1,9 +1,8 @@
+mod common;
+
+use common::functions::xsinx;
 use egobox_ego::{EgorBuilder, TerminationReason, TerminationStatus};
 use ndarray::{Array2, ArrayView2, array};
-
-fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {
-    (x - 3.5) * ((x - 3.5) / std::f64::consts::PI).mapv(f64::sin)
-}
 
 #[test]
 fn target_already_reached_stops_before_first_iteration() {
