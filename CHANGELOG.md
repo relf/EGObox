@@ -54,6 +54,9 @@
 * `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
   criterion no longer depends on the solver module
   by @relf in <https://github.com/relf/EGObox/pull/611>
+* `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
+  (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
+  by @relf in <https://github.com/relf/EGObox/pull/612>
 
 ## Version 1.2.0 - 01/12/2026
 

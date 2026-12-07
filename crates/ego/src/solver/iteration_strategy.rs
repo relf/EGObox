@@ -110,6 +110,12 @@ pub trait IterationStrategy: Clone + Sync + Debug {
         Ok(())
     }
 
+    /// Whether the strategy may run local steps ([`IterationMode::Local`]), which are not
+    /// supported with several objectives nor with Thompson sampling. True unless overridden.
+    fn has_local_steps(&self) -> bool {
+        true
+    }
+
     /// How local steps (see [`IterationMode::Local`]) select candidate points.
     ///
     /// Default implementation uses the global surrogate models and the configured infill criterion.
@@ -148,6 +154,10 @@ impl IterationStrategy for StandardEgoStrategy {
 
     fn prepare(&self, _state: &mut EgorState<f64>, _xlimits: &Array2<f64>) -> IterationMode {
         IterationMode::Global
+    }
+
+    fn has_local_steps(&self) -> bool {
+        false
     }
 }
 
