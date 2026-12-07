@@ -63,6 +63,10 @@
 * **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
   probability of viability is null, and used the gradient of the viability prediction where it is clamped
   by @relf in <https://github.com/relf/EGObox/pull/614>
+* **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
+  strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
+  training can be interrupted
+  by @relf in <https://github.com/relf/EGObox/pull/616>
 
 ## Version 1.2.0 - 01/12/2026
 

@@ -36,7 +36,8 @@ together with a single version bump. The bug fixes come last.
 | 7. Dead checkpoint fields | | to do |
 | 8. `egor.rs` test suite | | to do |
 | B1. Fixed WB2 scale | `fix/wb2-fixed-scale` | merged, #613 |
-| B2. EI gradient with viability | `fix/ei-gradient-pov` | open, #614 |
+| B2. EI gradient with viability | `fix/ei-gradient-pov` | merged, #614 |
+| B4. Viability training failure | `fix/viability-training-failure` | open, #616 |
 | Other bug fixes | | to do |
 
 The branches are stacked: each one starts from the previous one. After a PR
