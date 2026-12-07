@@ -140,7 +140,7 @@ pub struct EgorSolver<SB: SurrogateBuilder, C: CstrFn = Cstr> {
     #[serde(skip)]
     pub(crate) cancellation: Cancellation,
     /// Phantom data for constraint function type
-    pub phantom: PhantomData<C>,
+    pub(crate) phantom: PhantomData<C>,
 }
 
 /// Build `xtypes` from simple float bounds of `x` input components when x belongs to R^n.
@@ -508,9 +508,6 @@ where
         match self.global_step(problem, state.clone()) {
             // interrupted before evaluating any new point: the iteration is dropped
             Err(err) if err.is_interruption() => Err(EgoError::Interrupted),
-            Err(EgoError::NoMorePointToAddError(state)) => {
-                Ok(state.terminate_with(TerminationReason::SolverConverged))
-            }
             // models trained before evaluating any new point
             Err(err @ EgoError::MoeError(_)) => Ok(exit_on_training_failure(err, state)),
             result => exit_on_objective_error(result, state),

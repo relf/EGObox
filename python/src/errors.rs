@@ -36,7 +36,7 @@ pub(crate) fn ego_err(e: egobox_ego::EgoError) -> PyErr {
     use egobox_ego::EgoError;
     let msg = error_chain(&e);
     match e {
-        EgoError::InvalidConfigError(_) | EgoError::InvalidValue(_) => PyValueError::new_err(msg),
+        EgoError::InvalidConfigError(_) => PyValueError::new_err(msg),
         EgoError::IoError(_) | EgoError::ReadNpyError(_) | EgoError::WriteNpyError(_) => {
             PyOSError::new_err(msg)
         }

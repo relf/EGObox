@@ -3,9 +3,10 @@
 use crate::outputs::{
     DOE_FILE, FAILED_POINTS_FILE, HISTORY_FILE, STATE_FILE_PREFIX, save_npy, save_text,
 };
+use crate::types::ProblemFunc;
 use crate::{
     CHECKPOINT_FILE, Constraints, CstrFn, EgoError, EgorSolver, EgorState, HotStartMode, ObjFn,
-    ProblemFunc, SurrogateBuilder, TerminationReason as EgorReason, TerminationStatus,
+    SurrogateBuilder, TerminationReason as EgorReason, TerminationStatus,
 };
 use basin::{ApplicationStop, CountsMirror, EvalCounts, Executor, State, Termination};
 use egobox_gp::Cancellation;

@@ -32,14 +32,14 @@ together with a single version bump. The bug fixes come last.
 | 3. Solver file layout | `refactor/ego-solver-layout` | merged, #610 |
 | 4. Shared helpers | `refactor/ego-shared-helpers` | merged, #611 |
 | 5. Configuration checks | `refactor/ego-config-check` | merged, #612 |
-| 6. Dead public API, 0.46.0 | | to do |
+| 6. Dead public API, 0.46.0 | `refactor/ego-public-api` | open, #618 |
 | 7. Dead checkpoint fields | | to do |
 | 8. `egor.rs` test suite | | to do |
 | B1. Fixed WB2 scale | `fix/wb2-fixed-scale` | merged, #613 |
 | B2. EI gradient with viability | `fix/ei-gradient-pov` | merged, #614 |
 | B3. LogEI gradient, null variance | `fix/logei-gradient-degenerate` | merged, #615 |
 | B4. Viability training failure | `fix/viability-training-failure` | merged, #616 |
-| B5. Configuration validation | `fix/config-validation` | open, #617 |
+| B5. Configuration validation | `fix/config-validation` | merged, #617 |
 
 The branches are stacked: each one starts from the previous one. After a PR
 is merged, the next branch is rebased onto `master`. Each PR adds its

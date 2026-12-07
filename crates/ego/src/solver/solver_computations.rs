@@ -491,7 +491,7 @@ where
 
         let res = self.evaluate_fcstrs(fcstrs, x);
         if let Some(specs) = fcstr_specs {
-            crate::types::transform_function_constraints(&res, specs)
+            crate::types::transform_constraints_at(&res, 0, specs)
         } else {
             res
         }
