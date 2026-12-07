@@ -651,6 +651,21 @@ impl ValidEgorConfig {
         self.n_obj + self.n_internal_cstr()
     }
 
+    /// Checks that there is at most one configured constraint tolerance per internal
+    /// constraint, `n_cstr` counting the surrogate and the function constraints
+    pub(crate) fn check_cstr_tol_len(&self, n_cstr: usize) -> Result<()> {
+        match self.cstr_tol.as_ref() {
+            Some(cstr_tol) if cstr_tol.len() > n_cstr => {
+                Err(crate::EgoError::InvalidConfigError(format!(
+                    "cstr_tol length ({}) is larger than total internal constraint count ({})",
+                    cstr_tol.len(),
+                    n_cstr
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Tolerances of the constraints: the configured ones (if any) padded with
     /// [`crate::DEFAULT_CSTR_TOL`] up to `n` constraints
     pub(crate) fn cstr_tol_padded(&self, n: usize) -> Array1<f64> {
@@ -1208,7 +1223,8 @@ impl ValidEgorConfig {
             ))
         } else if self.activity_strategy.is_cooperative() {
             Some("CoEGO".to_string())
-        } else if self.target != f64::MIN {
+        } else if self.target > f64::MIN {
+            // no target: f64::MIN (default) or f64::NEG_INFINITY
             Some("target".to_string())
         } else if self.failsafe_strategy == FailsafeStrategy::Imputation && self.is_scalarized() {
             Some("Imputation failsafe strategy with ParEGO (use EIM or EHVI)".to_string())
@@ -1390,6 +1406,17 @@ mod tests {
         assert!(invalid(|moo| moo.rho(-1.)));
         assert!(invalid(|moo| moo.hv_stop(1e-3, 0)));
         assert!(!invalid(|moo| moo.hv_stop(1e-3, 2)));
+    }
+
+    #[test]
+    fn test_no_target_with_several_objectives() {
+        // no target: f64::MIN (default) or f64::NEG_INFINITY
+        assert!(checked(EgorConfig::default().n_obj(2)).is_ok());
+        assert!(checked(EgorConfig::default().n_obj(2).target(f64::NEG_INFINITY)).is_ok());
+        assert!(matches!(
+            checked(EgorConfig::default().n_obj(2).target(-1.)),
+            Err(EgoError::InvalidConfigError(msg)) if msg.contains("target")
+        ));
     }
 
     #[test]

@@ -71,6 +71,10 @@
   strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
   training can be interrupted
   by @relf in <https://github.com/relf/EGObox/pull/616>
+* **Fixes**: `egobox-ego` a `cstr_tol` longer than the number of constraints is rejected when `Egor` or `EgorService`
+  is built (it was rejected when the run started, and ignored by the service); `target(f64::NEG_INFINITY)` means no
+  target, as the default value, and is no longer rejected with several objectives
+  by @relf in <https://github.com/relf/EGObox/pull/617>
 
 ## Version 1.2.0 - 01/12/2026
 

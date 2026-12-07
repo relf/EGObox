@@ -38,8 +38,8 @@ together with a single version bump. The bug fixes come last.
 | B1. Fixed WB2 scale | `fix/wb2-fixed-scale` | merged, #613 |
 | B2. EI gradient with viability | `fix/ei-gradient-pov` | merged, #614 |
 | B3. LogEI gradient, null variance | `fix/logei-gradient-degenerate` | merged, #615 |
-| B4. Viability training failure | `fix/viability-training-failure` | open, #616 |
-| Other bug fixes | | to do |
+| B4. Viability training failure | `fix/viability-training-failure` | merged, #616 |
+| B5. Configuration validation | `fix/config-validation` | open, #617 |
 
 The branches are stacked: each one starts from the previous one. After a PR
 is merged, the next branch is rebased onto `master`. Each PR adds its
