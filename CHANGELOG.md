@@ -60,6 +60,9 @@
 * **Fixes**: `egobox-ego` `WB2Criterion(Some(s))` used a scale of 1 whatever `s` (the built-in WB2 and WB2S
   strategies are not affected)
   by @relf in <https://github.com/relf/EGObox/pull/613>
+* **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
+  probability of viability is null, and used the gradient of the viability prediction where it is clamped
+  by @relf in <https://github.com/relf/EGObox/pull/614>
 * **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
   every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
   points are proposed instead of rejected bound points until `SolverConverged`

@@ -97,10 +97,6 @@ impl InfillCriterion for ExpectedImprovement {
                     Array1::zeros(pt.len())
                 } else {
                     let (pov, alpha) = pov_and_alpha(&pt, s[0], viability_model, alpha);
-                    if pov <= f64::EPSILON {
-                        // Shortcut: consider gradient is null
-                        return Array1::zeros(pt.len());
-                    }
 
                     let pred = p[0];
                     let diff_y = fmin - pred;
@@ -137,10 +133,13 @@ impl InfillCriterion for ExpectedImprovement {
                     let d_pdf = -arg * norm_pdf_arg * arg_prime;
 
                     // d(pov^alpha)/dx = alpha * pov^(alpha-1) * d(pov)/dx
-                    let pov_grad = if let Some(pov_model) = viability_model {
-                        pov_model.predict_gradients(&pt).unwrap().row(0).to_owned()
-                    } else {
-                        Array1::zeros(x.len())
+                    // pov being the viability prediction clamped to [0, 1], its gradient
+                    // is null where the clamp applies
+                    let pov_grad = match viability_model {
+                        Some(pov_model) if 0. < pov && pov < 1. => {
+                            pov_model.predict_gradients(&pt).unwrap().row(0).to_owned()
+                        }
+                        _ => Array1::zeros(x.len()),
                     };
 
                     let d_pov_alpha = if alpha > 0.0 && pov > f64::EPSILON {
@@ -295,6 +294,49 @@ mod tests {
         };
         let grad_central = (vec::central_diff(&f)(&x)).unwrap();
         assert_abs_diff_eq!(grad[0], grad_central[0], epsilon = 1e-6);
+    }
+
+    #[test]
+    fn test_ei_gradients_with_viability() {
+        let mixi = MixintContext::new(&[XType::Float(0., 25.)]);
+        let obj_model = mixi
+            .create_surrogate(
+                &MoeBuilder::new(),
+                &Dataset::new(
+                    array![[0.], [2.], [5.], [10.], [25.]],
+                    array![0., 0.2, -0.3, 0.5, -1.],
+                ),
+            )
+            .expect("Objective surrogate creation");
+        // Evaluations failed at 5 and 6 (label 0): the viability prediction is above 1
+        // around 1 and below 0 between 5 and 6
+        let viab_model = mixi
+            .create_surrogate(
+                &MoeBuilder::new(),
+                &Dataset::new(
+                    array![[0.], [2.], [5.], [6.], [10.], [25.]],
+                    array![1., 1., 0., 0., 1., 1.],
+                ),
+            )
+            .expect("Viability surrogate creation");
+        let viab: &dyn MixtureGpSurrogate = &viab_model;
+        let raw = |x: f64| viab.predict(&as_row(&[x])).unwrap()[0];
+        assert!(raw(1.) > 1. && 0. < raw(3.) && raw(3.) < 1. && raw(5.5) < 0.);
+
+        // pov clamped to 1, within (0, 1), clamped to 0 (default alpha then 0)
+        for x in [1., 3., 5.5] {
+            for alpha in [None, Some(0.3)] {
+                let grad = EI.grad(&[x], &obj_model, 0., Some(viab), alpha, None, None);
+                let f = |x: &Vec<f64>| -> std::result::Result<f64, anyhow::Error> {
+                    Ok(EI.value(x, &obj_model, 0., Some(viab), alpha, None, None))
+                };
+                let grad_central = vec::central_diff(&f)(&vec![x]).unwrap();
+                assert_abs_diff_eq!(grad[0], grad_central[0], epsilon = 1e-6);
+            }
+        }
+        // the gradient does not vanish where the point is not viable (default alpha 0)
+        let grad = EI.grad(&[5.5], &obj_model, 0., Some(viab), None, None, None);
+        assert!(grad[0].abs() > 1e-6, "{grad}");
     }
 
     #[test]
