@@ -71,23 +71,22 @@ where
         debug!("Use {npts} points to evaluate scalings");
         let scaling_points = sampling.sample(npts);
 
-        let scale_ic = if self.config.infill_criterion.uses_dynamic_scaling() {
-            let scale_ic = self.config.infill_criterion.scaling(
-                &scaling_points.view(),
-                obj_model,
-                fmin,
-                None,
-                None,
-                Some(sigma_weight),
-            );
+        // Scaling of the infill criterion: computed on the sample when dynamic (WB2S),
+        // fixed otherwise (e.g. the scale of WB2Criterion(Some(s)), 1 for most criteria)
+        let scale_ic = self.config.infill_criterion.scaling(
+            &scaling_points.view(),
+            obj_model,
+            fmin,
+            None,
+            None,
+            Some(sigma_weight),
+        );
+        if self.config.infill_criterion.uses_dynamic_scaling() {
             info!(
                 "{} scaling factor = {scale_ic}",
                 self.config.infill_criterion.name()
             );
-            scale_ic
-        } else {
-            1.
-        };
+        }
 
         let scale_infill_obj = if !self.config.infill_criterion.composition().is_log() {
             let scale = self.compute_infill_obj_scale(
@@ -546,6 +545,29 @@ mod tests {
             .check()
             .unwrap();
         EgorSolver::new(config)
+    }
+
+    #[test]
+    fn test_fixed_wb2_scale() {
+        use egobox_moe::GpMixture;
+        use linfa::prelude::{Dataset, Fit};
+        use ndarray_rand::rand::SeedableRng;
+
+        let config = EgorConfig::default()
+            .xtypes(&to_xtypes(&array![[0., 1.]]))
+            .infill_criterion(Box::new(crate::criteria::WB2Criterion(Some(10.))))
+            .check()
+            .unwrap();
+        let solver: EgorSolver<GpMixtureParams<f64>, Cstr> = EgorSolver::new(config);
+        let xt = array![[0.], [0.3], [0.6], [1.]];
+        let yt = array![1., 0.5, 0.2, 0.8];
+        let obj_model = GpMixture::params()
+            .fit(&Dataset::new(xt, yt))
+            .expect("GP fitted");
+        let sampling = Lhs::new(&array![[0., 1.]]).with_rng(Xoshiro256Plus::seed_from_u64(0));
+        let (_, _, _, scale_wb2) =
+            solver.compute_scaling(&sampling, &obj_model, &[], &array![], 0, 0.2, 1.);
+        assert_eq!(scale_wb2, 10.);
     }
 
     /// Constraint model in 3D with distinct partial derivatives
