@@ -1,5 +1,8 @@
 # egobox-ego refactoring: PR roadmap
 
+**Status: complete.** All the refactorings (#608 to #612, #618 to #620) and bug fixes
+(#613 to #617) are merged, for egobox-ego 0.46.0 (not yet released).
+
 ## Context
 A review of `crates/ego` (about 20k lines of source, 9.5k of them outside
 tests) looked for large files and functions, duplication, API and type
@@ -34,7 +37,7 @@ together with a single version bump. The bug fixes come last.
 | 5. Configuration checks | `refactor/ego-config-check` | merged, #612 |
 | 6. Dead public API, 0.46.0 | `refactor/ego-public-api` | merged, #618 |
 | 7. Dead checkpoint fields | `refactor/ego-checkpoint-fields` | merged, #619 |
-| 8. `egor.rs` test suite | `refactor/ego-tests` | open, #620 |
+| 8. `egor.rs` test suite | `refactor/ego-tests` | merged, #620 |
 | B1. Fixed WB2 scale | `fix/wb2-fixed-scale` | merged, #613 |
 | B2. EI gradient with viability | `fix/ei-gradient-pov` | merged, #614 |
 | B3. LogEI gradient, null variance | `fix/logei-gradient-degenerate` | merged, #615 |
