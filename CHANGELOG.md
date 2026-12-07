@@ -57,6 +57,9 @@
 * `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
   (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
   by @relf in <https://github.com/relf/EGObox/pull/612>
+* **Fixes**: `egobox-ego` `WB2Criterion(Some(s))` used a scale of 1 whatever `s` (the built-in WB2 and WB2S
+  strategies are not affected)
+  by @relf in <https://github.com/relf/EGObox/pull/613>
 
 ## Version 1.2.0 - 01/12/2026
 
