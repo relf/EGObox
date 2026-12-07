@@ -416,16 +416,10 @@ where
 
     /// Tolerances of the `n_cstr` internal constraints (surrogated then function constraints):
     /// the configured ones padded with default tolerance
+    /// (checked when the optimizer is built, checked again for a configuration loaded from
+    /// a checkpoint)
     fn internal_cstr_tol(&self, n_cstr: usize) -> Result<Array1<f64>> {
-        if let Some(cstr_tol) = self.config.cstr_tol.as_ref()
-            && cstr_tol.len() > n_cstr
-        {
-            return Err(EgoError::InvalidConfigError(format!(
-                "cstr_tol length ({}) is larger than total internal constraint count ({})",
-                cstr_tol.len(),
-                n_cstr
-            )));
-        }
+        self.config.check_cstr_tol_len(n_cstr)?;
         Ok(self.config.cstr_tol_padded(n_cstr))
     }
 

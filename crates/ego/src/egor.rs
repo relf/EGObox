@@ -238,9 +238,10 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
         self
     }
 
-    fn validate_fcstr_specs(&self) -> Result<()> {
+    /// Number of internal function constraints, checking their specifications if any
+    fn n_internal_fcstrs(&self) -> Result<usize> {
         crate::types::function_cstr_affine_mapping(self.fcstrs.len(), self.fcstr_specs.as_deref())
-            .map(|_| ())
+            .map(|mapping| mapping.len())
     }
 
     /// Set execution metadata used to qualify optimization run
@@ -314,12 +315,13 @@ impl<O: ObjFn, C: CstrFn> EgorFactory<O, C> {
         design_space: Option<DesignSpace>,
     ) -> Result<Egor<O, C, SB>> {
         crate::utils::logging::init_logger(self.verbose);
-        self.validate_fcstr_specs()?;
+        let n_fcstrs = self.n_internal_fcstrs()?;
         let config = self
             .config
             .xtypes(xtypes)
             .design_space(design_space)
             .check()?;
+        config.check_cstr_tol_len(config.n_internal_cstr() + n_fcstrs)?;
         if config.infill_optimizer == InfillOptimizer::Lbfgsb && !self.fcstrs.is_empty() {
             return Err(EgoError::InvalidConfigError(
                 "L-BFGS-B infill optimizer cannot handle function constraints, use SLSQP or COBYLA"
@@ -2091,6 +2093,22 @@ mod tests {
             .min_within(&xlimits);
 
         assert!(matches!(res, Err(EgoError::InvalidConfigError(_))));
+    }
+
+    #[test]
+    fn test_cstr_tol_length_checked_when_built() {
+        // one surrogate constraint and one function constraint expanded in two (Eq):
+        // at most three tolerances, checked when the optimizer is built
+        let fcstr = |x: &[f64], _g: Option<&mut [f64]>, _u: &mut InfillObjData<f64>| x[0] - 1.;
+        let build = |n_tols: usize| {
+            EgorBuilder::optimize(f_g24_bare)
+                .configure(|cfg| cfg.n_cstr(1).cstr_tol(Array1::from_elem(n_tols, 1e-3)))
+                .subject_to_with_specs(vec![fcstr], vec![CstrSpec::Eq(0.)])
+                .min_within(&array![[0., 3.], [0., 4.]])
+                .map(|_| ())
+        };
+        assert!(build(3).is_ok());
+        assert!(matches!(build(4), Err(EgoError::InvalidConfigError(_))));
     }
 
     #[test]

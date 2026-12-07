@@ -124,9 +124,15 @@ impl<C: CstrFn> EgorServiceFactory<C> {
         xtypes: &[XType],
         design_space: Option<DesignSpace>,
     ) -> Result<EgorServiceApi<SB, C>> {
-        let config = self.config.xtypes(xtypes).design_space(design_space);
+        let config = self
+            .config
+            .xtypes(xtypes)
+            .design_space(design_space)
+            .check()?;
+        // no function constraints in the service
+        config.check_cstr_tol_len(config.n_internal_cstr())?;
         Ok(EgorServiceApi {
-            solver: EgorSolver::new(config.check()?),
+            solver: EgorSolver::new(config),
         })
     }
 }
@@ -211,7 +217,7 @@ mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
     use egobox_moe::{CorrelationSpec, RegressionSpec};
-    use ndarray::{ArrayView2, Axis, array, concatenate};
+    use ndarray::{Array1, ArrayView2, Axis, array, concatenate};
 
     use ndarray_stats::QuantileExt;
 
@@ -234,6 +240,21 @@ mod tests {
         ));
         // not interrupted
         assert_eq!(ego.best_index(&doe, &y_doe), 2);
+    }
+
+    #[test]
+    fn test_cstr_tol_length_checked_when_built() {
+        let build = |n_tols: usize| {
+            EgorServiceBuilder::optimize()
+                .configure(|conf| conf.n_cstr(1).cstr_tol(Array1::from_elem(n_tols, 1e-3)))
+                .min_within(&array![[0., 25.]])
+                .map(|_| ())
+        };
+        assert!(build(1).is_ok());
+        assert!(matches!(
+            build(2),
+            Err(crate::EgoError::InvalidConfigError(_))
+        ));
     }
 
     #[test]
