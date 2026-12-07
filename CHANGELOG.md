@@ -75,6 +75,15 @@
   is built (it was rejected when the run started, and ignored by the service); `target(f64::NEG_INFINITY)` means no
   target, as the default value, and is no longer rejected with several objectives
   by @relf in <https://github.com/relf/EGObox/pull/617>
+* **Breaking changes**: `egobox-ego` 0.46.0 removes its dead public API: `RunInfo` and the `run_info` setters,
+  `EgorConfig::default_doe`, `no_outdir`, `runtime_flags` (use `configure_runtime_flags`), `GpConfig::no_kpls`
+  (use `kpls_dim(None)`), `EgoError::InvalidValue`, `LinfaError`, `LoadBinaryError` and `NoMorePointToAddError`,
+  `internal_cstr_mapping`, `transform_function_constraints` (use `transform_constraints_at(c, 0, specs)`) and the
+  `Default` of `MooStrategy`. `RuntimeFlags::use_state_recorder` is renamed `use_state_recording`.
+  `InternalCstrKind`, `n_internal_cstrs`, `function_cstr_affine_mapping` and `ProblemFunc` are internal.
+  `EgorServiceFactory` loses its unused constraint type parameter. The crate root re-exports items explicitly,
+  adding `NbClusters`, `Recombination` and `ThetaTuning`. No change in Python
+  by @relf in <https://github.com/relf/EGObox/pull/618>
 
 ## Version 1.2.0 - 01/12/2026
 
