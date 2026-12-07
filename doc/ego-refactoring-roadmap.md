@@ -200,8 +200,9 @@ CHANGELOG entry once its number is known.
   - in #173, the state started from its own hard-coded 0.1;
   - since #351 the initial radius is `0.5 * 0.2^(1/nx)`.
 
-  Remove it in Rust and Python (`TregoConfig`, stubs, `test_api.py` repr,
-  `website/content/python-api.md`), without deprecation.
+  Remove it in Rust. In Python, deprecate `TregoConfig.sigma0` instead
+  (argument, attribute and `trego` dict key ignored with a
+  `DeprecationWarning`), so that nothing breaks.
 - In a separate commit, re-record the ego compat fixtures with
   `EGOBOX_UPDATE_COMPAT_FIXTURES=1`.
 
