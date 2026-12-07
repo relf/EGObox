@@ -138,7 +138,7 @@ where
         let multistarter =
             LocalLhsMultiStarter::new(xlimits, xbest.clone(), search.max_dist, sub_rng);
 
-        let viability_model = self.viability_model(&x_data, state.surrogate.x_fail.as_ref());
+        let viability_model = self.viability_model(&x_data, state.surrogate.x_fail.as_ref())?;
 
         let search_solver: &Self = search.solver.unwrap_or(self);
         let infill_optpb = InfillOptProblem {
@@ -323,8 +323,11 @@ where
             obj_model: local_obj_model.as_deref(),
             solver: mean_solver.as_ref(),
         };
-        let result = self.trego_step_with(problem, local_state, models, search);
-        exit_on_objective_error(result, fallback_state)
+        match self.trego_step_with(problem, local_state, models, search) {
+            // models trained (viability model) before evaluating any new point
+            Err(err @ EgoError::MoeError(_)) => on_training_error(err, fallback_state),
+            result => exit_on_objective_error(result, fallback_state),
+        }
     }
 
     /// Train a single-cluster objective surrogate on the given (local) training data

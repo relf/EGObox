@@ -213,7 +213,7 @@ where
                     self.save_models(&surrogates.models, inputs.iter);
                 }
 
-                match self.select_point(inputs, &surrogates.models, &batch, (&xt, &yt), rng) {
+                match self.select_point(inputs, &surrogates.models, &batch, (&xt, &yt), rng)? {
                     Some(point) => batch.points.append(point),
                     None => break,
                 }
@@ -574,7 +574,7 @@ where
         batch: &Batch,
         (xt, yt): (&Array2<f64>, &Array2<f64>),
         rng: &mut Xoshiro256Plus,
-    ) -> Option<Candidates> {
+    ) -> Result<Option<Candidates>> {
         let (x_data, y_data, c_data) = (&inputs.x_data, &inputs.y_data, &inputs.c_data);
         let cstr_tol = inputs.cstr_tol;
         let best_index = inputs.best_index;
@@ -598,7 +598,10 @@ where
             rng,
         );
         let moo_criterion = if self.config.is_per_objective() {
-            Some(self.moo_criterion(inputs, obj_models, batch, yt, rng)?)
+            match self.moo_criterion(inputs, obj_models, batch, yt, rng) {
+                Some(criterion) => Some(criterion),
+                None => return Ok(None),
+            }
         } else {
             None
         };
@@ -616,7 +619,7 @@ where
         let transformed_fcstrs = crate::types::affine_fcstrs(inputs.fcstrs, inputs.fcstr_specs);
         let cstr_funcs = self.infill_fcstrs(&transformed_fcstrs);
 
-        let viability_model = self.viability_model(xt, inputs.x_fail);
+        let viability_model = self.viability_model(xt, inputs.x_fail)?;
 
         let sub_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
         let xsamples = x_data.to_owned();
@@ -652,7 +655,7 @@ where
 
         // infill objective was minimized while infill criterion itself
         // is expected to be maximized hence the negative sign here
-        self.candidate(&xk.view(), y_data, models, &transformed_fcstrs, -infill_obj)
+        Ok(self.candidate(&xk.view(), y_data, models, &transformed_fcstrs, -infill_obj))
     }
 
     /// Candidate point `xk` with its virtual output values (see [`QEiStrategy`]), its
