@@ -131,7 +131,7 @@ fn checkpoint_continuation_matches_uninterrupted_run() {
     assert_eq!(resumed.x_doe, expected.x_doe);
     assert_eq!(resumed.y_doe, expected.y_doe);
     assert_eq!(resumed.state.last_best_iter, expected.state.last_best_iter);
-    assert_eq!(resumed.state.counts, expected.state.counts);
+    assert_eq!(resumed.state.cost_count, expected.state.cost_count);
     let again = run(99, HotStartMode::Enabled, true);
     assert_eq!(again.x_doe, resumed.x_doe);
     assert_eq!(again.state.iter, 4);
@@ -450,7 +450,7 @@ fn interruption_after_evaluation_defers_models_update() {
         assert_eq!(resumed.x_doe, expected.x_doe, "trego={trego}");
         assert_eq!(resumed.y_doe, expected.y_doe);
         assert_eq!(resumed.state.last_best_iter, expected.state.last_best_iter);
-        assert_eq!(resumed.state.counts, expected.state.counts);
+        assert_eq!(resumed.state.cost_count, expected.state.cost_count);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -541,7 +541,7 @@ fn interruption_before_evaluation_drops_iteration() {
     assert_eq!(resumed.x_doe, expected.x_doe);
     assert_eq!(resumed.y_doe, expected.y_doe);
     assert_eq!(resumed.state.last_best_iter, expected.state.last_best_iter);
-    assert_eq!(resumed.state.counts, expected.state.counts);
+    assert_eq!(resumed.state.cost_count, expected.state.cost_count);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -767,10 +767,7 @@ fn hot_start_does_interrupted_iteration_again() {
         assert_eq!(resumed.y_doe, expected.y_doe);
         assert_eq!(resumed.state.last_best_iter, expected.state.last_best_iter);
         // the interrupted evaluation attempt is counted
-        assert_eq!(
-            resumed.state.counts["cost_count"],
-            expected.state.counts["cost_count"] + 1
-        );
+        assert_eq!(resumed.state.cost_count, expected.state.cost_count + 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

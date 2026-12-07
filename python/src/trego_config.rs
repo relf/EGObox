@@ -1,5 +1,5 @@
 use crate::types::repr_kwargs;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyDeprecationWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict};
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
@@ -30,8 +30,12 @@ pub enum TregoConfigSpec {
 ///     rho(sigma) = alpha * sigma * sigma
 /// beta : float
 ///     Trust region contraction factor in ]0., 1.[
+///
 /// sigma0 : float
-///     Initial trust region radius.
+///     Deprecated and ignored.
+///
+/// The initial trust region radius is 0.5 * 0.2^(1/nx), the trust region covering
+/// 20% of the volume of the design space, as in the TREGO paper.
 #[gen_stub_pyclass]
 #[pyclass(module = "egobox")]
 #[derive(Clone, Debug)]
@@ -53,9 +57,21 @@ pub(crate) struct TregoConfig {
     #[pyo3(get, set)]
     pub beta: f64,
 
-    /// Initial trust region radius
-    #[pyo3(get, set)]
-    pub sigma0: f64,
+    /// Deprecated initial trust region radius, ignored, kept only to be given back
+    sigma0: Option<f64>,
+}
+
+/// Emit a `DeprecationWarning` telling that `sigma0` is ignored.
+///
+/// Stack level 1 points at the user's Python line as native frames do not count.
+fn warn_sigma0_ignored(py: Python) -> PyResult<()> {
+    let category = py.get_type::<PyDeprecationWarning>();
+    PyErr::warn(
+        py,
+        &category,
+        c"`sigma0` is ignored and deprecated, it will be removed in a future release: the initial trust region radius is 0.5 * 0.2^(1/nx), the trust region covering 20% of the design space volume",
+        1,
+    )
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for TregoConfig {
@@ -76,7 +92,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for TregoConfig {
                 "radius_bounds" => cfg.radius_bounds = value.extract()?,
                 "alpha" => cfg.alpha = value.extract()?,
                 "beta" => cfg.beta = value.extract()?,
-                "sigma0" => cfg.sigma0 = value.extract()?,
+                "sigma0" => {
+                    warn_sigma0_ignored(obj.py())?;
+                    cfg.sigma0 = value.extract()?;
+                }
                 _ => return Err(PyValueError::new_err(format!("unknown trego key '{key}'"))),
             }
         }
@@ -92,7 +111,7 @@ impl Default for TregoConfig {
             radius_bounds: (1e-6, 1.),
             alpha: 1.0,
             beta: 0.9,
-            sigma0: 1e-1,
+            sigma0: None,
         }
     }
 }
@@ -112,8 +131,12 @@ impl TregoConfig {
     ///     Threshold ratio for iteration acceptance (default: 1.0)
     /// beta : float, optional
     ///     Trust region contraction factor (default: 0.9)
+    ///
+    /// Deprecated
+    /// ----------
     /// sigma0 : float, optional
-    ///     Initial trust region radius (default: 0.1)
+    ///     Ignored: the initial trust region radius is 0.5 * 0.2^(1/nx),
+    ///     the trust region covering 20% of the design space volume.
     ///
     /// Returns
     /// -------
@@ -125,22 +148,41 @@ impl TregoConfig {
         radius_bounds=TregoConfig::default().radius_bounds,
         alpha=TregoConfig::default().alpha,
         beta=TregoConfig::default().beta,
-        sigma0=TregoConfig::default().sigma0,
+        sigma0=None,
     ))]
     pub fn new(
+        py: Python,
         n_global_local_steps: (usize, usize),
         radius_bounds: (f64, f64),
         alpha: f64,
         beta: f64,
-        sigma0: f64,
-    ) -> Self {
-        TregoConfig {
+        sigma0: Option<f64>,
+    ) -> PyResult<Self> {
+        if sigma0.is_some() {
+            warn_sigma0_ignored(py)?;
+        }
+        Ok(TregoConfig {
             n_global_local_steps,
             radius_bounds,
             alpha,
             beta,
             sigma0,
-        }
+        })
+    }
+
+    /// Deprecated and ignored: the initial trust region radius is 0.5 * 0.2^(1/nx).
+    #[getter(sigma0)]
+    fn get_sigma0(&self, py: Python) -> PyResult<Option<f64>> {
+        warn_sigma0_ignored(py)?;
+        Ok(self.sigma0)
+    }
+
+    #[setter(sigma0)]
+    fn set_sigma0(&mut self, value: Option<f64>) -> PyResult<()> {
+        // no `py` argument as pyo3-stub-gen does not support it on setters
+        Python::attach(warn_sigma0_ignored)?;
+        self.sigma0 = value;
+        Ok(())
     }
 
     fn __repr__(&self, py: Python) -> PyResult<String> {
@@ -157,7 +199,6 @@ impl TregoConfig {
                 ),
                 ("alpha", self.alpha.into_pyobject(py)?.into_any()),
                 ("beta", self.beta.into_pyobject(py)?.into_any()),
-                ("sigma0", self.sigma0.into_pyobject(py)?.into_any()),
             ],
         )
     }
@@ -170,6 +211,5 @@ impl From<TregoConfig> for egobox_ego::TregoStrategy {
             .d(config.radius_bounds)
             .alpha(config.alpha)
             .beta(config.beta)
-            .sigma0(config.sigma0)
     }
 }

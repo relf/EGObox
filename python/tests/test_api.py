@@ -129,7 +129,7 @@ class TestApi(unittest.TestCase):
         )
         self.assertEqual(
             repr(egx.TregoConfig()),
-            "TregoConfig(n_global_local_steps=(1, 4), radius_bounds=(1e-06, 1.0), alpha=1.0, beta=0.9, sigma0=0.1)",
+            "TregoConfig(n_global_local_steps=(1, 4), radius_bounds=(1e-06, 1.0), alpha=1.0, beta=0.9)",
         )
         self.assertEqual(repr(egx.RunInfo("f", 2)), "RunInfo(fname='f', num=2)")
 
