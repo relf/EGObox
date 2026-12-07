@@ -442,6 +442,8 @@ class TestMdegor(unittest.TestCase):
             EgmdaConfig(dispersion=4)
         with self.assertRaisesRegex(ValueError, "dispersion threshold"):
             sellar_mdegor(method=EgmdaConfig(tolerance=0.0))
+        with self.assertRaisesRegex(ValueError, "Thompson sampling"):
+            sellar_mdegor(method=EgmdoConfig(acquisition=egx.InfillStrategy.TS))
 
     def test_method_configs(self):
         egmdo = EgmdoConfig()

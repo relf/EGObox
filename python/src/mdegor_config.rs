@@ -81,7 +81,7 @@ pub(crate) struct SharedSettings {
 ///     constraint means over the uncertainty quantification DoE.
 ///
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 #[derive(Clone, Debug)]
 pub(crate) struct EgmdoConfig {
     /// Acquisition criterion
@@ -151,16 +151,23 @@ impl Default for EgmdoConfig {
 
 impl EgmdoConfig {
     /// The configuration of the Rust core
-    pub(crate) fn to_core(&self, shared: SharedSettings) -> egmdo::EgmdoConfig {
-        egmdo::EgmdoConfig {
-            acquisition: match self.acquisition {
-                InfillStrategy::Ei => egmdo::Acquisition::Ei,
-                InfillStrategy::Wb2 => egmdo::Acquisition::Wb2 {
-                    scale: self.wb2_scale,
-                },
-                InfillStrategy::Wb2s => egmdo::Acquisition::Wb2s,
-                InfillStrategy::LogEi => egmdo::Acquisition::LogEi,
+    pub(crate) fn to_core(&self, shared: SharedSettings) -> PyResult<egmdo::EgmdoConfig> {
+        let acquisition = match self.acquisition {
+            InfillStrategy::Ei => egmdo::Acquisition::Ei,
+            InfillStrategy::Wb2 => egmdo::Acquisition::Wb2 {
+                scale: self.wb2_scale,
             },
+            InfillStrategy::Wb2s => egmdo::Acquisition::Wb2s,
+            InfillStrategy::LogEi => egmdo::Acquisition::LogEi,
+            InfillStrategy::Ts => {
+                return Err(PyValueError::new_err(
+                    "acquisition should be InfillStrategy.WB2, WB2S, EI or LOG_EI: \
+                     Thompson sampling (TS) is not available with EGMDO",
+                ));
+            }
+        };
+        Ok(egmdo::EgmdoConfig {
+            acquisition,
             feasibility_first: self.feasibility_first,
             acquisition_constraints: if self.mean_mda_constraints {
                 egmdo::AcquisitionConstraints::MeanMda
@@ -199,7 +206,7 @@ impl EgmdoConfig {
             gp: shared.gp,
             mda: shared.mda,
             seed: shared.seed,
-        }
+        })
     }
 }
 
@@ -317,13 +324,7 @@ impl EgmdoConfig {
 /// DispersionCriterion specifies how EGMDA measures the dispersion of the coupling variables
 /// linearized around the analysis with the surrogate means, `N(y_0, Σ)`.
 #[gen_stub_pyclass_enum]
-#[pyclass(
-    skip_from_py_object,
-    module = "egobox",
-    eq,
-    eq_int,
-    rename_all = "SCREAMING_SNAKE_CASE"
-)]
+#[pyclass(module = "egobox", eq, eq_int, rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum DispersionCriterion {
     /// `sqrt(Tr Σ) / ‖y_0‖`
@@ -374,7 +375,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DispersionCriterion {
 ///     The maximum number of enrichments at a design point.
 ///
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 #[derive(Clone, Debug)]
 pub(crate) struct EgmdaConfig {
     /// The dispersion criterion of the linearized coupling variables

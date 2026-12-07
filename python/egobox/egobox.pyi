@@ -13,9 +13,14 @@ __all__ = [
     "CorrelationSpec",
     "CstrSpec",
     "DesignSpace",
+    "Discipline",
+    "DispersionCriterion",
+    "EgmdaConfig",
+    "EgmdoConfig",
     "Egor",
     "EgorOptim",
     "EimAggregation",
+    "EnrichmentStrategy",
     "ExitStatus",
     "FailsafeStrategy",
     "FeasibleInfillStrategy",
@@ -26,6 +31,9 @@ __all__ = [
     "InfillStrategy",
     "InterruptFlag",
     "Interrupted",
+    "Mdegor",
+    "MdegorRequest",
+    "MdegorResult",
     "MooConfig",
     "MooStrategy",
     "OptimResult",
@@ -661,6 +669,302 @@ class DesignSpace:
         str
             the graph in the DOT language
         """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class Discipline:
+    r"""
+    A discipline of a multidisciplinary design optimization (MDO) problem
+    
+    The discipline computes some coupling variables from some design variables and from the
+    coupling variables computed by the other disciplines. Variables are referred to by the names
+    declared in `Mdegor` (`design` and `couplings`).
+    
+    Parameters
+    ----------
+    name : str
+        Unique name of the discipline.
+    fun : callable, optional
+        The disciplinary solver, evaluated on a batch of points:
+        `fun(x: array[n, len(inputs)]) -> array[n, len(outputs)]`, the columns of `x` being the
+        `inputs` variables and the returned columns the `outputs` variables, in the given orders.
+        Required by `Mdegor.minimize()`, not by the ask/tell interface.
+    inputs : list of str
+        Names of the design and coupling variables received by the discipline, in any order.
+    outputs : list of str
+        Names of the coupling variables computed by the discipline.
+    """
+    @property
+    def name(self) -> builtins.str:
+        r"""
+        Name of the discipline
+        """
+    @property
+    def inputs(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the variables received by the discipline, in the column order of its inputs
+        """
+    @property
+    def outputs(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the coupling variables computed by the discipline, in the column order of its
+        outputs
+        """
+    def __new__(cls, name: builtins.str, fun: typing.Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]] | None = None, inputs: typing.Sequence[builtins.str] = [], outputs: typing.Sequence[builtins.str] = []) -> Discipline: ...
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class EgmdaConfig:
+    r"""
+    Settings of EGMDA, given as `Mdegor(..., method=EgmdaConfig(...))`
+    
+    `Egor` minimizes the objective, and the multidisciplinary analysis at each of its points is
+    solved with the surrogate means, the surrogates being enriched until the coupling variables,
+    linearized as `N(y_0, Σ)`, are certain enough.
+    
+    Parameters
+    ----------
+    dispersion : DispersionCriterion
+        The dispersion criterion of the linearized coupling variables:
+        DispersionCriterion.RELATIVE (default, sqrt(Tr Σ) / ‖y_0‖), DispersionCriterion.ABSOLUTE
+        (sqrt(Tr Σ)) or DispersionCriterion.SPECTRAL (square root of the largest eigenvalue of Σ).
+    tolerance : float > 0
+        The threshold of the dispersion criterion, in the units of the coupling variables (or
+        relative for DispersionCriterion.RELATIVE).
+    max_enrichments : int
+        The maximum number of enrichments at a design point.
+    """
+    @property
+    def dispersion(self) -> DispersionCriterion:
+        r"""
+        The dispersion criterion of the linearized coupling variables
+        """
+    @dispersion.setter
+    def dispersion(self, value: DispersionCriterion) -> None:
+        r"""
+        The dispersion criterion of the linearized coupling variables
+        """
+    @property
+    def tolerance(self) -> builtins.float:
+        r"""
+        The threshold of the dispersion criterion
+        """
+    @tolerance.setter
+    def tolerance(self, value: builtins.float) -> None:
+        r"""
+        The threshold of the dispersion criterion
+        """
+    @property
+    def max_enrichments(self) -> builtins.int:
+        r"""
+        The maximum number of enrichments at a design point
+        """
+    @max_enrichments.setter
+    def max_enrichments(self, value: builtins.int) -> None:
+        r"""
+        The maximum number of enrichments at a design point
+        """
+    def __new__(cls, dispersion: DispersionCriterion = DispersionCriterion.RELATIVE, tolerance: builtins.float = 0.0001, max_enrichments: builtins.int = 20) -> EgmdaConfig: ...
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class EgmdoConfig:
+    r"""
+    Settings of EGMDO and C-EGMDO, given as `Mdegor(..., method=EgmdoConfig(...))`
+    
+    The surrogates are enriched where the optimum is likely to be, from the uncertainty of the
+    objective and constraints propagated through random multidisciplinary analyses (polynomial
+    chaos expansions and a Karhunen-Loève random field).
+    
+    The defaults follow the C-EGMDO paper (Cardoso et al. 2024). The settings of the EGMDO paper
+    (Dubreuil et al. 2020) are `acquisition=InfillStrategy.EI`, `p_threshold=None` and
+    `n_mc=100`, with `Mdegor(enrichment=EnrichmentStrategy.ALL,
+    gp_kernel=CorrelationSpec.SQUARED_EXPONENTIAL)`.
+    
+    Parameters
+    ----------
+    acquisition : InfillStrategy
+        Acquisition criterion: InfillStrategy.WB2 (default), InfillStrategy.WB2S,
+        InfillStrategy.EI or InfillStrategy.LOG_EI (Monte Carlo estimates, constrained when the
+        problem has constraints).
+    wb2_scale : float
+        Scale of the expected improvement in the WB2 criterion (InfillStrategy.WB2 only).
+    cv_threshold : float
+        Enrichment threshold on the coefficients of variation of the quantities of interest.
+    p_threshold : float, optional
+        Enrichment threshold on the probability of being the solution; None gives 1 / n_doe_uq.
+    n_mc : int, optional
+        Number of random MDAs per point of the uncertainty quantification (default max(200, 2P),
+        P being the size of the polynomial chaos basis).
+    pce_degree : int
+        Total degree of the polynomial chaos expansions.
+    n_ei_samples : int
+        Number of Monte Carlo samples of the acquisition criterion.
+    n_pmin_samples : int
+        Number of Monte Carlo samples of the probability of being the solution.
+    n_starts : int
+        Number of starting points of the acquisition optimization.
+    n_sim : int
+        Number of samples of the final estimation of the minimum.
+    linearized_mda : bool
+        Linearize the random multidisciplinary analysis at the solution of the mean one,
+        instead of solving it for each of the n_mc samples (much faster, accurate when the
+        disciplinary GP uncertainty is small). Points where the mean analysis does not converge
+        fall back to the solved random analyses.
+    gp_correlation : bool
+        Correlate the disciplinary GP uncertainty across the design points of the uncertainty
+        quantification as the GP posteriors, instead of perfectly (one random sample shared by
+        every point, as in the EGMDO papers).
+    feasibility_first : bool
+        While no point of the uncertainty quantification DoE is feasible by its constraint
+        means, maximize the probability of feasibility of the constraint models instead of the
+        acquisition criterion.
+    mean_mda_constraints : bool
+        In the acquisition, evaluate the constraints by the multidisciplinary analysis solved on
+        the means of the disciplinary GPs at each candidate point, instead of the GPs of the
+        constraint means over the uncertainty quantification DoE.
+    """
+    @property
+    def acquisition(self) -> InfillStrategy:
+        r"""
+        Acquisition criterion
+        """
+    @acquisition.setter
+    def acquisition(self, value: InfillStrategy) -> None:
+        r"""
+        Acquisition criterion
+        """
+    @property
+    def wb2_scale(self) -> builtins.float:
+        r"""
+        Scale of the expected improvement in the WB2 criterion
+        """
+    @wb2_scale.setter
+    def wb2_scale(self, value: builtins.float) -> None:
+        r"""
+        Scale of the expected improvement in the WB2 criterion
+        """
+    @property
+    def cv_threshold(self) -> builtins.float:
+        r"""
+        Enrichment threshold on the coefficients of variation
+        """
+    @cv_threshold.setter
+    def cv_threshold(self, value: builtins.float) -> None:
+        r"""
+        Enrichment threshold on the coefficients of variation
+        """
+    @property
+    def p_threshold(self) -> typing.Optional[builtins.float]:
+        r"""
+        Enrichment threshold on the probability of being the solution
+        """
+    @p_threshold.setter
+    def p_threshold(self, value: typing.Optional[builtins.float]) -> None:
+        r"""
+        Enrichment threshold on the probability of being the solution
+        """
+    @property
+    def n_mc(self) -> typing.Optional[builtins.int]:
+        r"""
+        Number of random MDAs per point of the uncertainty quantification
+        """
+    @n_mc.setter
+    def n_mc(self, value: typing.Optional[builtins.int]) -> None:
+        r"""
+        Number of random MDAs per point of the uncertainty quantification
+        """
+    @property
+    def pce_degree(self) -> builtins.int:
+        r"""
+        Total degree of the polynomial chaos expansions
+        """
+    @pce_degree.setter
+    def pce_degree(self, value: builtins.int) -> None:
+        r"""
+        Total degree of the polynomial chaos expansions
+        """
+    @property
+    def n_ei_samples(self) -> builtins.int:
+        r"""
+        Number of Monte Carlo samples of the acquisition criterion
+        """
+    @n_ei_samples.setter
+    def n_ei_samples(self, value: builtins.int) -> None:
+        r"""
+        Number of Monte Carlo samples of the acquisition criterion
+        """
+    @property
+    def n_pmin_samples(self) -> builtins.int:
+        r"""
+        Number of Monte Carlo samples of the probability of being the solution
+        """
+    @n_pmin_samples.setter
+    def n_pmin_samples(self, value: builtins.int) -> None:
+        r"""
+        Number of Monte Carlo samples of the probability of being the solution
+        """
+    @property
+    def n_starts(self) -> builtins.int:
+        r"""
+        Number of starting points of the acquisition optimization
+        """
+    @n_starts.setter
+    def n_starts(self, value: builtins.int) -> None:
+        r"""
+        Number of starting points of the acquisition optimization
+        """
+    @property
+    def n_sim(self) -> builtins.int:
+        r"""
+        Number of samples of the final estimation of the minimum
+        """
+    @n_sim.setter
+    def n_sim(self, value: builtins.int) -> None:
+        r"""
+        Number of samples of the final estimation of the minimum
+        """
+    @property
+    def linearized_mda(self) -> builtins.bool:
+        r"""
+        Linearize the random multidisciplinary analysis
+        """
+    @linearized_mda.setter
+    def linearized_mda(self, value: builtins.bool) -> None:
+        r"""
+        Linearize the random multidisciplinary analysis
+        """
+    @property
+    def gp_correlation(self) -> builtins.bool:
+        r"""
+        Correlate the disciplinary GP uncertainty across design points as the GP posteriors
+        """
+    @gp_correlation.setter
+    def gp_correlation(self, value: builtins.bool) -> None:
+        r"""
+        Correlate the disciplinary GP uncertainty across design points as the GP posteriors
+        """
+    @property
+    def feasibility_first(self) -> builtins.bool:
+        r"""
+        Maximize the probability of feasibility while no point is feasible
+        """
+    @feasibility_first.setter
+    def feasibility_first(self, value: builtins.bool) -> None:
+        r"""
+        Maximize the probability of feasibility while no point is feasible
+        """
+    @property
+    def mean_mda_constraints(self) -> builtins.bool:
+        r"""
+        Constraints of the acquisition by the multidisciplinary analysis on the surrogate means
+        """
+    @mean_mda_constraints.setter
+    def mean_mda_constraints(self, value: builtins.bool) -> None:
+        r"""
+        Constraints of the acquisition by the multidisciplinary analysis on the surrogate means
+        """
+    def __new__(cls, acquisition: InfillStrategy = InfillStrategy.WB2, wb2_scale: builtins.float = 1.0, cv_threshold: builtins.float = 0.01, p_threshold: typing.Optional[builtins.float] = 0.001, n_mc: typing.Optional[builtins.int] = None, pce_degree: builtins.int = 3, n_ei_samples: builtins.int = 2000, n_pmin_samples: builtins.int = 10000, n_starts: builtins.int = 20, n_sim: builtins.int = 100, linearized_mda: builtins.bool = False, gp_correlation: builtins.bool = False, feasibility_first: builtins.bool = False, mean_mda_constraints: builtins.bool = False) -> EgmdoConfig: ...
     def __repr__(self) -> builtins.str: ...
 
 @typing.final
@@ -1606,6 +1910,322 @@ class Interrupted(builtins.Exception):
     ...
 
 @typing.final
+class Mdegor:
+    r"""
+    Mdegor, efficient global multidisciplinary design optimizer (EGMDO and C-EGMDO, or EGMDA)
+    
+    Minimizes an objective subject to constraints, both cheap functions of the design variables
+    and of coupling variables computed by expensive disciplines which depend on each other.
+    Each disciplinary solver is replaced by Gaussian process surrogates (one per coupling
+    variable), enriched adaptively, with as few disciplinary evaluations as possible.
+    
+    Two methods are available, selected by the type of `method`:
+    
+    * EGMDO (`EgmdoConfig`, default): the surrogates are enriched where the optimum is likely
+      to be, from the uncertainty of the objective and constraints propagated through random
+      multidisciplinary analyses (polynomial chaos expansions and a Karhunen-Loève random field).
+    * EGMDA (`EgmdaConfig`): `Egor` minimizes the objective, and the multidisciplinary analysis
+      at each of its points is solved with the surrogate means, the surrogates being enriched
+      until the linearized coupling variables are certain enough.
+    
+    The defaults follow the C-EGMDO paper (Cardoso et al. 2024): WB2 acquisition, enrichment of
+    the discipline with the largest Sobol index, with Matérn 5/2 GPs. The settings of the EGMDO
+    paper (Dubreuil et al. 2020) are `enrichment=EnrichmentStrategy.ALL`,
+    `gp_kernel=CorrelationSpec.SQUARED_EXPONENTIAL` and
+    `method=EgmdoConfig(acquisition=InfillStrategy.EI, p_threshold=None, n_mc=100)`.
+    
+    Parameters
+    ----------
+    design : dict of str to [lower, upper]
+        Names and bounds of the continuous design variables, in the column order of the design
+        points (`z`).
+    couplings : dict of str to [lower, upper]
+        Names and initial ranges of the scalar coupling variables, in the column order of the
+        coupling points (`y`). The ranges are only used to sample the initial disciplinary
+        designs of experiments. Each coupling variable is computed by exactly one discipline.
+    disciplines : list of Discipline
+        The disciplines, wired to the variables by their names.
+    qoi : callable
+        The cheap quantities of interest, evaluated on a batch of points:
+        `qoi(z: array[n, len(design)], y: array[n, len(couplings)]) -> array[n, 1 + n_ineq + n_eq]`
+        returning the objective, then the inequality constraints `g <= 0`, then the equality
+        constraints `h = 0`. It is called from several threads.
+    n_ineq : int
+        Number of inequality constraints returned by `qoi`.
+    n_eq : int
+        Number of equality constraints returned by `qoi`.
+    deterministic_constraints : list of int, optional
+        Indices (in 0..n_ineq + n_eq) of the constraints which depend on the design variables
+        only: they are evaluated directly instead of being modelled.
+    cstr_tol : list of float, optional
+        Tolerance of each constraint, default 1e-4.
+    max_iters : int, optional
+        Number of iterations: points added to the uncertainty quantification DoE with EGMDO
+        (default 10), iterations of `Egor` with EGMDA (default 20).
+    enrichment : EnrichmentStrategy
+        Disciplines evaluated at an enrichment point, EnrichmentStrategy.SOBOL (default) or
+        EnrichmentStrategy.ALL.
+    gp_kernel : CorrelationSpec
+        Kernel of the GPs, CorrelationSpec.MATERN52 (default) or
+        CorrelationSpec.SQUARED_EXPONENTIAL.
+    n_doe : list of int, optional
+        Size of the initial design of experiments of each discipline (default 2 x its number of
+        inputs).
+    doe : list of array[n_i, len(inputs_i)], optional
+        Initial designs of experiments of the disciplines (inputs to evaluate, columns in the
+        order of `Discipline.inputs`), overrides `n_doe`.
+    n_doe_uq : int, optional
+        Size of the initial design of experiments of the uncertainty quantification (default
+        20); with EGMDA, of the initial design of experiments of `Egor` (default
+        max(len(design) + 1, 5)).
+    doe_uq : array[n, len(design)], optional
+        Initial design of experiments of the uncertainty quantification, or of `Egor` with
+        EGMDA, overrides `n_doe_uq`.
+    max_evaluations : int, optional
+        Budget of true disciplinary evaluations, all disciplines included.
+    mda_relaxation : float in ]0, 1]
+        Relaxation of the Jacobi iterations of the multidisciplinary analyses.
+    method : EgmdoConfig or EgmdaConfig, optional
+        The method and its specific settings: EGMDO with `EgmdoConfig` (default
+        `EgmdoConfig()`), or EGMDA with `EgmdaConfig`.
+    seed : int >= 0, optional
+        Random generator seed, for reproducible runs.
+    """
+    @property
+    def design_names(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the design variables, in the column order of the design points
+        """
+    @property
+    def method(self) -> EgmdoConfig | EgmdaConfig:
+        r"""
+        The method and its settings: a copy of the EgmdoConfig or EgmdaConfig given
+        """
+    @property
+    def coupling_names(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the coupling variables, in the column order of the coupling points
+        """
+    def __new__(cls, design: typing.Mapping[builtins.str, typing.Sequence[builtins.float]], couplings: typing.Mapping[builtins.str, typing.Sequence[builtins.float]], disciplines: typing.Sequence[Discipline], qoi: typing.Callable[[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]], n_ineq: builtins.int = 0, n_eq: builtins.int = 0, deterministic_constraints: typing.Optional[typing.Sequence[builtins.int]] = None, cstr_tol: typing.Optional[typing.Sequence[builtins.float]] = None, max_iters: typing.Optional[builtins.int] = None, enrichment: EnrichmentStrategy = EnrichmentStrategy.SOBOL, gp_kernel: builtins.int = 8, n_doe: typing.Optional[typing.Sequence[builtins.int]] = None, doe: typing.Optional[typing.Sequence[numpy.typing.NDArray[numpy.float64]]] = None, n_doe_uq: typing.Optional[builtins.int] = None, doe_uq: typing.Optional[numpy.typing.NDArray[numpy.float64]] = None, max_evaluations: typing.Optional[builtins.int] = None, mda_relaxation: builtins.float = 1.0, method: EgmdoConfig | EgmdaConfig | None = None, seed: typing.Optional[builtins.int] = None) -> Mdegor: ...
+    def minimize(self, max_iters: typing.Optional[builtins.int] = None) -> MdegorResult:
+        r"""
+        Minimize the objective with the disciplinary solvers given as `Discipline.fun`.
+        
+        Parameters
+        ----------
+        max_iters : int, optional
+            Number of iterations, overriding the one given to the constructor.
+        
+        Returns
+        -------
+        MdegorResult
+        """
+    def ask(self) -> typing.Optional[builtins.list[MdegorRequest]]:
+        r"""
+        Ask for the next true disciplinary evaluations (ask/tell interface).
+        
+        Runs the algorithm until it needs true evaluations of the disciplines. The outputs of the
+        requested evaluations have to be given back with `tell()`. The first call starts a new
+        optimization of `max_iters` iterations.
+        
+        Returns
+        -------
+        list of MdegorRequest, or None when the optimization is finished (see `result()`)
+        """
+    def tell(self, outputs: typing.Sequence[numpy.typing.NDArray[numpy.float64]]) -> None:
+        r"""
+        Give the outputs of the evaluations requested by the last `ask()`.
+        
+        Parameters
+        ----------
+        outputs : list of array[n, len(outputs)]
+            outputs[k] holds the outputs of request k, one row per input point, columns in the
+            order of `Discipline.outputs`.
+        """
+    def result(self) -> MdegorResult:
+        r"""
+        The result of the ask/tell optimization, once `ask()` has returned None.
+        
+        Returns
+        -------
+        MdegorResult
+        """
+    def reset(self) -> None:
+        r"""
+        Discard the current ask/tell optimization: the next `ask()` starts a new one.
+        """
+
+@typing.final
+class MdegorRequest:
+    r"""
+    True evaluations of a discipline requested by `Mdegor.ask()`
+    """
+    @property
+    def discipline(self) -> builtins.int:
+        r"""
+        Index of the discipline in the list given to `Mdegor`
+        """
+    @property
+    def x(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Inputs of the discipline, one point per row, columns in the order of `Discipline.inputs`
+        """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class MdegorResult:
+    r"""
+    Result of an Mdegor optimization
+    
+    With EGMDO (`method="egmdo"`), the minimum is estimated by Monte Carlo on the final model of
+    the objective, which accounts for the remaining uncertainty of the disciplinary surrogates:
+    `z_star` and `y_min` hold samples of the minimum position and value, summarized by their
+    means and standard deviations. With EGMDA (`method="egmda"`), these estimates are None and
+    the uncertainty quantification DoE is the set of points analyzed for `Egor`.
+    Design points have their columns in the order of `design_names`.
+    """
+    @property
+    def method(self) -> builtins.str:
+        r"""
+        The method: "egmdo" or "egmda"
+        """
+    @property
+    def design_names(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the design variables, in the column order of the design points
+        """
+    @property
+    def coupling_names(self) -> builtins.list[builtins.str]:
+        r"""
+        Names of the coupling variables, in the column order of the coupling points
+        """
+    @property
+    def z_best(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Best point of the uncertainty quantification DoE: the lowest objective mean among the
+        points whose constraint means are feasible
+        """
+    @property
+    def f_best(self) -> builtins.float:
+        r"""
+        Objective mean at `z_best`
+        """
+    @property
+    def best_feasible(self) -> builtins.bool:
+        r"""
+        Whether the constraint means are feasible at `z_best`; False when no point of the
+        uncertainty quantification DoE is feasible and `z_best` has the lowest mean violation
+        """
+    @property
+    def z_star(self) -> typing.Optional[numpy.typing.NDArray[numpy.float64]]:
+        r"""
+        Samples of the minimum position, one per row (EGMDO only)
+        """
+    @property
+    def y_min(self) -> typing.Optional[numpy.typing.NDArray[numpy.float64]]:
+        r"""
+        Samples of the minimum value (EGMDO only)
+        """
+    @property
+    def z_star_mean(self) -> typing.Optional[numpy.typing.NDArray[numpy.float64]]:
+        r"""
+        Mean of the minimum position (EGMDO only)
+        """
+    @property
+    def z_star_std(self) -> typing.Optional[numpy.typing.NDArray[numpy.float64]]:
+        r"""
+        Standard deviation of the minimum position (EGMDO only)
+        """
+    @property
+    def y_min_mean(self) -> typing.Optional[builtins.float]:
+        r"""
+        Mean of the minimum value (EGMDO only)
+        """
+    @property
+    def y_min_std(self) -> typing.Optional[builtins.float]:
+        r"""
+        Standard deviation of the minimum value (EGMDO only)
+        """
+    @property
+    def n_evaluations(self) -> builtins.list[builtins.int]:
+        r"""
+        Number of true evaluations of each discipline
+        """
+    @property
+    def n_mdas(self) -> builtins.int:
+        r"""
+        Number of multidisciplinary analyses solved on the disciplinary surrogates, converged or
+        not: one per resolution, e.g. one mean and n_mc random analyses per point of the
+        uncertainty quantification DoE with EGMDO, one per analysis step with EGMDA
+        """
+    @property
+    def doe_uq(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Final design of experiments of the uncertainty quantification; with EGMDA, the points
+        analyzed and given to `Egor`
+        """
+    @property
+    def qoi_mean(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Means of the quantities of interest (objective, then constraints) at the points of
+        `doe_uq`, one point per row; with EGMDA, their values with the coupling variables of the
+        multidisciplinary analysis with the surrogate means
+        """
+    @property
+    def qoi_std(self) -> typing.Optional[numpy.typing.NDArray[numpy.float64]]:
+        r"""
+        Standard deviations of the quantities of interest (objective, then constraints) at the
+        points of `doe_uq`, one point per row (EGMDO only)
+        """
+    @property
+    def coupling_mean(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Coupling variables of the multidisciplinary analysis with the surrogate means at the
+        points of `doe_uq`, one point per row, columns in the order of `coupling_names`
+        """
+    @property
+    def disciplinary_doe(self) -> builtins.list[tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]]:
+        r"""
+        Training data (x, y) of each discipline, i.e. all its true evaluations, columns in the
+        order of its `inputs` and `outputs`
+        """
+    @property
+    def history(self) -> builtins.list[dict]:
+        r"""
+        Per-iteration records.
+        
+        With EGMDO, one dict per iteration, with keys `z_new` (point added to the uncertainty
+        quantification DoE, or None), `criterion` (the criterion maximized: "ei", "wb2",
+        "log_ei" or "feasibility"), `max_criterion` (of the logarithm for "feasibility"),
+        `wb2_scale`, `n_modes`, `n_enrichments` (in this iteration), `n_failed_mdas`
+        (non-converged random analyses among those of the current uncertainty quantification
+        DoE, recomputed after each enrichment: not cumulative), `n_dropped_points`, the
+        quantities of interest (objective, then constraints) at the proposed point: `qoi_gp`
+        (objective model expectation and GPs of the constraint means), `qoi_mean_mda`
+        (multidisciplinary analysis with the surrogate means, None if it does not converge) and
+        `qoi_pce_mean` (means at `z_new`, None if no point is added), and the cumulative counts
+        at the end of the iteration since the start of the run: `n_evaluations` (of each
+        discipline, initial designs of experiments included) and `n_mdas` (see `n_mdas`).
+        
+        With EGMDA, one dict per analyzed point, with keys `iteration` (0 for the initial design
+        of experiments), `z`, `y` (coupling variables of the analysis with the surrogate means),
+        `qoi` (None if the analysis failed), `dispersion` (of the linearized coupling variables,
+        NaN if it cannot be estimated), `n_enrichments`, `status` ("converged",
+        "max_enrichments", "budget", "stalled" or "mda_failure"), `accepted` (whether the point
+        was given to `Egor`), and the cumulative counts after the analysis: `n_evaluations` (of
+        each discipline) and `n_mdas` (see `n_mdas`).
+        """
+    @property
+    def enrichments(self) -> typing.Optional[builtins.list[dict]]:
+        r"""
+        With EGMDA, every enrichment of the disciplinary surrogates: dicts with keys `z`,
+        `disciplines` (indices of the enriched disciplines), `dispersion` (before the
+        enrichment, NaN where the analysis with the surrogate means does not converge) and
+        `shares` (of each discipline in the variance of the coupling variables); None with EGMDO
+        """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
 class MooConfig:
     r"""
     Multi-objective optimization configuration used by Belfegor.
@@ -2379,6 +2999,25 @@ class ConstraintStrategy(enum.Enum):
     """
 
 @typing.final
+class DispersionCriterion(enum.Enum):
+    r"""
+    DispersionCriterion specifies how EGMDA measures the dispersion of the coupling variables
+    linearized around the analysis with the surrogate means, `N(y_0, Σ)`.
+    """
+    RELATIVE = ...
+    r"""
+    `sqrt(Tr Σ) / ‖y_0‖`
+    """
+    ABSOLUTE = ...
+    r"""
+    `sqrt(Tr Σ)`
+    """
+    SPECTRAL = ...
+    r"""
+    The square root of the largest eigenvalue of `Σ`
+    """
+
+@typing.final
 class EimAggregation(enum.Enum):
     r"""
     EimAggregation specifies how the expected improvement matrix is aggregated
@@ -2396,6 +3035,21 @@ class EimAggregation(enum.Enum):
     r"""
     Minimum over front points of the expected hypervolume improvement of the
     hyper-rectangle dominated by the point improved by the expected improvements
+    """
+
+@typing.final
+class EnrichmentStrategy(enum.Enum):
+    r"""
+    EnrichmentStrategy specifies which disciplines are evaluated at an enrichment point.
+    """
+    ALL = ...
+    r"""
+    Every discipline, as in the EGMDO paper (Dubreuil et al. 2020)
+    """
+    SOBOL = ...
+    r"""
+    Only the discipline with the largest Sobol index of the most uncertain quantity of
+    interest, as in the C-EGMDO paper (Cardoso et al. 2024)
     """
 
 @typing.final

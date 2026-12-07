@@ -4,7 +4,6 @@ authors.workspace = true
 version = "0.1.0"
 license.workspace = true
 edition.workspace = true
-homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
 description = "A library for efficient global multidisciplinary design optimization"
@@ -23,7 +22,7 @@ default = []
 [dependencies]
 egobox-doe = { version = "0.35.2", path = "../doe" }
 egobox-gp = { version = "0.39.0", path = "../gp" }
-egobox-ego = { version = "0.45.0", path = "../ego" }
+egobox-ego = { version = "0.46.0", path = "../ego" }
 
 libm = "0.2.6"
 linfa.workspace = true

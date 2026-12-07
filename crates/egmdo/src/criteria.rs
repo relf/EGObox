@@ -453,6 +453,7 @@ pub fn multistart_minimize_constrained(
                     ftol_abs: 0.,
                     ftol_rel: 1e-8,
                     initial_radius: 0.5,
+                    max_step: None,
                     bounded_evaluations: true,
                     cancellation: Default::default(),
                 },

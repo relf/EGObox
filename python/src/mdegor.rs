@@ -25,13 +25,7 @@ use std::sync::Arc;
 
 /// EnrichmentStrategy specifies which disciplines are evaluated at an enrichment point.
 #[gen_stub_pyclass_enum]
-#[pyclass(
-    skip_from_py_object,
-    module = "egobox",
-    eq,
-    eq_int,
-    rename_all = "SCREAMING_SNAKE_CASE"
-)]
+#[pyclass(module = "egobox", eq, eq_int, rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EnrichmentStrategy {
     /// Every discipline, as in the EGMDO paper (Dubreuil et al. 2020)
@@ -82,7 +76,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for EnrichmentStrategy {
 ///     Names of the coupling variables computed by the discipline.
 ///
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 pub(crate) struct Discipline {
     name: String,
     fun: Option<Py<PyAny>>,
@@ -146,7 +140,7 @@ impl Discipline {
 
 /// True evaluations of a discipline requested by `Mdegor.ask()`
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 pub(crate) struct MdegorRequest {
     /// Index of the discipline in the list given to `Mdegor`
     #[pyo3(get)]
@@ -182,7 +176,7 @@ type TrainingData = (Py<PyArray2<f64>>, Py<PyArray2<f64>>);
 /// the uncertainty quantification DoE is the set of points analyzed for `Egor`.
 /// Design points have their columns in the order of `design_names`.
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 pub(crate) struct MdegorResult {
     /// The method: "egmdo" or "egmda"
     #[pyo3(get)]
@@ -616,7 +610,7 @@ impl MdegorResult {
 ///     Random generator seed, for reproducible runs.
 ///
 #[gen_stub_pyclass]
-#[pyclass(skip_from_py_object, module = "egobox")]
+#[pyclass(module = "egobox")]
 pub(crate) struct Mdegor {
     problem: egmdo::MdoProblem,
     method: MethodSettings,
@@ -804,7 +798,7 @@ impl Mdegor {
             seed,
         };
         let config = match &method {
-            MethodSettings::Egmdo(method) => MethodConfig::Egmdo(method.to_core(shared)),
+            MethodSettings::Egmdo(method) => MethodConfig::Egmdo(method.to_core(shared)?),
             MethodSettings::Egmda(method) => MethodConfig::Egmda(method.to_core(shared)),
         };
         // Validate the configuration against the problem

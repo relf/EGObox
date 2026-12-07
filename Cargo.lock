@@ -501,7 +501,7 @@ dependencies = [
  "ndarray-rand",
  "rand_xoshiro",
  "rayon",
- "thiserror 2.0.20",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
