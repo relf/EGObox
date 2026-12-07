@@ -84,6 +84,13 @@
   `EgorServiceFactory` loses its unused constraint type parameter. The crate root re-exports items explicitly,
   adding `NbClusters`, `Recombination` and `ThetaTuning`. No change in Python
   by @relf in <https://github.com/relf/EGObox/pull/618>
+* **Breaking changes**: `egobox-ego` checkpoints no longer save state that was never read: `EgorState::prev_param`,
+  `prev_best_param`, `prev_cost`, `prev_best_cost`, `DoeState::lhs_optim` and `SurrogateState::infill_data` are
+  removed, and `EgorState::counts` (only `"cost_count"`) becomes `cost_count: u64` (`get_func_counts` removed).
+  `TregoStrategy::sigma0`, never used, is removed: the initial trust region radius is `0.5 * 0.2^(1/nx)` (20% of the
+  design space volume, as in the TREGO paper). **Deprecations**: Python `TregoConfig.sigma0` (argument, attribute,
+  `trego` dict key) is ignored, as it always was, and emits a `DeprecationWarning`
+  by @relf in <https://github.com/relf/EGObox/pull/619>
 
 ## Version 1.2.0 - 01/12/2026
 
