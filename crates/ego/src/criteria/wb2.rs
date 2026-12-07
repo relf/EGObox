@@ -159,3 +159,99 @@ pub(crate) fn compute_wb2s_scale(
 pub const WB2: WB2Criterion = WB2Criterion(Some(1.0));
 /// WB2 scaled infill criterion
 pub const WB2S: WB2Criterion = WB2Criterion(None);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::*;
+    use approx::assert_abs_diff_eq;
+    use egobox_moe::{MixintContext, MoeBuilder};
+    use finitediff::vec;
+    use linfa::Dataset;
+    use ndarray::{Array1, array};
+
+    /// Surrogate trained on `yt` at the points 0, 2, 5, 10, 25 of [0, 25]
+    fn surrogate(yt: Array1<f64>) -> Box<dyn MixtureGpSurrogate> {
+        let mixi = MixintContext::new(&[XType::Float(0., 25.)]);
+        let xt = array![[0.], [2.], [5.], [10.], [25.]];
+        Box::new(
+            mixi.create_surrogate(&MoeBuilder::new(), &Dataset::new(xt, yt))
+                .expect("Mixint surrogate creation"),
+        )
+    }
+
+    fn obj_model() -> Box<dyn MixtureGpSurrogate> {
+        surrogate(array![0., 0.2, -0.3, 0.5, -1.])
+    }
+
+    /// Viability model: evaluation failed at 5 (label 0)
+    fn viability_model() -> Box<dyn MixtureGpSurrogate> {
+        surrogate(array![1., 1., 0., 1., 1.])
+    }
+
+    #[test]
+    fn test_wb2_value_with_fixed_scale() {
+        let obj = obj_model();
+        let x = [3.];
+        let ei = EI.value(&x, obj.as_ref(), 0., None, None, None, None);
+        let y_pred = obj.predict(&as_row(&x)).unwrap()[0];
+        let wb2 = WB2Criterion(Some(10.));
+        assert_abs_diff_eq!(
+            wb2.value(&x, obj.as_ref(), 0., None, None, None, Some(10.)),
+            10. * ei - y_pred,
+            epsilon = 1e-12
+        );
+    }
+
+    #[test]
+    fn test_wb2_scaling() {
+        let obj = obj_model();
+        let x = Array1::linspace(0., 25., 20).insert_axis(Axis(1));
+        let scaling = |criterion: &WB2Criterion| {
+            criterion.scaling(&x.view(), obj.as_ref(), 0., None, None, None)
+        };
+        // fixed scale, not computed
+        assert_eq!(scaling(&WB2Criterion(Some(10.))), 10.);
+        assert_eq!(scaling(&WB2), 1.);
+        // dynamic scale
+        assert_eq!(
+            scaling(&WB2S),
+            compute_wb2s_scale(&x.view(), obj.as_ref(), 0., None)
+        );
+    }
+
+    #[test]
+    fn test_wb2_gradients() {
+        let obj = obj_model();
+        let viab = viability_model();
+        let x = vec![3.];
+        // probability of viability within (0, 1) at x: the clamp is not active
+        let pov = viab.predict(&as_row(&x)).unwrap()[0];
+        assert!(0. < pov && pov < 1., "pov = {pov}");
+        for viability_model in [None, Some(viab.as_ref())] {
+            let wb2 = WB2Criterion(Some(10.));
+            let grad = wb2.grad(
+                &x,
+                obj.as_ref(),
+                0.,
+                viability_model,
+                Some(1.),
+                Some(0.75),
+                Some(10.),
+            );
+            let f = |x: &Vec<f64>| -> std::result::Result<f64, anyhow::Error> {
+                Ok(wb2.value(
+                    x,
+                    obj.as_ref(),
+                    0.,
+                    viability_model,
+                    Some(1.),
+                    Some(0.75),
+                    Some(10.),
+                ))
+            };
+            let grad_central = vec::central_diff(&f)(&x).unwrap();
+            assert_abs_diff_eq!(grad[0], grad_central[0], epsilon = 1e-6);
+        }
+    }
+}
