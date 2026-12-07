@@ -63,6 +63,10 @@
 * **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
   probability of viability is null, and used the gradient of the viability prediction where it is clamped
   by @relf in <https://github.com/relf/EGObox/pull/614>
+* **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
+  every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
+  points are proposed instead of rejected bound points until `SolverConverged`
+  by @relf in <https://github.com/relf/EGObox/pull/615>
 * **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
   strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
   training can be interrupted
