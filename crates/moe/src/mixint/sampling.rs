@@ -254,6 +254,30 @@ mod tests {
     }
 
     #[test]
+    fn test_mixint_sobol_fairness() {
+        // the balanced sequence puts n/3 points in each third of a variable range, up to
+        // the interval of the sequence that straddles the boundary of two thirds
+        let xtypes = fairness_xtypes();
+        let ns = 1024;
+        let doe = MixintContext::new(&xtypes)
+            .create_sobol_sampling(Some(42))
+            .sample(ns);
+        for (j, levels) in [
+            (0, vec![-1., 0., 1.]),
+            (1, vec![1., 2., 10.]),
+            (2, vec![0., 1., 2.]),
+        ] {
+            let counts = level_counts(doe.column(j), &levels);
+            assert_eq!(counts.iter().sum::<usize>(), ns);
+            for c in counts {
+                assert!((340..=343).contains(&c), "level count {c}");
+            }
+        }
+        let floats = doe.column(3);
+        assert!(floats.iter().all(|&x| (0. ..1.).contains(&x)));
+    }
+
+    #[test]
     fn test_mixint_lhs_unfolded() {
         let xtypes = fairness_xtypes();
         let mixi = MixintContext::new(&xtypes);
