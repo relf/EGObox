@@ -100,7 +100,7 @@
   random digital shift, drawn at each `sample` call from the random generator), balanced when the number of samples
   is a power of 2. `egobox-moe`: `MixintContext::create_sobol_sampling`. Python: `Sampling.SOBOL` method of
   `sampling()`, for continuous, mixed-integer and hierarchical design spaces
-  by @relf
+  by @relf in <https://github.com/relf/EGObox/pull/622>
 
 ## Version 1.2.0 - 01/12/2026
 
