@@ -31,19 +31,21 @@ pub fn load_gp_models<P: AsRef<Path>>(path: P) -> Result<Vec<Box<dyn MixtureGpSu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::TestDir;
 
     #[test]
     fn test_load_gp_models_from_invalid_file() {
-        let path = "target/test_gp_recorder_invalid.bin";
-        std::fs::write(path, b"not gp models").unwrap();
-        let res = load_gp_models(path);
-        let _ = std::fs::remove_file(path);
+        let dir = TestDir::new("gp_recorder_invalid_file");
+        let path = dir.file("invalid.bin");
+        std::fs::write(&path, b"not gp models").unwrap();
+        let res = load_gp_models(&path);
         assert!(res.is_err(), "decoding error expected");
     }
 
     #[test]
     fn test_save_gp_models_in_missing_dir() {
-        let res = save_gp_models("target/test_gp_recorder_missing_dir/gp.bin", &[]);
+        let dir = TestDir::new("gp_recorder_missing_dir");
+        let res = save_gp_models(dir.file("missing_dir").join("gp.bin"), &[]);
         assert!(res.is_err(), "file creation error expected");
     }
 }

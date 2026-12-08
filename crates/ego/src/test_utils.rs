@@ -124,7 +124,7 @@ pub(crate) fn branin_with_nans(x: &ArrayView2<f64>) -> Array2<f64> {
     .unwrap()
 }
 
-/// Output directory of a test, empty when created and removed when dropped
+/// Output directory of a test, created empty and removed when dropped
 pub(crate) struct TestDir(PathBuf);
 
 impl TestDir {
@@ -134,6 +134,7 @@ impl TestDir {
         let path =
             std::env::temp_dir().join(format!("egobox-ego-tests-{}/{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("test directory creation");
         TestDir(path)
     }
 
