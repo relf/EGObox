@@ -73,6 +73,9 @@ pub(crate) struct SelectionInputs<'a, CF: CstrFn> {
     pub(crate) fcstrs: &'a [CF],
     /// Function constraints specifications
     pub(crate) fcstr_specs: Option<&'a [CstrSpec]>,
+    /// Side length of the trust region of Thompson Sampling candidates, the initial one
+    /// when not given (see [`crate::criteria::ThompsonSampling::trust_region`])
+    pub(crate) ts_region_length: Option<f64>,
 }
 
 impl<'a, CF: CstrFn> SelectionInputs<'a, CF> {
@@ -103,6 +106,7 @@ impl<'a, CF: CstrFn> SelectionInputs<'a, CF> {
             feasibility: state.feasibility,
             fcstrs,
             fcstr_specs,
+            ts_region_length: Some(state.ts_region.length),
         }
     }
 }
@@ -310,13 +314,33 @@ where
         let n_draws = ts.n_draws(self.config.qei_config.batch);
         // Mixed-integer: candidates projected on discrete values, as surrogates and
         // objective see them, so that duplicates are detected
-        let xc = self.projected(&thompson::candidate_set(
-            &self.xlimits,
-            inputs.x_data.row(inputs.best_index),
-            n_candidates,
-            rng,
-            self.config.design_space.as_ref(),
-        ));
+        let xbest = inputs.x_data.row(inputs.best_index);
+        let xc = if ts.uses_trust_region() {
+            let length = inputs
+                .ts_region_length
+                .unwrap_or(thompson::TS_REGION_INIT_LENGTH);
+            info!("Thompson Sampling: trust region length {length}");
+            // shaped by the objective GP lengthscales, if one per variable
+            let experts = obj_models[0].experts();
+            let theta = (experts.len() == 1).then(|| experts[0].theta());
+            thompson::trust_region_candidates(
+                &self.xlimits,
+                xbest,
+                length,
+                theta,
+                n_candidates,
+                rng,
+            )
+        } else {
+            thompson::candidate_set(
+                &self.xlimits,
+                xbest,
+                n_candidates,
+                rng,
+                self.config.design_space.as_ref(),
+            )
+        };
+        let xc = self.projected(&xc);
 
         // Function constraints: candidates violating them are removed, when none satisfies
         // them, they are kept and the least violation is selected

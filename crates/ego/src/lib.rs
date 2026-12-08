@@ -492,7 +492,7 @@ pub use crate::errors::{EgoError, Result};
 pub use crate::moo::ParetoResult;
 pub use crate::solver::{
     CoegoState, DEFAULT_CSTR_TOL, DoeState, EgorState, GP_TRAINING_ERROR, OBJECTIVE_FUNCTION_ERROR,
-    PendingUpdate, SurrogateState, TerminationReason, TerminationStatus, TregoState,
+    PendingUpdate, SurrogateState, TerminationReason, TerminationStatus, TregoState, TsRegionState,
 };
 pub use crate::types::OptimResult;
 pub use crate::utils::{

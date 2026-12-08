@@ -13,7 +13,8 @@ const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 ///
 /// At each iteration, `Egor` draws joint samples of the objective surrogate posterior on
 /// a candidate set (a LHS of the domain completed with points around the current best point,
-/// see [`ThompsonSampling::candidates`]), the minimizer of each sample being a candidate
+/// see [`ThompsonSampling::candidates`], or points of a trust region around the best point,
+/// see [`ThompsonSampling::trust_region`]), the minimizer of each sample being a candidate
 /// point. The posterior covariance of the candidate set is factorized once per iteration,
 /// samples are drawn from the optimizer random generator, so that runs are reproducible given
 /// a seed and consistent with hot start. Several samples are drawn per iteration
@@ -52,12 +53,15 @@ const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 pub struct ThompsonSampling {
     draws: Option<usize>,
     candidates: Option<usize>,
+    #[serde(default)]
+    trust_region: bool,
 }
 
 /// Thompson Sampling infill strategy with default settings
 pub const TS: ThompsonSampling = ThompsonSampling {
     draws: None,
     candidates: None,
+    trust_region: false,
 };
 
 /// Default minimum number of Thompson samples per iteration
@@ -80,11 +84,42 @@ impl ThompsonSampling {
 
     /// Sets the number of global candidate points the samples are drawn on,
     /// `min(100 * nx, 1000)` by default: a LHS of the domain, completed with 20% of points
-    /// around the current best point. The posterior covariance of these points is computed
+    /// around the current best point, or the points of the trust region (see
+    /// [`ThompsonSampling::trust_region`]). The posterior covariance of these points is computed
     /// and factorized at each iteration (cubic cost).
     pub fn candidates(mut self, n: usize) -> Self {
         self.candidates = Some(n);
         self
+    }
+
+    /// Sets whether candidates are drawn in a trust region around the best point
+    /// (default false), as TuRBO and SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021),
+    /// recommended in high dimension where global candidates are too sparse to be useful.
+    ///
+    /// The region is a box centred on the best point, of side `length` (relative to the domain
+    /// ranges, 0.8 initially) along each variable, stretched along the variables the objective
+    /// surrogate varies least with (inverse of its `theta`, normalized to a geometric mean of 1)
+    /// when it has one `theta` per variable, and clipped to the domain. Each candidate is the best
+    /// point with a random subset of its components, `min(20, nx)` on average and at least one,
+    /// replaced by the components of a point of a scrambled Sobol' sequence over the region.
+    ///
+    /// After `ceil(max(4, nx) / batch)` successive iterations without improving the best point
+    /// (by more than 0.1% of its value, a first feasible point being an improvement, the total
+    /// constraint violation being compared while none is feasible) the length is halved, after
+    /// 3 successive improvements it is doubled, up to 1.6. Below `0.5^7`, the region is restarted
+    /// at its initial length, the evaluated points being kept. The region is saved in the
+    /// optimizer state, hence resumed by hot start. With the ask-and-tell interface
+    /// ([`crate::EgorServiceApi::suggest`]), which keeps no state, the region has its initial length.
+    ///
+    /// Not supported with a hierarchical design space nor with several objectives (ParEGO).
+    pub fn trust_region(mut self, trust_region: bool) -> Self {
+        self.trust_region = trust_region;
+        self
+    }
+
+    /// Whether candidates are drawn in a trust region around the best point
+    pub(crate) fn uses_trust_region(&self) -> bool {
+        self.trust_region
     }
 
     /// Number of samples drawn per iteration for a batch of `batch` points

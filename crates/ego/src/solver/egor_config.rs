@@ -566,6 +566,16 @@ impl ValidEgorConfig {
         } else if self.runtime_flags.use_gp_var_portfolio {
             Some("GP variance portfolio".to_string())
         } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.uses_trust_region()
+            && self.design_space.is_some()
+        {
+            Some("trust region with a hierarchical design space".to_string())
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.uses_trust_region()
+            && self.n_obj > 1
+        {
+            Some("trust region with several objectives".to_string())
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
             && ts.n_draws(self.qei_config.batch) < self.qei_config.batch.max(1)
         {
             Some(format!(
@@ -1327,6 +1337,21 @@ mod tests {
         assert!(!invalid(|cfg| cfg
             .n_obj(2)
             .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))));
+        // trust region: neither hierarchical design spaces nor several objectives
+        let trust_region = || {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_region(true),
+            ))
+        };
+        let ts_error = |res: Result<_>| matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("trust region"));
+        let ds = DesignSpace::new(&[XType::Float(0., 1.), XType::Float(0., 1.)]);
+        assert!(ts_error(checked(trust_region().design_space(Some(ds)))));
+        assert!(ts_error(checked(
+            trust_region()
+                .n_obj(2)
+                .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))
+        )));
+        assert!(checked(trust_region()).is_ok());
     }
 
     #[test]
