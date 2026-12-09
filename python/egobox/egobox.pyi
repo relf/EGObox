@@ -2669,6 +2669,12 @@ class Sampling(enum.Enum):
     r"""
     Centered maximin LHS: centered samples with the minimal distance between samples maximized
     """
+    SOBOL = ...
+    r"""
+    Scrambled Sobol' sequence: low-discrepancy points, balanced when the number of
+    samples is a power of 2 (otherwise prefer a LHS), for up to 1111 dimensions,
+    an enumeration counting one dimension per level
+    """
 
 @typing.final
 class SparseMethod(enum.Enum):
@@ -2754,7 +2760,8 @@ def sampling(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[bu
         number of samples
     method : Sampling, optional
         Sampling.LHS (default), FULL_FACTORIAL, RANDOM, LHS_CLASSIC, LHS_CENTERED,
-        LHS_MAXIMIN or LHS_CENTERED_MAXIMIN. Plain LHS is the optimized (ESE) LHS.
+        LHS_MAXIMIN, LHS_CENTERED_MAXIMIN or SOBOL. Plain LHS is the optimized (ESE) LHS.
+        SOBOL is a scrambled Sobol' sequence, best with a power of 2 n_samples.
     seed : int >= 0, optional
         random seed
     

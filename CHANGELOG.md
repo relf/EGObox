@@ -95,6 +95,12 @@
   table-driven tests in the `egor.rs` test suite, per-test output directories, and `#[serial]` only where tests
   share state
   by @relf in <https://github.com/relf/EGObox/pull/620>
+* Sobol' sampling: `egobox-doe` provides `Sobol`, the start of a Sobol' sequence with the direction numbers of
+  Joe and Kuo (2008), for up to `SOBOL_MAX_DIM` (1111) dimensions, scrambled by default (linear matrix scramble and
+  random digital shift, drawn at each `sample` call from the random generator), balanced when the number of samples
+  is a power of 2. `egobox-moe`: `MixintContext::create_sobol_sampling`. Python: `Sampling.SOBOL` method of
+  `sampling()`, for continuous, mixed-integer and hierarchical design spaces
+  by @relf in <https://github.com/relf/EGObox/pull/622>
 
 ## Version 1.2.0 - 01/12/2026
 

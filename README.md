@@ -306,3 +306,7 @@ smtorg. (2018). [Surrogate modeling toolbox](https://github.com/SMTOrg/smt). Git
 ## License
 
 Licensed under the Apache License, Version 2.0 <http://www.apache.org/licenses/LICENSE-2.0>
+
+The direction numbers of the Sobol' sequence of `egobox-doe` are distributed under the BSD-style
+licence of their authors, Frances Y. Kuo and Stephen Joe, reproduced in the
+[egobox-doe README](crates/doe/README.md#license).

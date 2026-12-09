@@ -2,7 +2,7 @@
 
 use crate::errors::Result;
 use crate::xtypes::XType;
-use egobox_doe::{FullFactorial, Lhs, LhsKind, Random};
+use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, Sobol};
 use linfa::traits::Fit;
 use linfa::{DatasetBase, Float};
 use ndarray::{Array1, Array2};
@@ -101,6 +101,25 @@ impl MixintContext {
         });
         MixintSampling {
             method: rand,
+            xtypes: Some(xtypes.clone()),
+            output_in_folded_space: self.work_in_folded_space,
+            level_mapping: LevelMapping::EqualSlices,
+            phantom: PhantomData,
+        }
+    }
+
+    /// Create a mixed integer sampling from a scrambled Sobol' sequence
+    pub fn create_sobol_sampling<F: Float>(
+        &self,
+        seed: Option<u64>,
+    ) -> MixintSampling<F, Sobol<F, Xoshiro256Plus>> {
+        let xtypes = self.xtypes.as_ref().expect("xtypes required for sampling");
+        let sobol = seed.map_or(Sobol::new(&as_continuous_limits(xtypes)), |seed| {
+            let rng = Xoshiro256Plus::seed_from_u64(seed);
+            Sobol::new(&as_continuous_limits(xtypes)).with_rng(rng)
+        });
+        MixintSampling {
+            method: sobol,
             xtypes: Some(xtypes.clone()),
             output_in_folded_space: self.work_in_folded_space,
             level_mapping: LevelMapping::EqualSlices,

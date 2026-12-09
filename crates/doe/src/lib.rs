@@ -10,7 +10,7 @@ of each `nx` components of the samples `x`.
 
 Example:
 ```
-use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, SamplingMethod};
+use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, SamplingMethod, Sobol};
 use ndarray::{arr2};
 use ndarray_rand::rand::SeedableRng;
 use rand_xoshiro::Xoshiro256Plus;
@@ -23,12 +23,15 @@ let samples = Lhs::new(&xlimits).kind(LhsKind::Centered).sample(5);
 let samples = FullFactorial::new(&xlimits).sample(5);
 // or else randomly with random generator for reproducibility
 let samples = Random::new(&xlimits).with_rng(Xoshiro256Plus::seed_from_u64(42)).sample(5);
+// or else with a scrambled Sobol' sequence, preferably with a power of 2 number of samples
+let samples = Sobol::new(&xlimits).with_rng(Xoshiro256Plus::seed_from_u64(42)).sample(8);
 ```
 
-This library contains three kinds of sampling methods:
+This library contains four kinds of sampling methods:
 * [Latin Hypercube Sampling](crate::lhs::Lhs),
 * [Full Factorial Sampling](crate::full_factorial::FullFactorial),
-* [Random Sampling](crate::random::Random)
+* [Random Sampling](crate::random::Random),
+* [Sobol' Sampling](crate::sobol::Sobol), a scrambled low-discrepancy sequence
 
 */
 #![warn(missing_docs)]
@@ -36,10 +39,13 @@ This library contains three kinds of sampling methods:
 mod full_factorial;
 mod lhs;
 mod random;
+mod sobol;
+mod sobol_direction_numbers;
 mod traits;
 mod utils;
 
 pub use full_factorial::*;
 pub use lhs::*;
 pub use random::*;
+pub use sobol::*;
 pub use traits::*;
