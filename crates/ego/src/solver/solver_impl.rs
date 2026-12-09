@@ -296,9 +296,8 @@ where
         let init = new_state.get_iter() == 0;
 
         // Thompson Sampling trust regions: updated from the progress of their best points
-        if let Some(ts) = self.config.infill_criterion.thompson_sampling()
-            && ts.uses_trust_region()
-        {
+        let n_ts_regions = self.config.ts_trust_regions();
+        if n_ts_regions > 0 {
             let merits = super::thompson::merits(
                 &y_data.view(),
                 &c_data.view(),
@@ -307,7 +306,7 @@ where
             );
             super::thompson::update_regions(
                 &mut new_state.ts_regions,
-                ts.n_trust_regions(),
+                n_ts_regions,
                 &super::thompson::unit_coordinates(&self.xlimits, &x_data.view()),
                 &merits,
                 self.config.batch_size(),

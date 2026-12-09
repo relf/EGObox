@@ -12,10 +12,10 @@ const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 /// Thompson Sampling (TS) infill strategy, exact on a discrete candidate set.
 ///
 /// At each iteration, `Egor` draws joint samples of the objective surrogate posterior on
-/// a candidate set (a LHS of the domain completed with points around the current best point,
-/// see [`ThompsonSampling::candidates`], or points of a trust region around the best point,
-/// see [`ThompsonSampling::trust_regions`]), the minimizer of each sample being a candidate
-/// point. The posterior covariance of the candidate set is factorized once per iteration,
+/// a candidate set (points of a trust region around the best point by default, see
+/// [`ThompsonSampling::trust_regions`], or a LHS of the domain completed with points around the
+/// current best point, see [`ThompsonSampling::candidates`]), the minimizer of each sample
+/// being a candidate point. The posterior covariance of the candidate set is factorized once per iteration,
 /// samples are drawn from the optimizer random generator, so that runs are reproducible given
 /// a seed and consistent with hot start. Several samples are drawn per iteration
 /// (see [`ThompsonSampling::draws`]) without replacement: each sample minimizer is taken among
@@ -58,7 +58,7 @@ pub struct ThompsonSampling {
     draws: Option<usize>,
     candidates: Option<usize>,
     #[serde(default)]
-    trust_regions: usize,
+    trust_regions: Option<usize>,
 }
 
 /// Thompson Sampling infill strategy with default settings
@@ -66,7 +66,7 @@ pub const TS: ThompsonSampling = ThompsonSampling {
     batch: None,
     draws: None,
     candidates: None,
-    trust_regions: 0,
+    trust_regions: None,
 };
 
 /// Default minimum number of Thompson samples per iteration
@@ -97,21 +97,25 @@ impl ThompsonSampling {
         self
     }
 
-    /// Sets the number of global candidate points the samples are drawn on,
-    /// `min(100 * nx, 1000)` by default: a LHS of the domain, completed with 20% of points
-    /// around the current best point, or the points of each trust region (see
-    /// [`ThompsonSampling::trust_regions`]). The posterior covariance of these points is computed
+    /// Sets the number of candidate points the samples are drawn on, `min(100 * nx, 1000)` by
+    /// default: the points of each trust region (see [`ThompsonSampling::trust_regions`]), or a
+    /// LHS of the domain completed with 20% of points around the current best point. The posterior covariance of these points is computed
     /// and factorized at each iteration (cubic cost).
     pub fn candidates(mut self, n: usize) -> Self {
         self.candidates = Some(n);
         self
     }
 
-    /// Sets the number of trust regions the candidates are drawn in (default 0: global
-    /// candidates), as TuRBO and SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021),
-    /// recommended in high dimension where global candidates are too sparse to be useful.
-    /// One region follows the best point; several regions (TuRBO-m) follow distinct points,
-    /// so that a region stuck in a basin does not hold the whole search.
+    /// Sets the number of trust regions the candidates are drawn in, as TuRBO and SCBO do
+    /// (Eriksson et al., 2019; Eriksson and Poloczek, 2021). By default one region with continuous
+    /// variables and a single objective, global candidates (0 regions) otherwise: discrete
+    /// variables (a region holds few discrete points, a batch may not be filled in low
+    /// dimension), hierarchical design space or several objectives (not supported). One region
+    /// follows the best point: it is better than global candidates, which get too sparse with
+    /// the dimension, on low dimensional problems as well.
+    /// Several regions (TuRBO-m) follow distinct points, so that a region stuck in a basin
+    /// does not hold the whole search, at the cost of fewer points per region (best with large
+    /// batches, see [`ThompsonSampling::batch`]). 0 sets global candidates.
     ///
     /// A region is a box centred on its best point, of side `length` (relative to the domain
     /// ranges, 0.8 initially) along each variable, stretched along the variables the objective
@@ -139,18 +143,13 @@ impl ThompsonSampling {
     /// of the candidates of each region). Not supported with a hierarchical design space nor
     /// with several objectives (ParEGO).
     pub fn trust_regions(mut self, n: usize) -> Self {
-        self.trust_regions = n;
+        self.trust_regions = Some(n);
         self
     }
 
-    /// Number of trust regions of candidates, 0 when candidates are global
-    pub(crate) fn n_trust_regions(&self) -> usize {
+    /// Number of trust regions of candidates when set (see [`ThompsonSampling::trust_regions`])
+    pub(crate) fn trust_regions_setting(&self) -> Option<usize> {
         self.trust_regions
-    }
-
-    /// Whether candidates are drawn in trust regions
-    pub(crate) fn uses_trust_region(&self) -> bool {
-        self.trust_regions > 0
     }
 
     /// Number of points evaluated per iteration

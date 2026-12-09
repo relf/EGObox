@@ -330,7 +330,8 @@ where
         let n_candidates = ts.n_candidates(self.xlimits.nrows());
         let n_draws = ts.n_draws();
         // Candidate sets: one per trust region, or the global one
-        let candidate_sets: Vec<Array2<f64>> = if ts.uses_trust_region() {
+        let n_regions = self.config.ts_trust_regions();
+        let candidate_sets: Vec<Array2<f64>> = if n_regions > 0 {
             // no regions in the state (ask-and-tell): the initial ones
             let mut initial = vec![];
             let regions = if inputs.ts_regions.is_empty() {
@@ -341,13 +342,7 @@ where
                     inputs.cstr_tol,
                 );
                 let units = thompson::unit_coordinates(&self.xlimits, &inputs.x_data);
-                thompson::update_regions(
-                    &mut initial,
-                    ts.n_trust_regions(),
-                    &units,
-                    &merits,
-                    ts.batch_size(),
-                );
+                thompson::update_regions(&mut initial, n_regions, &units, &merits, ts.batch_size());
                 &initial[..]
             } else {
                 inputs.ts_regions

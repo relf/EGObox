@@ -570,12 +570,12 @@ impl ValidEgorConfig {
         } else if self.runtime_flags.use_gp_var_portfolio {
             Some("GP variance portfolio".to_string())
         } else if let Some(ts) = self.infill_criterion.thompson_sampling()
-            && ts.uses_trust_region()
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
             && self.design_space.is_some()
         {
             Some("trust region with a hierarchical design space".to_string())
         } else if let Some(ts) = self.infill_criterion.thompson_sampling()
-            && ts.uses_trust_region()
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
             && self.n_obj > 1
         {
             Some("trust region with several objectives".to_string())
@@ -619,6 +619,23 @@ impl ValidEgorConfig {
         match self.infill_criterion.thompson_sampling() {
             Some(ts) => ts.batch_size(),
             None => self.qei_config.batch,
+        }
+    }
+
+    /// Number of trust regions of the Thompson Sampling candidates, 0 for global candidates
+    /// (and without Thompson Sampling): the set one, by default one with continuous variables
+    /// and a single objective (see [`crate::criteria::ThompsonSampling::trust_regions`])
+    pub(crate) fn ts_trust_regions(&self) -> usize {
+        match self.infill_criterion.thompson_sampling() {
+            Some(ts) => {
+                ts.trust_regions_setting()
+                    .unwrap_or(if self.discrete() || self.n_obj > 1 {
+                        0
+                    } else {
+                        1
+                    })
+            }
+            None => 0,
         }
     }
 
@@ -1314,6 +1331,34 @@ mod tests {
     /// Configuration checked for one input within [0, 25]
     fn checked(config: EgorConfig) -> Result<ValidEgorConfig> {
         config.xtypes(&to_xtypes(&array![[0.0, 25.0]])).check()
+    }
+
+    #[test]
+    fn test_ts_trust_regions_default() {
+        let ts = || EgorConfig::default().infill_strategy(InfillStrategy::TS);
+        let regions = |config: EgorConfig, xtypes: &[XType]| {
+            config.xtypes(xtypes).check().unwrap().ts_trust_regions()
+        };
+        let float = [XType::Float(0., 25.)];
+        let int = [XType::Int(0, 25)];
+        // one region with continuous variables and a single objective
+        assert_eq!(regions(ts(), &float), 1);
+        // global candidates with discrete variables or several objectives
+        assert_eq!(regions(ts(), &int), 0);
+        let parego = ts()
+            .n_obj(2)
+            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo));
+        assert_eq!(regions(parego, &float), 0);
+        // the set number otherwise
+        let set = |m| {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_regions(m),
+            ))
+        };
+        assert_eq!(regions(set(0), &float), 0);
+        assert_eq!(regions(set(3), &int), 3);
+        // no Thompson Sampling
+        assert_eq!(regions(EgorConfig::default(), &float), 0);
     }
 
     #[test]
