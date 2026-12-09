@@ -15,7 +15,7 @@ default = []
 blas = ["egobox-gp/blas", "egobox-moe/blas"]
 
 [dependencies]
-basin = { workspace = true, features = ["serde"] }
+basin = { workspace = true, features = ["serde", "checkpoint-postcard"] }
 egobox-doe = { version = "0.35.2", path = "../doe", features = [
     "serializable",
 ] }

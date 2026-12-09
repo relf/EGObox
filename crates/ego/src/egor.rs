@@ -1232,10 +1232,10 @@ mod tests {
                 .outdir(outdir.path())
                 .seed(42)
         });
-        let checkpoint: basin::ExactCheckpoint<
+        let checkpoint: basin::Checkpoint<
             crate::EgorSolver<GpMixtureParams<f64>>,
             crate::executor::BasinState,
-        > = basin::read_exact_checkpoint(outdir.file(crate::CHECKPOINT_FILE)).unwrap();
+        > = basin::read_checkpoint(outdir.file(crate::CHECKPOINT_FILE)).unwrap();
         let config = &checkpoint.solver().config;
         assert_eq!(config.gp.theta_optimizer, crate::ThetaOptimizer::Lbfgsb);
         let found = saved_theta_optimizers(&outdir);

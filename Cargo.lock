@@ -132,9 +132,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "basin"
-version = "3.5.0"
+version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0ea8cc5224c7a53c4086c95846765d5dd433da8e9f49dda2dfecccb051ceb1e"
+checksum = "ea574f22238bd1ff7e5fd678a47e920b6a94f5cc99d5b8a006fa2707d3cff7b8"
 dependencies = [
  "nalgebra 0.32.6",
  "nalgebra 0.33.3",
