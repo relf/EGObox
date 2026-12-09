@@ -101,17 +101,21 @@
   is a power of 2. `egobox-moe`: `MixintContext::create_sobol_sampling`. Python: `Sampling.SOBOL` method of
   `sampling()`, for continuous, mixed-integer and hierarchical design spaces
   by @relf in <https://github.com/relf/EGObox/pull/622>
-* Thompson Sampling: `ThompsonSampling::trust_region(true)` draws the candidates in a trust region around the best
-  point, as TuRBO and SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021), for high dimension where global
-  candidates are too sparse: a box of side 0.8 (relative to the domain ranges) stretched along the variables of large
-  GP lengthscales, each candidate replacing about 20 components of the best point with the ones of a scrambled Sobol'
-  point of the box. The side is halved after `ceil(max(4, nx) / batch)` iterations without improving the best point,
-  doubled after 3 improvements (up to 1.6), restarted below `0.5^7`. Its state, `EgorState::ts_region`
-  (`TsRegionState`), is resumed by hot start. Not supported with hierarchical design spaces nor several objectives.
-  Default TS is unchanged
+* Thompson Sampling: `ThompsonSampling::trust_regions(m)` draws the candidates in `m` trust regions, as TuRBO and
+  SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021), for high dimension where global candidates are too
+  sparse. Each region is a box of side 0.8 (relative to the domain ranges) around its best point, stretched along
+  the variables of large GP lengthscales, each candidate replacing about 20 components of that point with the ones of
+  a scrambled Sobol' point of the box. The side is halved after `ceil(max(4, nx) / batch)` iterations without
+  improving the region's best point, doubled after 3 improvements (up to 1.6), restarted below `0.5^7`. Several
+  regions (TuRBO-m) start at distinct good points; each posterior sample selects the best candidate over the
+  regions. Their state, `EgorState::ts_regions` (`TsRegionState`), is resumed by hot start. Not supported with
+  hierarchical design spaces nor several objectives. Default TS is unchanged
   by @relf
-* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust region (`EgorState::ts_region`) no longer
-  load
+* Thompson Sampling: the posterior distributions of the surrogates on the candidates are computed in parallel
+  (MOPTA08, 124D with 68 constraints: 5× faster iterations)
+  by @relf
+* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
+  longer load
   by @relf
 
 ## Version 1.2.0 - 01/12/2026

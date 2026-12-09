@@ -1340,7 +1340,7 @@ mod tests {
         // trust region: neither hierarchical design spaces nor several objectives
         let trust_region = || {
             EgorConfig::default().infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().trust_region(true),
+                crate::criteria::ThompsonSampling::default().trust_regions(3),
             ))
         };
         let ts_error = |res: Result<_>| matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("trust region"));

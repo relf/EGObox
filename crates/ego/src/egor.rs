@@ -1006,14 +1006,15 @@ mod tests {
         assert_eq!(full.x_doe, resumed.x_doe);
     }
 
-    fn run_xsinx_ts_region(
+    fn run_xsinx_ts_regions(
+        n_regions: usize,
         max_iters: usize,
         hot_start: crate::HotStartMode,
         outdir: &str,
     ) -> OptimResult<f64> {
         run_xsinx(|cfg| {
             cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().trust_region(true),
+                crate::criteria::ThompsonSampling::default().trust_regions(n_regions),
             ))
             .configure_qei(|qei| qei.batch(2))
             .doe(&array![[0.], [7.], [25.]])
@@ -1026,45 +1027,82 @@ mod tests {
 
     #[test]
     fn test_xsinx_ts_trust_region() {
-        // reproducible, the region being updated from the progress of the best point
+        // reproducible, the region being updated from the progress of its best point
         let outdir = TestDir::new("xsinx_ts_trust_region");
-        let run = || run_xsinx_ts_region(8, crate::HotStartMode::Disabled, outdir.path());
+        let run = || run_xsinx_ts_regions(1, 8, crate::HotStartMode::Disabled, outdir.path());
         let (res1, res2) = (run(), run());
         assert_eq!(res1.x_doe, res2.x_doe);
         assert_eq!(res1.x_doe.nrows(), 3 + 8 * 2);
-        let region = &res1.state.ts_region;
+        assert_eq!(res1.state.ts_regions.len(), 1);
+        let region = &res1.state.ts_regions[0];
         assert!(region.best.is_some());
         assert!(region.successes + region.failures > 0 || region.length != 0.8);
-        assert_eq!(res1.state.ts_region, res2.state.ts_region);
+        assert_eq!(region.evaluated, res1.x_doe.nrows() - 2);
+        assert_eq!(res1.state.ts_regions, res2.state.ts_regions);
+    }
+
+    #[test]
+    fn test_xsinx_ts_trust_regions() {
+        // several regions: reproducible, centred on distinct points
+        let outdir = TestDir::new("xsinx_ts_trust_regions");
+        let run = || run_xsinx_ts_regions(3, 8, crate::HotStartMode::Disabled, outdir.path());
+        let (res1, res2) = (run(), run());
+        assert_eq!(res1.x_doe, res2.x_doe);
+        assert_eq!(res1.x_doe.nrows(), 3 + 8 * 2);
+        let regions = &res1.state.ts_regions;
+        assert_eq!(regions.len(), 3);
+        let mut centers: Vec<usize> = regions.iter().map(|r| r.center).collect();
+        centers.sort();
+        centers.dedup();
+        assert_eq!(centers.len(), 3);
+        assert_eq!(res1.state.ts_regions, res2.state.ts_regions);
+        // the best point is the centre of a region
+        let best = res1
+            .x_doe
+            .rows()
+            .into_iter()
+            .position(|x| x == res1.x_opt)
+            .unwrap();
+        assert!(regions.iter().any(|r| r.center == best));
     }
 
     #[test]
     fn test_xsinx_ts_trust_region_hot_start() {
-        // the trust region is saved in checkpoints: a resumed run gives the same points
-        // and the same region as an uninterrupted one
+        // the trust regions are saved in checkpoints: a resumed run gives the same points
+        // and the same regions as an uninterrupted one
         let outdir = TestDir::new("xsinx_ts_trust_region_hot_start");
-        let full = run_xsinx_ts_region(6, crate::HotStartMode::Disabled, outdir.path());
-        let _ = run_xsinx_ts_region(3, crate::HotStartMode::Enabled, outdir.path());
-        let resumed = run_xsinx_ts_region(3, crate::HotStartMode::ExtendedIters(3), outdir.path());
+        let run =
+            |max_iters, hot_start| run_xsinx_ts_regions(2, max_iters, hot_start, outdir.path());
+        let full = run(6, crate::HotStartMode::Disabled);
+        let _ = run(3, crate::HotStartMode::Enabled);
+        let resumed = run(3, crate::HotStartMode::ExtendedIters(3));
         assert_eq!(resumed.state.iter, 6);
         assert_eq!(full.x_doe, resumed.x_doe);
-        assert_eq!(full.state.ts_region, resumed.state.ts_region);
+        assert_eq!(full.state.ts_regions, resumed.state.ts_regions);
     }
 
-    #[test]
-    fn test_egor_g24_ts_trust_region() {
-        let res = run_g24(f_g24, |config| {
+    fn run_g24_ts_regions(n_regions: usize) -> OptimResult<f64> {
+        run_g24(f_g24, |config| {
             config
                 .infill_criterion(Box::new(
-                    crate::criteria::ThompsonSampling::default().trust_region(true),
+                    crate::criteria::ThompsonSampling::default().trust_regions(n_regions),
                 ))
                 .n_cstr(2)
                 .doe(&g24_doe(5, 0))
                 .max_iters(30)
                 .cstr_tol(array![2e-3, 1e-3])
                 .seed(42)
-        });
-        assert_g24_x_opt(&res, 5e-2);
+        })
+    }
+
+    #[test]
+    fn test_egor_g24_ts_trust_region() {
+        assert_g24_x_opt(&run_g24_ts_regions(1), 5e-2);
+    }
+
+    #[test]
+    fn test_egor_g24_ts_trust_regions() {
+        assert_g24_x_opt(&run_g24_ts_regions(3), 5e-2);
     }
 
     #[test]

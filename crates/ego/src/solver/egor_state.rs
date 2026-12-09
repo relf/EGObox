@@ -168,10 +168,10 @@ impl<F: Float> std::fmt::Debug for SurrogateState<F> {
     }
 }
 
-/// Trust region of Thompson Sampling candidates (see
-/// [`ThompsonSampling::trust_region`](crate::criteria::ThompsonSampling::trust_region)),
+/// A trust region of Thompson Sampling candidates (see
+/// [`ThompsonSampling::trust_regions`](crate::criteria::ThompsonSampling::trust_regions)),
 /// following TuRBO (Eriksson et al., 2019): the region grows after successive improvements of
-/// the best point and shrinks after successive failures to improve it.
+/// its best point and shrinks after successive failures to improve it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TsRegionState {
@@ -183,9 +183,13 @@ pub struct TsRegionState {
     pub failures: usize,
     /// Number of restarts of the region after shrinking below its minimal length
     pub restarts: usize,
-    /// Merit of the best point at the last update: `(0, objective)` when feasible,
-    /// `(1, total constraint violation)` otherwise, lower being better
+    /// Merit of the best point of the region at the last update: `(0, objective)` when
+    /// feasible, `(1, total constraint violation)` otherwise, lower being better
     pub best: Option<(u8, f64)>,
+    /// Index of the best point of the region in the evaluated points, its centre
+    pub center: usize,
+    /// Number of evaluated points at the last update: the next ones are new to the region
+    pub evaluated: usize,
 }
 
 impl Default for TsRegionState {
@@ -196,6 +200,8 @@ impl Default for TsRegionState {
             failures: 0,
             restarts: 0,
             best: None,
+            center: 0,
+            evaluated: 0,
         }
     }
 }
@@ -261,7 +267,7 @@ pub struct CoegoState {
 /// - [`SurrogateState`]: GP surrogate model state
 /// - [`TregoState`]: TREGO algorithm variant state
 /// - [`CoegoState`]: CoEGO algorithm variant state
-/// - [`TsRegionState`]: trust region of Thompson Sampling candidates
+/// - [`TsRegionState`]: trust regions of Thompson Sampling candidates
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EgorState<F: Float> {
     // -------------------------------------------------------------------------
@@ -317,8 +323,8 @@ pub struct EgorState<F: Float> {
     /// CoEGO algorithm state (cooperative optimization)
     pub coego: CoegoState,
 
-    /// Trust region of Thompson Sampling candidates
-    pub ts_region: TsRegionState,
+    /// Trust regions of Thompson Sampling candidates
+    pub ts_regions: Vec<TsRegionState>,
 
     // -------------------------------------------------------------------------
     // Persistence and RNG
@@ -624,7 +630,7 @@ impl<F: Float> EgorState<F> {
             surrogate: SurrogateState::default(),
             trego: TregoState::default(),
             coego: CoegoState::default(),
-            ts_region: TsRegionState::default(),
+            ts_regions: vec![],
 
             rng: Some(Xoshiro256Plus::from_entropy()),
         }

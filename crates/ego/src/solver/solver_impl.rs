@@ -142,8 +142,8 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
             feasibility,
             fcstrs: &fcstrs,
             fcstr_specs,
-            // no state kept: initial trust region of TS candidates
-            ts_region_length: None,
+            // no state kept: initial trust regions of TS candidates
+            ts_regions: &[],
         };
         let candidates = self
             .select_candidates(&inputs, &mut surrogates, &mut rng)
@@ -295,24 +295,25 @@ where
         }
         let init = new_state.get_iter() == 0;
 
-        // Thompson Sampling trust region: updated from the progress of the best point
+        // Thompson Sampling trust regions: updated from the progress of their best points
         if let Some(ts) = self.config.infill_criterion.thompson_sampling()
             && ts.uses_trust_region()
-            && let Some(best_index) = state.surrogate.best_index
         {
-            let merit = super::thompson::merit(
-                y_data.row(best_index),
-                c_data.row(best_index),
+            let merits = super::thompson::merits(
+                &y_data.view(),
+                &c_data.view(),
                 self.config.n_obj(),
                 &state.doe.cstr_tol,
             );
-            super::thompson::update_region(
-                &mut new_state.ts_region,
-                merit,
-                self.xlimits.nrows(),
+            super::thompson::update_regions(
+                &mut new_state.ts_regions,
+                ts.n_trust_regions(),
+                &super::thompson::unit_coordinates(&self.xlimits, &x_data.view()),
+                &merits,
                 self.config.qei_config.batch,
             );
         }
+        let ts_regions = new_state.ts_regions.clone();
 
         let n_obj = self.config.n_obj();
         // Multi-objective (ParEGO): weight vectors tried in a random order, a distinct one at each try
@@ -363,7 +364,7 @@ where
             let inputs = SelectionInputs {
                 init,
                 recluster,
-                ts_region_length: Some(new_state.ts_region.length),
+                ts_regions: &ts_regions,
                 ..SelectionInputs::from_state(
                     &state,
                     (x_data.view(), y_train.view(), c_data.view()),
