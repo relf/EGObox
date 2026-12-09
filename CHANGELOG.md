@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* Upgrade `basin` to 4.1. **Compatibility**: `Egor` hot start checkpoints saved before no longer load (checkpoint
+  format and basin version change). GP model files are unchanged
+  by @relf in <https://github.com/relf/EGObox/pull/624>
 * Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
   absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
   `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of

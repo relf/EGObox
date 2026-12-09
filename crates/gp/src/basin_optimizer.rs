@@ -6,10 +6,11 @@
 use crate::Cancellation;
 use basin::{
     BoxBounds, Cobyla, ConstraintDescription, ConstraintJacobian, ConstraintSet,
-    ConstraintSolveError, ConvergenceTest, CostFunction, DenseMatrix, FirstOrderState, Gradient,
-    LineSearch, LineSearchBounds, LineSearchResult, MoreThuente, NoLinearConstraints,
-    NoNonlinearBlock, NonlinearBlock, NonlinearBlocks, NonlinearInequalityValues,
-    SelectedFirstOrderState, SelectedState, Slsqp, State, Termination,
+    ConstraintSolveError, Convergence, ConvergenceCriterion, ConvergenceTest, CostFunction,
+    DenseMatrix, FirstOrderState, Gradient, LineSearch, LineSearchBounds, LineSearchContext,
+    LineSearchResult, MoreThuente, NoLinearConstraints, NoNonlinearBlock, NonlinearBlock,
+    NonlinearBlocks, NonlinearInequalityValues, SelectedFirstOrderState, SelectedState, Slsqp,
+    State, Termination, WithConvergenceCheck,
 };
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -57,36 +58,20 @@ where
         <MoreThuente<f64> as LineSearch<P, Vec<f64>, f64>>::reset(&mut self.inner)
     }
 
-    fn next(
+    fn search(
         &mut self,
-        problem: &mut basin::Problem<P>,
-        param: &Vec<f64>,
-        cost: f64,
-        gradient: &Vec<f64>,
-        direction: &Vec<f64>,
-    ) -> Result<f64, Self::Error> {
-        self.inner.next(problem, param, cost, gradient, direction)
-    }
-
-    fn next_with_bounds(
-        &mut self,
-        problem: &mut basin::Problem<P>,
-        param: &Vec<f64>,
-        cost: f64,
-        gradient: &Vec<f64>,
-        direction: &Vec<f64>,
-        bounds: LineSearchBounds<f64>,
+        context: &mut LineSearchContext<'_, P, Vec<f64>, f64>,
     ) -> Result<LineSearchResult<Vec<f64>, f64>, Self::Error> {
-        let largest = direction.iter().fold(0f64, |m, d| m.max(d.abs()));
-        let bounds = match self.max_step {
-            Some(max_step) if largest * bounds.max() > max_step => {
+        let largest = context.direction().iter().fold(0f64, |m, d| m.max(d.abs()));
+        match (self.max_step, context.bounds()) {
+            (Some(max_step), Some(bounds)) if largest * bounds.max() > max_step => {
                 let max = max_step / largest;
-                LineSearchBounds::new(bounds.initial().min(max), max)
+                let capped = LineSearchBounds::new(bounds.initial().min(max), max);
+                let inner = &mut self.inner;
+                context.with_restricted_bounds(capped, |context| inner.search(context))
             }
-            _ => bounds,
-        };
-        self.inner
-            .next_with_bounds(problem, param, cost, gradient, direction, bounds)
+            _ => self.inner.search(context),
+        }
     }
 }
 
@@ -345,8 +330,11 @@ fn cost_stop<S: State<Param = Vec<f64>, Float = f64>>(
     problem: &Problem<'_>,
     previous: &mut Option<f64>,
     state: &S,
-) -> Option<Termination> {
-    let current = state.cost();
+) -> Option<Convergence> {
+    let current = state
+        .current_record()
+        .and_then(|record| record.cost)
+        .unwrap_or(f64::NAN);
     if !current.is_finite() || !problem.feasible(state.param()) {
         // Objective progress cannot be compared across infeasible stages.
         *previous = None;
@@ -362,21 +350,21 @@ fn cost_stop<S: State<Param = Vec<f64>, Float = f64>>(
         let (ftol_abs, ftol_rel) = (problem.settings.ftol_abs, problem.settings.ftol_rel);
         let scale = (cost.abs() + current.abs()) / 2.;
         if ftol_abs > 0. && change < ftol_abs {
-            Some(Termination::upper_bound(
+            Some(Convergence::new(ConvergenceCriterion::upper_bound(
                 ConvergenceTest::AbsoluteCostChange,
                 change,
                 ftol_abs,
                 ftol_abs,
                 None,
-            ))
+            )))
         } else if ftol_rel > 0. && change < ftol_rel * scale {
-            Some(Termination::upper_bound(
+            Some(Convergence::new(ConvergenceCriterion::upper_bound(
                 ConvergenceTest::RelativeCostChange,
                 change,
                 ftol_rel * scale,
                 ftol_rel,
                 Some(scale),
-            ))
+            )))
         } else {
             None
         }
@@ -404,20 +392,15 @@ pub fn minimize(
     let xinit = problem.bounded(settings.xinit).into_owned();
     let outcome = match algorithm {
         Algorithm::Cobyla => {
-            let mut solver = Cobyla::new()
+            let solver = Cobyla::new()
                 .with_initial_radius(settings.initial_radius)
                 .with_final_radius(1e-6);
             let mut wrapped = basin::Problem::new(&problem);
             let mut control = controls(&settings.cancellation);
             let state = SelectedState::new(xinit);
-            let mut radius = None;
-            run(
-                &problem,
-                &mut wrapped,
-                &mut solver,
-                state,
-                &mut control,
-                |solver: &Cobyla<Vec<f64>>, _: &SelectedState<Vec<f64>>| {
+            run(&problem, &mut wrapped, solver, state, &mut control, || {
+                let mut radius = None;
+                move |solver: &Cobyla<Vec<f64>>, _: &SelectedState<Vec<f64>>| {
                     // Small improvements can precede exploration of a flat
                     // region. Compare completed radius stages, not individual
                     // steps; initialization only starts the first stage.
@@ -425,24 +408,19 @@ pub fn minimize(
                         return false;
                     };
                     radius.replace(rho).is_some_and(|previous| rho < previous)
-                },
-            )
+                }
+            })
         }
         Algorithm::Slsqp => {
             let mut wrapped = basin::Problem::new(&problem);
             // EGObox supplies objective-change tolerances. An additional native
             // absolute accuracy floor would stop small acquisition values early.
-            let mut solver = Slsqp::new().with_absolute_accuracy_tolerance(0.0);
+            let solver = Slsqp::new().with_absolute_accuracy_tolerance(0.0);
             let mut control = controls(&settings.cancellation);
             let state = SelectedFirstOrderState::new(xinit);
-            run(
-                &problem,
-                &mut wrapped,
-                &mut solver,
-                state,
-                &mut control,
-                |_, _| true,
-            )
+            run(&problem, &mut wrapped, solver, state, &mut control, || {
+                |_: &_, _: &_| true
+            })
         }
         Algorithm::Lbfgsb => {
             debug_assert_eq!(
@@ -452,22 +430,16 @@ pub fn minimize(
             let mut wrapped = basin::Problem::new(BoxOnly(&problem));
             // Projected gradient tolerance of scipy L-BFGS-B (pgtol), EGObox supplies
             // the objective-change tolerances
-            let mut solver =
-                basin::Lbfgsb::<Vec<f64>, f64, _>::with_line_search(CappedMoreThuente {
-                    inner: MoreThuente::new(),
-                    max_step: settings.max_step,
-                })
-                .with_absolute_projected_gradient_tolerance(1e-5);
+            let solver = basin::Lbfgsb::<Vec<f64>, f64, _>::with_line_search(CappedMoreThuente {
+                inner: MoreThuente::new(),
+                max_step: settings.max_step,
+            })
+            .with_absolute_projected_gradient_tolerance(1e-5);
             let mut control = controls(&settings.cancellation);
             let state = FirstOrderState::new(xinit);
-            run(
-                &problem,
-                &mut wrapped,
-                &mut solver,
-                state,
-                &mut control,
-                |_, _| true,
-            )
+            run(&problem, &mut wrapped, solver, state, &mut control, || {
+                |_: &_, _: &_| true
+            })
         }
     };
     log::debug!(
@@ -496,74 +468,45 @@ pub fn minimize(
     }
 }
 
-// The solver chooses when objective progress is meaningful to check. The
-// callback enforces the hard budget independently of convergence checks.
-fn run<P, S, So, Check>(
+// The solver chooses when objective progress is meaningful to check: `checkpoint`
+// (made fresh for each run) tells when to compare the objective with the previous
+// checked one. The callback enforces the hard budget independently of convergence checks.
+fn run<P, S, So, Make, Check>(
     problem: &Problem<'_>,
     wrapped: &mut basin::Problem<P>,
-    solver: &mut So,
+    solver: So,
     state: S,
     control: &mut basin::RunControl<S>,
-    checkpoint: Check,
+    mut checkpoint: Make,
 ) -> Result<(Vec<f64>, f64, Termination), SolveError>
 where
     S: State<Param = Vec<f64>, Float = f64> + basin::CountsMirror,
     So: basin::Solver<P, S, Error = SolveError>,
+    Make: FnMut() -> Check,
     Check: FnMut(&So, &S) -> bool,
 {
-    // An observer cannot stop a borrowed run. A solver adapter lets the native
-    // executor own counting and iteration while retaining local stop history.
-    struct WithTolerance<'a, 'b, So, Check> {
-        solver: &'a mut So,
-        problem: &'a Problem<'b>,
-        previous: Option<f64>,
-        checkpoint: Check,
-    }
-    impl<P, S, So, Check> basin::Solver<P, S> for WithTolerance<'_, '_, So, Check>
-    where
-        S: State<Param = Vec<f64>, Float = f64>,
-        So: basin::Solver<P, S, Error = SolveError>,
-        Check: FnMut(&So, &S) -> bool,
-    {
-        type Error = SolveError;
-        fn init(&mut self, p: &mut basin::Problem<P>, s: S) -> Result<S, Self::Error> {
-            self.solver.init(p, s)
+    // The native wrapper runs the solver's own checks first, then the objective
+    // tolerances, with a comparison history local to the run.
+    let mut solver = WithConvergenceCheck::new(solver, || {
+        let mut previous = None;
+        let mut checkpoint = checkpoint();
+        move |solver: &So, state: &S| {
+            if checkpoint(solver, state) {
+                cost_stop(problem, &mut previous, state)
+            } else {
+                None
+            }
         }
-        fn next_iter(
-            &mut self,
-            p: &mut basin::Problem<P>,
-            s: S,
-        ) -> Result<basin::SolverStep<S>, Self::Error> {
-            self.solver.next_iter(p, s)
-        }
-        fn reset_convergence(&mut self) {
-            self.previous = None;
-            self.solver.reset_convergence();
-        }
-        fn should_check_iterate_change(&self) -> bool {
-            self.solver.should_check_iterate_change()
-        }
-        fn check_convergence(&mut self, p: &basin::Problem<P>, s: &S) -> Option<Termination> {
-            self.solver.check_convergence(p, s).or_else(|| {
-                if (self.checkpoint)(self.solver, s) {
-                    cost_stop(self.problem, &mut self.previous, s)
-                } else {
-                    None
-                }
-            })
-        }
-    }
-    let mut adapter = WithTolerance {
-        solver,
-        problem,
-        previous: None,
-        checkpoint,
-    };
+    });
     let result =
-        basin::core::executor::run_loop_with_control(wrapped, state, &mut adapter, control)?;
+        basin::core::executor::run_loop_with_control(wrapped, state, &mut solver, control)?;
     Ok((
         result.state.param().clone(),
-        result.state.cost(),
+        result
+            .state
+            .current_record()
+            .and_then(|record| record.cost)
+            .unwrap_or(f64::INFINITY),
         result.report.termination,
     ))
 }
