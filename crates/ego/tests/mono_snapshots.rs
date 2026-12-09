@@ -5,6 +5,7 @@ mod common;
 use common::functions::*;
 use common::{SNAPSHOT_REL_TOL, check_snapshot_data};
 use egobox_doe::{Lhs, SamplingMethod};
+use egobox_ego::criteria::ThompsonSampling;
 use egobox_ego::{
     CoegoStatus, CorrelationSpec, Cstr, CstrSpec, EgorBuilder, EgorServiceBuilder,
     FailsafeStrategy, FeasibleInfillStrategy, HotStartMode, InfillOptimizer, InfillStrategy,
@@ -546,8 +547,7 @@ fn snapshot_xsinx_gp_var_portfolio() {
 fn snapshot_xsinx_ts() {
     let res = EgorBuilder::optimize(xsinx)
         .configure(|cfg| {
-            cfg.infill_strategy(InfillStrategy::TS)
-                .configure_qei(|qei| qei.batch(2))
+            cfg.infill_criterion(Box::new(ThompsonSampling::default().batch(2)))
                 .doe(&xsinx_doe5())
                 .max_iters(4)
                 .seed(42)

@@ -21,7 +21,8 @@ const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 /// (see [`ThompsonSampling::draws`]) without replacement: each sample minimizer is taken among
 /// the candidates not selected by a previous sample and not duplicating an evaluated point,
 /// so that a batch is full even when the posterior is concentrated. The points to evaluate
-/// (as many as the qEI batch size) are selected from these minimizers in draw order.
+/// (as many as the batch size, see [`ThompsonSampling::batch`]) are selected from these
+/// minimizers in draw order.
 ///
 /// Constraint surrogates are sampled as well (Scalable Constrained Bayesian Optimization rule):
 /// the candidate minimizes the objective sample among the points feasible for the constraint
@@ -47,10 +48,13 @@ const DEFAULT_GLOBAL_CANDIDATES_PER_DIM: usize = 100;
 /// ```no_run
 /// # use egobox_ego::{EgorConfig, criteria::ThompsonSampling};
 /// let config = EgorConfig::default()
-///     .infill_criterion(Box::new(ThompsonSampling::default().draws(20).candidates(500)));
+///     .infill_criterion(Box::new(
+///         ThompsonSampling::default().batch(4).draws(20).candidates(500),
+///     ));
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThompsonSampling {
+    batch: Option<usize>,
     draws: Option<usize>,
     candidates: Option<usize>,
     #[serde(default)]
@@ -59,6 +63,7 @@ pub struct ThompsonSampling {
 
 /// Thompson Sampling infill strategy with default settings
 pub const TS: ThompsonSampling = ThompsonSampling {
+    batch: None,
     draws: None,
     candidates: None,
     trust_regions: 0,
@@ -70,10 +75,20 @@ const DEFAULT_MIN_DRAWS: usize = 10;
 const DEFAULT_DRAWS_PER_POINT: usize = 4;
 
 impl ThompsonSampling {
-    /// Sets the number of posterior samples drawn per iteration, at least the qEI batch size,
-    /// `max(10, 4 * batch)` by default. The minimizer of each sample, among the candidates not
-    /// selected by a previous sample, is a candidate point, then the points to evaluate
-    /// (as many as the qEI batch size) are selected from these candidates in draw order:
+    /// Sets the number of points evaluated per iteration (default 1), selected from the
+    /// minimizers of the posterior samples (see [`ThompsonSampling::draws`]). Thompson Sampling
+    /// handles its batches itself: the qEI configuration ([`crate::EgorConfig::configure_qei`])
+    /// is not used, a qEI batch larger than 1 being refused with Thompson Sampling.
+    pub fn batch(mut self, q: usize) -> Self {
+        self.batch = Some(q);
+        self
+    }
+
+    /// Sets the number of posterior samples drawn per iteration, at least the batch size
+    /// (see [`ThompsonSampling::batch`]), `max(10, 4 * batch)` by default. The minimizer of each
+    /// sample, among the candidates not selected by a previous sample, is a candidate point,
+    /// then the points to evaluate (as many as the batch size) are selected from these
+    /// candidates in draw order:
     /// one per cluster of candidates first, then the next ones. The first sample is always
     /// selected, the extra samples diversify batches. Samples are cheap: the posterior
     /// covariance is factorized once per iteration.
@@ -138,10 +153,15 @@ impl ThompsonSampling {
         self.trust_regions > 0
     }
 
-    /// Number of samples drawn per iteration for a batch of `batch` points
-    pub(crate) fn n_draws(&self, batch: usize) -> usize {
+    /// Number of points evaluated per iteration
+    pub(crate) fn batch_size(&self) -> usize {
+        self.batch.unwrap_or(1).max(1)
+    }
+
+    /// Number of samples drawn per iteration
+    pub(crate) fn n_draws(&self) -> usize {
         self.draws
-            .unwrap_or((DEFAULT_DRAWS_PER_POINT * batch.max(1)).max(DEFAULT_MIN_DRAWS))
+            .unwrap_or((DEFAULT_DRAWS_PER_POINT * self.batch_size()).max(DEFAULT_MIN_DRAWS))
     }
 
     /// Number of global candidate points for `nx` input dimensions

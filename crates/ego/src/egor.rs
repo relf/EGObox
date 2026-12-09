@@ -894,11 +894,12 @@ mod tests {
 
     fn run_xsinx_ts(max_iters: usize, batch: usize) -> OptimResult<f64> {
         run_xsinx(|cfg| {
-            cfg.infill_strategy(InfillStrategy::TS)
-                .configure_qei(|qei| qei.batch(batch))
-                .doe(&array![[0.], [7.], [25.]])
-                .max_iters(max_iters)
-                .seed(42)
+            cfg.infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().batch(batch),
+            ))
+            .doe(&array![[0.], [7.], [25.]])
+            .max_iters(max_iters)
+            .seed(42)
         })
     }
 
@@ -1014,9 +1015,10 @@ mod tests {
     ) -> OptimResult<f64> {
         run_xsinx(|cfg| {
             cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().trust_regions(n_regions),
+                crate::criteria::ThompsonSampling::default()
+                    .trust_regions(n_regions)
+                    .batch(2),
             ))
-            .configure_qei(|qei| qei.batch(2))
             .doe(&array![[0.], [7.], [25.]])
             .max_iters(max_iters)
             .hot_start(hot_start)
@@ -1114,18 +1116,15 @@ mod tests {
         // even with as many draws as batch points
         let n_added = |ts_draws: Option<usize>| {
             run_xsinx(|cfg| {
-                let cfg = cfg
-                    .infill_strategy(InfillStrategy::TS)
-                    .configure_qei(|qei| qei.batch(3))
+                let ts = crate::criteria::ThompsonSampling::default().batch(3);
+                let ts = match ts_draws {
+                    Some(n) => ts.draws(n),
+                    None => ts,
+                };
+                cfg.infill_criterion(Box::new(ts))
                     .doe(&array![[0.], [7.], [25.]])
                     .max_iters(3)
-                    .seed(42);
-                match ts_draws {
-                    Some(n) => cfg.infill_criterion(Box::new(
-                        crate::criteria::ThompsonSampling::default().draws(n),
-                    )),
-                    None => cfg,
-                }
+                    .seed(42)
             })
             .x_doe
             .nrows()
@@ -1145,11 +1144,12 @@ mod tests {
         };
         let res = EgorBuilder::optimize(quadratic)
             .configure(|cfg| {
-                cfg.infill_strategy(InfillStrategy::TS)
-                    .configure_qei(|qei| qei.batch(4))
-                    .n_doe(10)
-                    .max_iters(2)
-                    .seed(42)
+                cfg.infill_criterion(Box::new(
+                    crate::criteria::ThompsonSampling::default().batch(4),
+                ))
+                .n_doe(10)
+                .max_iters(2)
+                .seed(42)
             })
             .min_within(&array![[-3.0, 3.0], [-3.0, 3.0]])
             .expect("Egor should be configured")
@@ -2105,8 +2105,9 @@ mod tests {
         let res = EgorBuilder::optimize(mixsinx)
             .configure(|config| {
                 config
-                    .infill_strategy(InfillStrategy::TS)
-                    .configure_qei(|qei| qei.batch(batch))
+                    .infill_criterion(Box::new(
+                        crate::criteria::ThompsonSampling::default().batch(batch),
+                    ))
                     .doe(&array![[0.], [7.], [25.]])
                     .max_iters(n_iters)
                     .seed(42)

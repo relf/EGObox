@@ -328,7 +328,7 @@ where
                 .unwrap_or(crate::DEFAULT_CSTR_TOL)
         };
         let n_candidates = ts.n_candidates(self.xlimits.nrows());
-        let n_draws = ts.n_draws(self.config.qei_config.batch);
+        let n_draws = ts.n_draws();
         // Candidate sets: one per trust region, or the global one
         let candidate_sets: Vec<Array2<f64>> = if ts.uses_trust_region() {
             // no regions in the state (ask-and-tell): the initial ones
@@ -346,7 +346,7 @@ where
                     ts.n_trust_regions(),
                     &units,
                     &merits,
-                    self.config.qei_config.batch,
+                    ts.batch_size(),
                 );
                 &initial[..]
             } else {
@@ -573,7 +573,7 @@ where
             // Sampled minima are not compared as it would favour the most optimistic sample.
             Portfolio::ThompsonSampling => (
                 (0..members.len()).map(|i| -(i as f64)).collect(),
-                self.config.qei_config.batch,
+                self.config.batch_size(),
                 Some(x_data),
             ),
             _ => (

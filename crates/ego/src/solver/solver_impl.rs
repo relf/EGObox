@@ -310,7 +310,7 @@ where
                 ts.n_trust_regions(),
                 &super::thompson::unit_coordinates(&self.xlimits, &x_data.view()),
                 &merits,
-                self.config.qei_config.batch,
+                self.config.batch_size(),
             );
         }
         let ts_regions = new_state.ts_regions.clone();
@@ -695,7 +695,7 @@ where
             // (iteration boundaries are not kept in the state)
             let n_prev_rows = y_data
                 .nrows()
-                .saturating_sub(n_iters * self.config.qei_config.batch)
+                .saturating_sub(n_iters * self.config.batch_size())
                 .max(1);
             let (hv_prev, hv_now) = crate::moo::hypervolume::hypervolume_progress(
                 y_data,
@@ -718,6 +718,6 @@ where
 
     /// Global index of the first point of iteration `iter` (`iter * batch`)
     pub(crate) fn point_index(&self, iter: u64) -> usize {
-        iter as usize * self.config.qei_config.batch
+        iter as usize * self.config.batch_size()
     }
 }

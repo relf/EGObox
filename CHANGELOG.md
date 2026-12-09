@@ -111,11 +111,19 @@
   regions. Their state, `EgorState::ts_regions` (`TsRegionState`), is resumed by hot start. Not supported with
   hierarchical design spaces nor several objectives. Default TS is unchanged
   by @relf
+* Thompson Sampling: `ThompsonSampling::batch(q)` sets the number of points per iteration (1 by default): TS handles
+  its batches itself, without the qEI configuration (Kriging believer virtual points, `optmod` periodic
+  hyperparameters optimization). Python `QEiConfig(batch=q)` sets it with `InfillStrategy.TS`, as before
+  by @relf
 * Thompson Sampling: the posterior distributions of the surrogates on the candidates are computed in parallel
   (MOPTA08, 124D with 68 constraints: 5× faster iterations)
   by @relf
 * **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
   longer load
+  by @relf
+* **Compatibility**: a qEI batch (`configure_qei(|qei| qei.batch(q))`, q > 1) with Thompson Sampling is refused, use
+  `infill_criterion(Box::new(ThompsonSampling::default().batch(q)))` (Python is unchanged). TS batches no longer
+  re-optimize hyperparameters every `optmod` points: the z-score trigger applies, as with a single point
   by @relf
 
 ## Version 1.2.0 - 01/12/2026
