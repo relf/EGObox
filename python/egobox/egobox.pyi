@@ -154,7 +154,7 @@ class Belfegor:
             The iteration budget, number of fun calls is "n_doe + batch * max_iters"
             (batch being moo_config.batch).
         run_info : RunInfo or dict, optional
-            Information about the run (fname, num) used for checkpoint file naming.
+            Information about the run (fname, num), given back in the returned status (`RunStatus.info`).
         outdir : str, optional
             Directory to write optimization history and used as search path for warm start doe
         warm_start : bool
@@ -828,10 +828,10 @@ class Egor:
             The iteration budget, number of fun calls is "n_doe + q_batch * max_iters".
             Not to be confused with `GpConfig(theta_max_eval=...)`, the likelihood evaluations budget.
         run_info : RunInfo or dict, optional
-            Information about the run to be passed to the optimizer with the following attributes:
+            Information about the run, given back in the returned status (`RunStatus.info`):
         
-            * fname (str): name of the function under optimization, used for checkpoint file naming
-            * num (int): number of the run, used for checkpoint file naming
+            * fname (str): name of the function under optimization
+            * num (int): number of the run (e.g. a replication number)
         outdir : str, optional
             Directory to write optimization history and used as search path for warm start doe
         warm_start : bool
@@ -2256,8 +2256,12 @@ class TregoConfig:
         rho(sigma) = alpha * sigma * sigma
     beta : float
         Trust region contraction factor in ]0., 1.[
+    
     sigma0 : float
-        Initial trust region radius.
+        Deprecated and ignored.
+    
+    The initial trust region radius is 0.5 * 0.2^(1/nx), the trust region covering
+    20% of the volume of the design space, as in the TREGO paper.
     """
     @property
     def n_global_local_steps(self) -> tuple[builtins.int, builtins.int]:
@@ -2302,16 +2306,13 @@ class TregoConfig:
         Trust region contraction factor
         """
     @property
-    def sigma0(self) -> builtins.float:
+    def sigma0(self) -> typing.Optional[builtins.float]:
         r"""
-        Initial trust region radius
+        Deprecated and ignored: the initial trust region radius is 0.5 * 0.2^(1/nx).
         """
     @sigma0.setter
-    def sigma0(self, value: builtins.float) -> None:
-        r"""
-        Initial trust region radius
-        """
-    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: builtins.float = 0.1) -> TregoConfig:
+    def sigma0(self, value: typing.Optional[builtins.float]) -> None: ...
+    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: typing.Optional[builtins.float] = None) -> TregoConfig:
         r"""
         Create a new TReGO configuration.
         
@@ -2325,8 +2326,12 @@ class TregoConfig:
             Threshold ratio for iteration acceptance (default: 1.0)
         beta : float, optional
             Trust region contraction factor (default: 0.9)
+        
+        Deprecated
+        ----------
         sigma0 : float, optional
-            Initial trust region radius (default: 0.1)
+            Ignored: the initial trust region radius is 0.5 * 0.2^(1/nx),
+            the trust region covering 20% of the design space volume.
         
         Returns
         -------
@@ -2529,7 +2534,8 @@ class InfillStrategy(enum.Enum):
     TS = ...
     r"""
     Thompson Sampling (TS), exact on a discrete candidate set: joint posterior samples of the
-    surrogates on a LHS of the domain completed with points around the best point, the minimizer
+    surrogates on points of a trust region around the best point (TuRBO/SCBO), or with discrete
+    variables on a LHS of the domain completed with points around the best point, the minimizer
     of each sample being a candidate (max(10, 4 * batch) samples per iteration).
     Constraint surrogates are sampled as well. Requires a single-cluster GP, no TREGO nor CoEGO.
     Better used with an initial DOE spread over the domain
@@ -2664,6 +2670,12 @@ class Sampling(enum.Enum):
     r"""
     Centered maximin LHS: centered samples with the minimal distance between samples maximized
     """
+    SOBOL = ...
+    r"""
+    Scrambled Sobol' sequence: low-discrepancy points, balanced when the number of
+    samples is a power of 2 (otherwise prefer a LHS), for up to 1111 dimensions,
+    an enumeration counting one dimension per level
+    """
 
 @typing.final
 class SparseMethod(enum.Enum):
@@ -2749,7 +2761,8 @@ def sampling(xspecs: typing.Sequence[XSpec] | typing.Sequence[typing.Sequence[bu
         number of samples
     method : Sampling, optional
         Sampling.LHS (default), FULL_FACTORIAL, RANDOM, LHS_CLASSIC, LHS_CENTERED,
-        LHS_MAXIMIN or LHS_CENTERED_MAXIMIN. Plain LHS is the optimized (ESE) LHS.
+        LHS_MAXIMIN, LHS_CENTERED_MAXIMIN or SOBOL. Plain LHS is the optimized (ESE) LHS.
+        SOBOL is a scrambled Sobol' sequence, best with a power of 2 n_samples.
     seed : int >= 0, optional
         random seed
     

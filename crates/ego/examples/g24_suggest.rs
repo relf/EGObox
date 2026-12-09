@@ -1,5 +1,5 @@
 use egobox_doe::{Lhs, SamplingMethod};
-use egobox_ego::{Cstr, EgorServiceFactory};
+use egobox_ego::EgorServiceFactory;
 use ndarray::{Array2, ArrayBase, ArrayView2, Axis, Data, Ix1, Zip, array, concatenate};
 
 // Objective
@@ -33,7 +33,7 @@ fn main() {
     let mut doe = Lhs::new(&xlimits).sample(3);
 
     // We use Egor optimizer as a service
-    let egor = EgorServiceFactory::<Cstr>::optimize()
+    let egor = EgorServiceFactory::optimize()
         .configure(|config| config.n_cstr(2).seed(42))
         .min_within(&xlimits)
         .expect("Egor configured");

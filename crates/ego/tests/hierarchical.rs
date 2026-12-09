@@ -276,7 +276,7 @@ fn test_service_suggests_valid_points() {
     let x_data = sampler.sample(20);
     let y_data = Array2::from_shape_fn((20, 1), |(i, _)| mlp_loss(&x_data.row(i).to_vec()));
 
-    let egor = EgorServiceFactory::<egobox_ego::Cstr>::optimize()
+    let egor = EgorServiceFactory::optimize()
         .configure(|config| config.seed(42))
         .min_within_design_space(&ds)
         .expect("Egor service configured");

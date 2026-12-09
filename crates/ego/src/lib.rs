@@ -464,19 +464,54 @@ mod signals;
 mod solver;
 mod types;
 
-pub use crate::egor::*;
-pub use crate::errors::*;
-pub use crate::moo::{EimAggregation, MooConfig, MooStrategy, ParetoResult};
-pub use crate::outputs::*;
-pub use crate::solver::*;
-pub use crate::types::*;
-pub use crate::utils::{
-    EGOBOX_LOG, EGOR_USE_GP_VAR_PORTFOLIO, HotStartMode, find_best_result_index,
-    find_compromise_index, find_pareto_front_indices, load_gp_models,
+// Optimizer builders and optimizers
+pub use crate::egor::{Egor, EgorBuilder, EgorFactory};
+pub use crate::solver::{
+    EgorServiceApi, EgorServiceBuilder, EgorServiceFactory, EgorSolver, to_xtypes,
 };
-pub use egobox_moe::{CorrelationSpec, DesignSpace, ParamTuning, RegressionSpec, ThetaOptimizer};
+// Configuration
+pub use crate::moo::{EimAggregation, MooConfig, MooStrategy};
+pub use crate::solver::{
+    CoegoStatus, EGO_DEFAULT_MAX_ITERS, EGO_DEFAULT_N_START, EGO_GP_OPTIM_MAX_EVAL,
+    EGO_GP_OPTIM_N_START, EgorConfig, GpConfig, QEiConfig, RuntimeFlags, ValidEgorConfig,
+};
+pub use crate::types::{
+    ConstraintStrategy, CstrSpec, FailsafeStrategy, FeasibleInfillStrategy, InfillOptimizer,
+    InfillStrategy, QEiStrategy, transform_constraints, transform_constraints_at,
+};
+pub use crate::utils::{EGOBOX_LOG, EGOR_USE_GP_VAR_PORTFOLIO, HotStartMode};
+// Iteration and activity strategies
+pub use crate::solver::{
+    ActivityStrategy, CooperativeActivity, FullActivity, IterationMode, IterationStrategy,
+    LocalStepConfig, StandardEgoStrategy, TregoStrategy, activity_strategy, iteration_strategy,
+};
+// Objective and constraint functions
+pub use crate::types::{Constraints, Cstr, CstrFn, InfillObjData, ObjFn, ObjFnResponse, UserFn};
+// Results, state and errors
+pub use crate::errors::{EgoError, Result};
+pub use crate::moo::ParetoResult;
+pub use crate::solver::{
+    CoegoState, DEFAULT_CSTR_TOL, DoeState, EgorState, GP_TRAINING_ERROR, OBJECTIVE_FUNCTION_ERROR,
+    PendingUpdate, SurrogateState, TerminationReason, TerminationStatus, TregoState, TsRegionState,
+};
+pub use crate::types::OptimResult;
+pub use crate::utils::{
+    find_best_result_index, find_compromise_index, find_pareto_front_indices, load_gp_models,
+};
+// Output files
+pub use crate::outputs::{
+    CHECKPOINT_FILE, CONFIG_FILE, DOE_FILE, DOE_INITIAL_FILE, EGOR_GP_FILENAME,
+    EGOR_INITIAL_GP_FILENAME, FAILED_POINTS_FILE, HISTORY_FILE, STATE_FILE_PREFIX,
+};
+// Surrogate models settings used by the configuration
+pub use egobox_moe::{
+    CorrelationSpec, DesignSpace, NbClusters, ParamTuning, Recombination, RegressionSpec,
+    SurrogateBuilder, ThetaOptimizer, ThetaTuning, XType,
+};
 
 mod moo;
 mod optimizers;
 mod outputs;
+#[cfg(test)]
+mod test_utils;
 mod utils;

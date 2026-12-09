@@ -110,6 +110,12 @@ pub trait IterationStrategy: Clone + Sync + Debug {
         Ok(())
     }
 
+    /// Whether the strategy may run local steps ([`IterationMode::Local`]), which are not
+    /// supported with several objectives nor with Thompson sampling. True unless overridden.
+    fn has_local_steps(&self) -> bool {
+        true
+    }
+
     /// How local steps (see [`IterationMode::Local`]) select candidate points.
     ///
     /// Default implementation uses the global surrogate models and the configured infill criterion.
@@ -148,6 +154,10 @@ impl IterationStrategy for StandardEgoStrategy {
 
     fn prepare(&self, _state: &mut EgorState<f64>, _xlimits: &Array2<f64>) -> IterationMode {
         IterationMode::Global
+    }
+
+    fn has_local_steps(&self) -> bool {
+        false
     }
 }
 
@@ -188,7 +198,6 @@ impl IterationStrategy for StandardEgoStrategy {
 /// - `d`: Trust region size bounds `(d_min, d_max)`
 /// - `alpha`: Threshold ratio for sufficient decrease: `rho(sigma) = alpha * sigma^2`
 /// - `beta`: Trust region contraction factor in `(0, 1)`
-/// - `sigma0`: Initial trust region radius (overridden by computed value in `init_state`)
 /// - `beta_uncertain`: Contraction factor after an uncertain failure (noisy case only),
 ///   in `[beta, 1)`, default `sqrt(beta)`
 /// - `beta_empty`: Contraction factor after an empty local phase (noisy case only),
@@ -196,6 +205,9 @@ impl IterationStrategy for StandardEgoStrategy {
 /// - `local_gp`: Train a local objective GP in local steps (default `false`)
 /// - `local_gp_min_points`: Minimal number of training points of the local GP (default 10)
 /// - `local_mean`: Minimize the objective posterior mean in local steps (default `false`)
+///
+/// The initial trust region radius is `0.5 * 0.2^(1/nx)`, the trust region covering 20% of
+/// the volume of the design space, as in the TREGO paper, which shows little sensitivity to it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TregoStrategy {
@@ -207,8 +219,6 @@ pub struct TregoStrategy {
     pub alpha: f64,
     /// Trust region contraction factor in (0, 1).
     pub beta: f64,
-    /// Initial trust region radius.
-    pub sigma0: f64,
     /// Trust region contraction factor after an uncertain failure (default `sqrt(beta)`).
     #[serde(default)]
     pub beta_uncertain: Option<f64>,
@@ -238,7 +248,6 @@ impl Default for TregoStrategy {
             d: (1e-6, 1.),
             alpha: 1.0,
             beta: 0.9,
-            sigma0: 1e-1,
             beta_uncertain: None,
             beta_empty: None,
             local_gp: false,
@@ -270,12 +279,6 @@ impl TregoStrategy {
     /// Sets the trust region contraction factor.
     pub fn beta(mut self, beta: f64) -> Self {
         self.beta = beta;
-        self
-    }
-
-    /// Sets the initial trust region radius.
-    pub fn sigma0(mut self, sigma0: f64) -> Self {
-        self.sigma0 = sigma0;
         self
     }
 

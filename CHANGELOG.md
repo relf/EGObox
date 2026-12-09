@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* Upgrade `basin` to 4.1. **Compatibility**: `Egor` hot start checkpoints saved before no longer load (checkpoint
+  format and basin version change). GP model files are unchanged
+  by @relf in <https://github.com/relf/EGObox/pull/624>
 * Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
   absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
   `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
@@ -54,6 +57,84 @@
 * `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
   criterion no longer depends on the solver module
   by @relf in <https://github.com/relf/EGObox/pull/611>
+* `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
+  (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
+  by @relf in <https://github.com/relf/EGObox/pull/612>
+* **Fixes**: `egobox-ego` `WB2Criterion(Some(s))` used a scale of 1 whatever `s` (the built-in WB2 and WB2S
+  strategies are not affected)
+  by @relf in <https://github.com/relf/EGObox/pull/613>
+* **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
+  probability of viability is null, and used the gradient of the viability prediction where it is clamped
+  by @relf in <https://github.com/relf/EGObox/pull/614>
+* **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
+  every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
+  points are proposed instead of rejected bound points until `SolverConverged`
+  by @relf in <https://github.com/relf/EGObox/pull/615>
+* **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
+  strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
+  training can be interrupted
+  by @relf in <https://github.com/relf/EGObox/pull/616>
+* **Fixes**: `egobox-ego` a `cstr_tol` longer than the number of constraints is rejected when `Egor` or `EgorService`
+  is built (it was rejected when the run started, and ignored by the service); `target(f64::NEG_INFINITY)` means no
+  target, as the default value, and is no longer rejected with several objectives
+  by @relf in <https://github.com/relf/EGObox/pull/617>
+* **Breaking changes**: `egobox-ego` 0.46.0 removes its dead public API: `RunInfo` and the `run_info` setters,
+  `EgorConfig::default_doe`, `no_outdir`, `runtime_flags` (use `configure_runtime_flags`), `GpConfig::no_kpls`
+  (use `kpls_dim(None)`), `EgoError::InvalidValue`, `LinfaError`, `LoadBinaryError` and `NoMorePointToAddError`,
+  `internal_cstr_mapping`, `transform_function_constraints` (use `transform_constraints_at(c, 0, specs)`) and the
+  `Default` of `MooStrategy`. `RuntimeFlags::use_state_recorder` is renamed `use_state_recording`.
+  `InternalCstrKind`, `n_internal_cstrs`, `function_cstr_affine_mapping` and `ProblemFunc` are internal.
+  `EgorServiceFactory` loses its unused constraint type parameter. The crate root re-exports items explicitly,
+  adding `NbClusters`, `Recombination` and `ThetaTuning`. No change in Python
+  by @relf in <https://github.com/relf/EGObox/pull/618>
+* **Breaking changes**: `egobox-ego` checkpoints no longer save state that was never read: `EgorState::prev_param`,
+  `prev_best_param`, `prev_cost`, `prev_best_cost`, `DoeState::lhs_optim` and `SurrogateState::infill_data` are
+  removed, and `EgorState::counts` (only `"cost_count"`) becomes `cost_count: u64` (`get_func_counts` removed).
+  `TregoStrategy::sigma0`, never used, is removed: the initial trust region radius is `0.5 * 0.2^(1/nx)` (20% of the
+  design space volume, as in the TREGO paper). **Deprecations**: Python `TregoConfig.sigma0` (argument, attribute,
+  `trego` dict key) is ignored, as it always was, and emits a `DeprecationWarning`
+  by @relf in <https://github.com/relf/EGObox/pull/619>
+* `egobox-ego` tests: test functions shared by the unit tests and by the integration tests, run helpers and
+  table-driven tests in the `egor.rs` test suite, per-test output directories, and `#[serial]` only where tests
+  share state
+  by @relf in <https://github.com/relf/EGObox/pull/620>
+* Sobol' sampling: `egobox-doe` provides `Sobol`, the start of a Sobol' sequence with the direction numbers of
+  Joe and Kuo (2008), for up to `SOBOL_MAX_DIM` (1111) dimensions, scrambled by default (linear matrix scramble and
+  random digital shift, drawn at each `sample` call from the random generator), balanced when the number of samples
+  is a power of 2. `egobox-moe`: `MixintContext::create_sobol_sampling`. Python: `Sampling.SOBOL` method of
+  `sampling()`, for continuous, mixed-integer and hierarchical design spaces
+  by @relf in <https://github.com/relf/EGObox/pull/622>
+* Thompson Sampling: `ThompsonSampling::trust_regions(m)` draws the candidates in `m` trust regions, as TuRBO and
+  SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021), for high dimension where global candidates are too
+  sparse. Each region is a box of side 0.8 (relative to the domain ranges) around its best point, stretched along
+  the variables of large GP lengthscales, each candidate replacing about 20 components of that point with the ones of
+  a scrambled Sobol' point of the box. The side is halved after `ceil(max(4, nx) / batch)` iterations without
+  improving the region's best point, doubled after 3 improvements (up to 1.6), restarted below `0.5^7`. Several
+  regions (TuRBO-m) start at distinct good points; each posterior sample selects the best candidate over the
+  regions. Their state, `EgorState::ts_regions` (`TsRegionState`), is resumed by hot start. Not supported with
+  hierarchical design spaces nor several objectives. **One region by default** with continuous variables and a single
+  objective (also Python `InfillStrategy.TS`): better than or equal to global candidates on all benchmark cases
+  (2D–10D, 30 seeds), `trust_regions(0)` sets global candidates, still the default with discrete variables
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* Thompson Sampling: `ThompsonSampling::batch(q)` sets the number of points per iteration (1 by default): TS handles
+  its batches itself, without the qEI configuration (Kriging believer virtual points, `optmod` periodic
+  hyperparameters optimization). Python `QEiConfig(batch=q)` sets it with `InfillStrategy.TS`, as before
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* Thompson Sampling: the posterior distributions of the surrogates on the candidates are computed in parallel
+  (MOPTA08, 124D with 68 constraints: 5× faster iterations), GP correlation matrices between many points being
+  computed by blocks of rows to bound their memory
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
+  longer load
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: `InfillStrategy::TS` (Python `InfillStrategy.TS`) draws its candidates in a trust region by
+  default with continuous variables: results differ from 1.2.0, `ThompsonSampling::default().trust_regions(0)` gives
+  the global candidates back
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: a qEI batch (`configure_qei(|qei| qei.batch(q))`, q > 1) with Thompson Sampling is refused, use
+  `infill_criterion(Box::new(ThompsonSampling::default().batch(q)))` (Python is unchanged). TS batches no longer
+  re-optimize hyperparameters every `optmod` points: the z-score trigger applies, as with a single point
+  by @relf in <https://github.com/relf/EGObox/pull/623>
 
 ## Version 1.2.0 - 01/12/2026
 

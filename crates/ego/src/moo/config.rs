@@ -6,14 +6,13 @@ use serde::{Deserialize, Serialize};
 ///
 /// When not set with [`MooConfig::strategy`], the strategy depends on the number of objectives:
 /// [`MooStrategy::Ehvi`] for 2 or 3 objectives, [`MooStrategy::ParEgo`] beyond.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MooStrategy {
     /// ParEGO (Knowles 2006): at each iteration, objectives normalized with their observed
     /// bounds are aggregated with an augmented Tchebycheff function using a weight vector
     /// randomly drawn from a simplex lattice, then the mono-objective EGO machinery is applied
     /// to that scalarized objective.
-    #[default]
     ParEgo,
     /// Expected Improvement Matrix (Zhan et al. 2017): one surrogate per objective, the
     /// expected improvements of each objective over each point of the current Pareto front
@@ -78,6 +77,29 @@ pub struct MooConfig {
     /// Optional hypervolume-based stop: (relative tolerance, number of iterations)
     #[serde(default)]
     pub(crate) hv_stop: Option<(f64, usize)>,
+}
+
+impl MooConfig {
+    /// Checks the multi-objective settings, returns the error message otherwise
+    pub(crate) fn check(&self) -> std::result::Result<(), String> {
+        if self.n_divisions == Some(0) {
+            return Err("MOO n_divisions should be at least 1".to_string());
+        }
+        if !self.rho.is_finite() || self.rho < 0. {
+            return Err(format!(
+                "MOO rho should be a finite non-negative value, got {}",
+                self.rho
+            ));
+        }
+        if let Some((tol, n_iters)) = self.hv_stop
+            && (!tol.is_finite() || tol < 0. || n_iters == 0)
+        {
+            return Err(format!(
+                "MOO hv_stop expects a finite non-negative tolerance and at least one iteration, got ({tol}, {n_iters})"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Default multi-objective strategy given the number of objectives

@@ -1,4 +1,5 @@
-//! Non-regression snapshot helpers shared by the snapshot test suites.
+//! Helpers shared by the integration tests: test functions (see [`functions`]) and the
+//! non-regression snapshot helpers of the snapshot test suites.
 //!
 //! Each scenario runs a seeded optimization and compares the resulting `[x_doe, y_doe]`
 //! against a `.npy` fixture stored in `tests/snapshots/<os>-<backend>/`.
@@ -15,6 +16,8 @@
 //! `EGOBOX_UPDATE_SNAPSHOTS=1 cargo test --release --test mono_snapshots --test moo_snapshots`.
 //! A fixture update has to be committed separately and explicitly reviewed.
 #![allow(dead_code)]
+
+pub mod functions;
 
 use ndarray::{Array2, Axis, concatenate};
 use ndarray_npy::{read_npy, write_npy};

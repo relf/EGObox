@@ -1,5 +1,5 @@
 use crate::domain;
-use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, SamplingMethod};
+use egobox_doe::{FullFactorial, Lhs, LhsKind, Random, SOBOL_MAX_DIM, SamplingMethod, Sobol};
 use egobox_moe::{HierarchicalSampling, MixintContext, as_continuous_limits};
 use ndarray::Array2;
 use ndarray_rand::rand::SeedableRng;
@@ -30,6 +30,10 @@ pub enum Sampling {
     LhsMaximin = 6,
     /// Centered maximin LHS: centered samples with the minimal distance between samples maximized
     LhsCenteredMaximin = 7,
+    /// Scrambled Sobol' sequence: low-discrepancy points, balanced when the number of
+    /// samples is a power of 2 (otherwise prefer a LHS), for up to 1111 dimensions,
+    /// an enumeration counting one dimension per level
+    Sobol = 8,
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for Sampling {
@@ -47,11 +51,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Sampling {
             Ok(5) => Ok(Self::LhsCentered),
             Ok(6) => Ok(Self::LhsMaximin),
             Ok(7) => Ok(Self::LhsCenteredMaximin),
+            Ok(8) => Ok(Self::Sobol),
             Ok(v) => Err(PyValueError::new_err(format!(
-                "sampling method integer value must be in [1, 7], got {v}"
+                "sampling method integer value must be in [1, 8], got {v}"
             ))),
             Err(_) => Err(PyTypeError::new_err(
-                "method must be a Sampling enum or an integer in [1, 7]",
+                "method must be a Sampling enum or an integer in [1, 8]",
             )),
         }
     }
@@ -69,7 +74,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Sampling {
 ///     number of samples
 /// method : Sampling, optional
 ///     Sampling.LHS (default), FULL_FACTORIAL, RANDOM, LHS_CLASSIC, LHS_CENTERED,
-///     LHS_MAXIMIN or LHS_CENTERED_MAXIMIN. Plain LHS is the optimized (ESE) LHS.
+///     LHS_MAXIMIN, LHS_CENTERED_MAXIMIN or SOBOL. Plain LHS is the optimized (ESE) LHS.
+///     SOBOL is a scrambled Sobol' sequence, best with a power of 2 n_samples.
 /// seed : int >= 0, optional
 ///     random seed
 ///
@@ -90,6 +96,16 @@ pub fn sampling<'py>(
     seed: Option<u64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let (xtypes, design_space) = domain::parse(py, xspecs)?;
+    let relaxed_dim = match &design_space {
+        Some(ds) => as_continuous_limits::<f64>(ds.xtypes()).nrows(),
+        None => as_continuous_limits::<f64>(&xtypes).nrows(),
+    };
+    if method == Sampling::Sobol && relaxed_dim > SOBOL_MAX_DIM {
+        return Err(PyValueError::new_err(format!(
+            "Sobol sampling is limited to {SOBOL_MAX_DIM} dimensions \
+             (an enumeration counting one dimension per level), got {relaxed_dim}"
+        )));
+    }
     if let Some(ds) = design_space {
         return Ok(hierarchical_sampling(ds, n_samples, method, seed).into_pyarray(py));
     }
@@ -110,6 +126,9 @@ pub fn sampling<'py>(
         Sampling::FullFactorial => Box::new(mixin.create_ffact_sampling()),
         Sampling::Random => {
             Box::new(mixin.create_rand_sampling(seed)) as Box<dyn SamplingMethod<_>>
+        }
+        Sampling::Sobol => {
+            Box::new(mixin.create_sobol_sampling(seed)) as Box<dyn SamplingMethod<_>>
         }
     }
     .sample(n_samples);
@@ -149,6 +168,7 @@ fn hierarchical_sampling(
         Sampling::LhsCenteredMaximin => sample(lhs(LhsKind::CenteredMaximin), ds, rng(), n_samples),
         Sampling::FullFactorial => sample(FullFactorial::new(&xlimits), ds, rng(), n_samples),
         Sampling::Random => sample(Random::new(&xlimits).with_rng(rng()), ds, rng(), n_samples),
+        Sampling::Sobol => sample(Sobol::new(&xlimits).with_rng(rng()), ds, rng(), n_samples),
     }
 }
 

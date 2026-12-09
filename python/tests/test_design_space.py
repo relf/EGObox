@@ -149,7 +149,11 @@ class TestDesignSpace(unittest.TestCase):
         np.testing.assert_array_equal(x, egx.lhs(ds, 30, seed=0))
         # both optimizers
         self.assertEqual(set(x[:, 2]), {ASGD, ADAM})
-        for method in [egx.Sampling.RANDOM, egx.Sampling.LHS_CLASSIC]:
+        for method in [
+            egx.Sampling.RANDOM,
+            egx.Sampling.LHS_CLASSIC,
+            egx.Sampling.SOBOL,
+        ]:
             x = egx.sampling(ds, 20, method=method, seed=2)
             self.assertTrue(is_valid(ds, x))
 

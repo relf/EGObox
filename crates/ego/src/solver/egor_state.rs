@@ -19,10 +19,7 @@
 //! All state structs support serialization via serde. Sub-states are serialized as
 //! nested objects (`doe`, `surrogate`, `trego`, `coego` fields of the state).
 
-use crate::{
-    InfillObjData,
-    utils::{find_best_result_index, is_update_ok},
-};
+use crate::utils::{find_best_result_index, is_update_ok};
 use egobox_moe::{Clustering, MixtureGpSurrogate};
 
 use crate::{TerminationReason, TerminationStatus};
@@ -31,7 +28,6 @@ use ndarray::{Array1, Array2};
 use ndarray_rand::rand::SeedableRng;
 use rand_xoshiro::Xoshiro256Plus;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Max number of retry when adding a new point. Point addition may fail
 /// if new point is too close to a previous point in the growing doe used
@@ -55,8 +51,6 @@ pub struct DoeState<F: Float> {
     pub prev_added: usize,
     /// Current number of retry without adding point
     pub no_point_added_retries: i32,
-    /// Flag to trigger LHS optimization
-    pub lhs_optim: bool,
     /// Constraint tolerance cstr < cstr_tol.
     /// It used to assess the validity of the param point and hence the corresponding cost
     pub cstr_tol: Array1<F>,
@@ -69,7 +63,6 @@ impl<F: Float> Default for DoeState<F> {
             added: 0,
             prev_added: 0,
             no_point_added_retries: MAX_POINT_ADDITION_RETRY,
-            lhs_optim: false,
             cstr_tol: Array1::zeros(0),
         }
     }
@@ -94,8 +87,6 @@ pub struct SurrogateState<F: Float> {
     pub prev_best_index: Option<usize>,
     /// index of best result in data
     pub best_index: Option<usize>,
-    /// Infill data used to optimized infill criterion
-    pub infill_data: InfillObjData<F>,
     /// Infill criterion value
     pub infill_value: F,
     /// Trained surrogate models for objective and constraints (persisted across EGO iterations)
@@ -135,7 +126,6 @@ impl<F: Float> Default for SurrogateState<F> {
             x_fail: None,
             prev_best_index: None,
             best_index: None,
-            infill_data: Default::default(),
             infill_value: F::infinity(),
             models: Vec::new(),
             y_estimate: None,
@@ -153,7 +143,6 @@ impl<F: Float> Clone for SurrogateState<F> {
             x_fail: self.x_fail.clone(),
             prev_best_index: self.prev_best_index,
             best_index: self.best_index,
-            infill_data: self.infill_data.clone(),
             infill_value: self.infill_value,
             models: self.models.to_vec(),
             y_estimate: self.y_estimate.clone(),
@@ -171,12 +160,49 @@ impl<F: Float> std::fmt::Debug for SurrogateState<F> {
         s.field("x_fail", &self.x_fail);
         s.field("prev_best_index", &self.prev_best_index);
         s.field("best_index", &self.best_index);
-        s.field("infill_data", &self.infill_data);
         s.field("infill_value", &self.infill_value);
         s.field("models", &"...");
         s.field("y_estimate", &self.y_estimate);
         s.field("pending_update", &self.pending_update);
         s.finish()
+    }
+}
+
+/// A trust region of Thompson Sampling candidates (see
+/// [`ThompsonSampling::trust_regions`](crate::criteria::ThompsonSampling::trust_regions)),
+/// following TuRBO (Eriksson et al., 2019): the region grows after successive improvements of
+/// its best point and shrinks after successive failures to improve it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TsRegionState {
+    /// Side length of the region, relative to the domain ranges
+    pub length: f64,
+    /// Number of successive iterations improving the best point
+    pub successes: usize,
+    /// Number of successive iterations not improving the best point
+    pub failures: usize,
+    /// Number of restarts of the region after shrinking below its minimal length
+    pub restarts: usize,
+    /// Merit of the best point of the region at the last update: `(0, objective)` when
+    /// feasible, `(1, total constraint violation)` otherwise, lower being better
+    pub best: Option<(u8, f64)>,
+    /// Index of the best point of the region in the evaluated points, its centre
+    pub center: usize,
+    /// Number of evaluated points at the last update: the next ones are new to the region
+    pub evaluated: usize,
+}
+
+impl Default for TsRegionState {
+    fn default() -> Self {
+        TsRegionState {
+            length: crate::solver::thompson::TS_REGION_INIT_LENGTH,
+            successes: 0,
+            failures: 0,
+            restarts: 0,
+            best: None,
+            center: 0,
+            evaluated: 0,
+        }
     }
 }
 
@@ -241,6 +267,7 @@ pub struct CoegoState {
 /// - [`SurrogateState`]: GP surrogate model state
 /// - [`TregoState`]: TREGO algorithm variant state
 /// - [`CoegoState`]: CoEGO algorithm variant state
+/// - [`TsRegionState`]: trust regions of Thompson Sampling candidates
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EgorState<F: Float> {
     // -------------------------------------------------------------------------
@@ -248,12 +275,8 @@ pub struct EgorState<F: Float> {
     // -------------------------------------------------------------------------
     /// Current parameter vector
     pub param: Option<Array1<F>>,
-    /// Previous parameter vector
-    pub prev_param: Option<Array1<F>>,
     /// Current best parameter vector
     pub best_param: Option<Array1<F>>,
-    /// Previous best parameter vector
-    pub prev_best_param: Option<Array1<F>>,
     /// At least one point is feasible
     pub feasibility: bool,
 
@@ -261,12 +284,8 @@ pub struct EgorState<F: Float> {
     /// The first component is the actual cost value (the first objective value with several
     /// objectives) while the remaining ones are the other objectives and the constraints values
     pub cost: Option<Array1<F>>,
-    /// Previous cost function value
-    pub prev_cost: Option<Array1<F>>,
     /// Current best cost function value
     pub best_cost: Option<Array1<F>>,
-    /// Previous best cost function value
-    pub prev_best_cost: Option<Array1<F>>,
     /// Target cost function value
     pub target_cost: F,
 
@@ -276,8 +295,8 @@ pub struct EgorState<F: Float> {
     pub last_best_iter: u64,
     /// Maximum number of iterations
     pub max_iters: u64,
-    /// Evaluation counts
-    pub counts: HashMap<String, u64>,
+    /// Number of evaluations of the objective and constraint functions
+    pub cost_count: u64,
     /// Time required so far
     pub time: Option<web_time::Duration>,
     /// Optimization status
@@ -304,6 +323,9 @@ pub struct EgorState<F: Float> {
     /// CoEGO algorithm state (cooperative optimization)
     pub coego: CoegoState,
 
+    /// Trust regions of Thompson Sampling candidates
+    pub ts_regions: Vec<TsRegionState>,
+
     // -------------------------------------------------------------------------
     // Persistence and RNG
     // -------------------------------------------------------------------------
@@ -312,8 +334,7 @@ pub struct EgorState<F: Float> {
 }
 
 impl<F: Float> EgorState<F> {
-    /// Set parameter vector. This shifts the stored parameter vector to the previous parameter
-    /// vector.
+    /// Set parameter vector.
     ///
     /// # Example
     ///
@@ -323,19 +344,15 @@ impl<F: Float> EgorState<F> {
     /// # let state: EgorState<f64> = EgorState::new();
     /// # let param_old = array![1.0f64, 2.0f64];
     /// # let state = state.param(param_old);
-    /// # assert!(state.prev_param.is_none());
     /// # assert_eq!(state.param.as_ref().unwrap()[0].to_ne_bytes(), 1.0f64.to_ne_bytes());
     /// # assert_eq!(state.param.as_ref().unwrap()[1].to_ne_bytes(), 2.0f64.to_ne_bytes());
     /// # let param = array![0.0f64, 3.0f64];
     /// let state = state.param(param);
-    /// # assert_eq!(state.prev_param.as_ref().unwrap()[0].to_ne_bytes(), 1.0f64.to_ne_bytes());
-    /// # assert_eq!(state.prev_param.as_ref().unwrap()[1].to_ne_bytes(), 2.0f64.to_ne_bytes());
     /// # assert_eq!(state.param.as_ref().unwrap()[0].to_ne_bytes(), 0.0f64.to_ne_bytes());
     /// # assert_eq!(state.param.as_ref().unwrap()[1].to_ne_bytes(), 3.0f64.to_ne_bytes());
     /// ```
     #[must_use]
     pub fn param(mut self, param: Array1<F>) -> Self {
-        std::mem::swap(&mut self.prev_param, &mut self.param);
         self.param = Some(param);
         self
     }
@@ -377,8 +394,7 @@ impl<F: Float> EgorState<F> {
         self
     }
 
-    /// Set the current cost function value. This shifts the stored cost function value to the
-    /// previous cost function value.
+    /// Set the current cost function value.
     ///
     /// # Example
     ///
@@ -388,16 +404,13 @@ impl<F: Float> EgorState<F> {
     /// # let state: EgorState<f64> = EgorState::new();
     /// # let cost_old = 1.0f64;
     /// # let state = state.cost(array![cost_old]);
-    /// # assert!(state.prev_cost.is_none());
     /// # assert_eq!(state.cost.as_ref().unwrap()[0].to_ne_bytes(), 1.0f64.to_ne_bytes());
     /// # let cost = 0.0f64;
     /// let state = state.cost(array![cost]);
-    /// # assert_eq!(state.prev_cost.as_ref().unwrap()[0].to_ne_bytes(), 1.0f64.to_ne_bytes());
     /// # assert_eq!(state.cost.as_ref().unwrap()[0].to_ne_bytes(), 0.0f64.to_ne_bytes());
     /// ```
     #[must_use]
     pub fn cost(mut self, cost: Array1<F>) -> Self {
-        std::mem::swap(&mut self.prev_cost, &mut self.cost);
         self.cost = Some(cost);
         self
     }
@@ -580,45 +593,36 @@ impl<F: Float> EgorState<F> {
     /// ```
     /// # extern crate web_time;
     /// # use web_time;
-    /// # use std::collections::HashMap;
     /// # use egobox_ego::TerminationStatus;
     /// use egobox_ego::EgorState;
     /// let state: EgorState<f64> = EgorState::new();
     ///
     /// # assert!(state.param.is_none());
-    /// # assert!(state.prev_param.is_none());
     /// # assert!(state.best_param.is_none());
-    /// # assert!(state.prev_best_param.is_none());
     /// # assert!(state.cost.is_none());
-    /// # assert!(state.prev_cost.is_none());
     /// # assert!(state.best_cost.is_none());
-    /// # assert!(state.prev_best_cost.is_none());
     /// # assert_eq!(state.target_cost, f64::NEG_INFINITY);
     /// # assert_eq!(state.iter, 0);
     /// # assert_eq!(state.last_best_iter, 0);
     /// # assert_eq!(state.max_iters, u64::MAX);
-    /// # assert_eq!(state.counts, HashMap::new());
+    /// # assert_eq!(state.cost_count, 0);
     /// # assert_eq!(state.time.unwrap(), web_time::Duration::new(0, 0));
     /// # assert_eq!(state.termination_status, TerminationStatus::NotTerminated);
     /// ```
     pub fn new() -> Self {
         EgorState {
             param: None,
-            prev_param: None,
             best_param: None,
-            prev_best_param: None,
             feasibility: false,
 
             cost: None,
-            prev_cost: None,
             best_cost: None,
-            prev_best_cost: None,
             target_cost: F::neg_infinity(),
 
             iter: 0,
             last_best_iter: 0,
             max_iters: u64::MAX,
-            counts: HashMap::new(),
+            cost_count: 0,
             time: Some(web_time::Duration::new(0, 0)),
             termination_status: TerminationStatus::NotTerminated,
 
@@ -626,6 +630,7 @@ impl<F: Float> EgorState<F> {
             surrogate: SurrogateState::default(),
             trego: TregoState::default(),
             coego: CoegoState::default(),
+            ts_regions: vec![],
 
             rng: Some(Xoshiro256Plus::from_entropy()),
         }
@@ -667,13 +672,8 @@ impl<F: Float> EgorState<F> {
                 .best_index
                 .unwrap_or_else(|| find_best_result_index(y_data, c_data, &self.doe.cstr_tol));
 
-            let param = x_data.row(best_index).to_owned();
-            std::mem::swap(&mut self.prev_best_param, &mut self.best_param);
-            self.best_param = Some(param);
-
-            let cost = y_data.row(best_index).to_owned();
-            std::mem::swap(&mut self.prev_best_cost, &mut self.best_cost);
-            self.best_cost = Some(cost);
+            self.best_param = Some(x_data.row(best_index).to_owned());
+            self.best_cost = Some(y_data.row(best_index).to_owned());
 
             if best_index > self.doe.doe_size {
                 if let Some(prev_best_index) = self.surrogate.prev_best_index
@@ -925,25 +925,6 @@ impl<F: Float> EgorState<F> {
     /// ```
     pub fn increment_iter(&mut self) {
         self.iter += 1;
-    }
-
-    /// Returns function evaluation counts
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use std::collections::HashMap;
-    /// # use egobox_ego::EgorState;
-    /// # let mut state: EgorState<f64> = EgorState::new();
-    /// # assert_eq!(state.counts, HashMap::new());
-    /// # state.counts.insert("test2".to_string(), 10u64);
-    /// let counts = state.get_func_counts();
-    /// # let mut hm = HashMap::new();
-    /// # hm.insert("test2".to_string(), 10u64);
-    /// # assert_eq!(*counts, hm);
-    /// ```
-    pub fn get_func_counts(&self) -> &HashMap<String, u64> {
-        &self.counts
     }
 
     /// Returns whether the current parameter vector is also the best parameter vector found so

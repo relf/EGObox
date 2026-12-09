@@ -1,7 +1,5 @@
 use thiserror::Error;
 
-use crate::EgorState;
-
 /// A result type for EGO errors
 pub type Result<T> = std::result::Result<T, EgoError>;
 
@@ -48,9 +46,6 @@ pub enum EgoError {
     /// Returned while the initial DOE is evaluated, the optimization fails with this error.
     #[error("Optimization interrupted")]
     Interrupted,
-    /// When an invalid value is encountered
-    #[error("Value error: {0}")]
-    InvalidValue(String),
     /// When Moe error occurs
     #[error("MOE error")]
     MoeError(#[from] egobox_moe::MoeError),
@@ -63,21 +58,12 @@ pub enum EgoError {
     /// When numpy array write fails
     #[error("IO error")]
     WriteNpyError(#[from] ndarray_npy::WriteNpyError),
-    /// When a `linfa` error occurs
-    #[error(transparent)]
-    LinfaError(#[from] linfa::error::Error),
     /// When an unexpected internal error occurs
     #[error("Internal error: {0}")]
     InternalError(String),
-    /// When global EGO step cannot add any point
-    #[error("EGO exit (no more point)")]
-    NoMorePointToAddError(Box<EgorState<f64>>),
     /// When error during saving
     #[error("Save error: {0}")]
     SaveBinaryError(postcard::Error),
-    /// When error during loading
-    #[error("Load error: {0}")]
-    LoadBinaryError(postcard::Error),
     /// When error during saving
     #[error("Save error: {0}")]
     JsonError(#[from] serde_json::Error),

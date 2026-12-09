@@ -3,17 +3,21 @@
 use crate::outputs::{
     DOE_FILE, FAILED_POINTS_FILE, HISTORY_FILE, STATE_FILE_PREFIX, save_npy, save_text,
 };
+use crate::types::ProblemFunc;
 use crate::{
     CHECKPOINT_FILE, Constraints, CstrFn, EgoError, EgorSolver, EgorState, HotStartMode, ObjFn,
-    ProblemFunc, SurrogateBuilder, TerminationReason as EgorReason, TerminationStatus,
+    SurrogateBuilder, TerminationReason as EgorReason, TerminationStatus,
 };
-use basin::{ApplicationStop, CountsMirror, EvalCounts, Executor, State, Termination};
+use basin::{
+    ApplicationStop, CountsMirror, CurrentRef, EvalCounts, Executor, SelectedRef, SelectionChange,
+    State, Termination,
+};
 use egobox_gp::Cancellation;
 use log::info;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use web_time::Instant;
 
 /// Basin state wrapping [`EgorState`] with the best point bookkeeping
@@ -22,14 +26,53 @@ use web_time::Instant;
 pub(crate) struct BasinState {
     inner: EgorState<f64>,
     selected: Option<usize>,
-    best_evals: u64,
+    /// Evaluation counts mirrored by the executor
+    counts: EvalCounts,
+    /// Evaluation counts when the selected (best) point was published
+    selected_counts: EvalCounts,
     #[serde(skip)]
     started: Option<Instant>,
+}
+
+impl BasinState {
+    fn new(started: Option<Instant>) -> Self {
+        BasinState {
+            inner: EgorState::new(),
+            selected: None,
+            counts: EvalCounts::default(),
+            selected_counts: EvalCounts::default(),
+            started,
+        }
+    }
+
+    /// Current cost, the best one before the first iteration
+    fn cost(&self) -> f64 {
+        if self.inner.cost.is_some() {
+            self.inner.get_cost()
+        } else {
+            self.inner.get_best_cost()
+        }
+    }
 }
 
 impl State for BasinState {
     type Param = Array1<f64>;
     type Float = f64;
+    fn current_record(&self) -> Option<CurrentRef<'_, Self::Param, f64>> {
+        self.inner
+            .get_param()
+            .or_else(|| self.inner.get_best_param())
+            .map(|param| CurrentRef::new(param, Some(self.cost()), None))
+    }
+    fn selected_record(&self) -> Option<SelectedRef<'_, Self::Param, f64>> {
+        self.inner.get_best_param().map(|param| {
+            SelectedRef::new(
+                CurrentRef::new(param, Some(self.inner.get_best_cost()), None),
+                self.inner.last_best_iter,
+                &self.selected_counts,
+            )
+        })
+    }
     fn iter(&self) -> u64 {
         self.inner.iter
     }
@@ -38,51 +81,33 @@ impl State for BasinState {
         self.inner.update();
         self.inner.increment_iter();
     }
-    fn cost_evals(&self) -> u64 {
-        *self.inner.counts.get("cost_count").unwrap_or(&0)
-    }
     fn param(&self) -> &Self::Param {
         self.inner
             .get_param()
             .or_else(|| self.inner.get_best_param())
             .expect("initialized parameter")
     }
-    fn cost(&self) -> f64 {
-        if self.inner.cost.is_some() {
-            self.inner.get_cost()
-        } else {
-            self.inner.get_best_cost()
-        }
-    }
-    fn best_param(&self) -> &Self::Param {
-        self.inner.get_best_param().expect("initialized best point")
-    }
-    fn best_cost(&self) -> f64 {
-        self.inner.get_best_cost()
-    }
-    fn best_iter(&self) -> u64 {
-        self.inner.last_best_iter
-    }
-    fn best_cost_evals(&self) -> u64 {
-        self.best_evals
-    }
-    fn update_best(&mut self) {
-        if self.selected != self.inner.surrogate.best_index {
+    fn publish_selection(&mut self) -> Option<SelectionChange> {
+        // The best point is chosen by EGO, taking constraints into account
+        (self.selected != self.inner.surrogate.best_index).then(|| {
             self.selected = self.inner.surrogate.best_index;
-            self.best_evals = self.cost_evals();
-        }
+            self.selected_counts = self.counts;
+            SelectionChange::SolverSelected
+        })
     }
-    fn reset_best(&mut self) {
+    fn reset_selection(&mut self) {
         self.selected = None;
-        self.best_evals = 0;
+        self.selected_counts = EvalCounts::default();
     }
 }
 
 impl CountsMirror for BasinState {
+    fn cost_evals(&self) -> u64 {
+        self.inner.cost_count
+    }
     fn mirror(&mut self, counts: &EvalCounts) {
-        self.inner
-            .counts
-            .insert("cost_count".into(), counts.cost_evals);
+        self.counts = *counts;
+        self.inner.cost_count = counts.cost_evals;
         self.inner.time = self.started.map(|start| start.elapsed());
     }
 }
@@ -98,31 +123,30 @@ where
     fn init(
         &mut self,
         problem: &mut basin::Problem<P>,
-        mut state: BasinState,
-    ) -> Result<BasinState, Self::Error> {
-        state.inner = self.init_state(problem, state.inner)?;
+        state: &mut BasinState,
+    ) -> Result<basin::SolverInit, Self::Error> {
+        let inner = std::mem::take(&mut state.inner);
+        state.inner = self.init_state(problem, inner)?;
         state.inner.update();
-        Ok(state)
+        Ok(basin::SolverInit::Ready)
     }
     fn next_iter(
         &mut self,
         problem: &mut basin::Problem<P>,
-        mut state: BasinState,
-    ) -> Result<basin::SolverStep<BasinState>, Self::Error> {
-        let previous = state.inner.clone();
-        match self.next_state(problem, std::mem::replace(&mut state.inner, previous)) {
+        state: &mut BasinState,
+    ) -> Result<basin::SolverStep, Self::Error> {
+        match self.next_state(problem, state.inner.clone()) {
             Ok(inner) => {
                 state.inner = inner;
                 // EGO's clean stops consume an iteration under its existing contract.
                 // Publish that iteration, then let the execution hook read its status.
-                Ok(basin::SolverStep::completed(state))
+                Ok(basin::SolverStep::completed())
             }
             // Interrupted objective evaluation: the unfinished iteration is dropped, the
             // previous one is published and checkpointed so that a hot start does it again
-            Err(EgoError::Interrupted) => Ok(basin::SolverStep::stopped(
-                state,
-                Termination::Application(ApplicationStop::new(STOP_INTERRUPT)),
-            )),
+            Err(EgoError::Interrupted) => Ok(basin::SolverStep::stopped(Termination::Application(
+                ApplicationStop::new(STOP_INTERRUPT),
+            ))),
             Err(err) => Err(err),
         }
     }
@@ -251,7 +275,7 @@ pub(crate) type InterruptCheck = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct Observer {
     inner: OptimizationObserver,
-    error: std::rc::Rc<RefCell<Option<EgoError>>>,
+    error: Arc<Mutex<Option<EgoError>>>,
 }
 
 impl basin::Observe<BasinState> for Observer {
@@ -259,7 +283,7 @@ impl basin::Observe<BasinState> for Observer {
         let mut snapshot = state.inner.clone();
         snapshot.iter = snapshot.iter.saturating_sub(1);
         if let Err(error) = self.inner.observe_iter(&snapshot) {
-            *self.error.borrow_mut() = Some(error);
+            *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
         }
     }
 }
@@ -276,7 +300,7 @@ where
     C: CstrFn,
     SB: SurrogateBuilder + Serialize + DeserializeOwned,
 {
-    use basin::{ExactCheckpoint, ExactCheckpointWriter, ObserverMode, read_exact_checkpoint};
+    use basin::{Checkpoint, CheckpointWriter, ObserverMode, read_checkpoint};
     // Signal handlers installed for the duration of the run, unless a check is given
     let _signals = interrupt_check.is_none().then(crate::signals::install);
     let signaled = interrupt_check.is_none();
@@ -306,7 +330,7 @@ where
     let checkpoint = config.hot_start != HotStartMode::Disabled;
     let started = Instant::now();
     let (exec, start_iter) = if checkpoint && path.exists() {
-        let saved: ExactCheckpoint<EgorSolver<SB, C>, BasinState> = read_exact_checkpoint(&path)?;
+        let saved: Checkpoint<EgorSolver<SB, C>, BasinState> = read_checkpoint(&path)?;
         let (mut solver, mut state, counts) = saved.into_parts();
         solver.cancellation = cancellation;
         // Not saved in checkpoints (see `ValidEgorConfig::design_space`)
@@ -323,26 +347,27 @@ where
         (
             Executor::resume_from_checkpoint(
                 problem,
-                ExactCheckpoint::from_parts(solver, state, counts),
+                Checkpoint::from_parts(solver, state, counts),
             ),
             iter,
         )
     } else {
-        let state = BasinState {
-            inner: EgorState::new(),
-            selected: None,
-            best_evals: 0,
-            started: Some(started),
-        };
-        (Executor::new(problem, solver, state), 0)
+        (
+            Executor::new(problem, solver, BasinState::new(Some(started))),
+            0,
+        )
     };
-    let observer_error = std::rc::Rc::new(RefCell::new(None));
+    let observer_error = Arc::new(Mutex::new(None));
     let errors = observer_error.clone();
     let timeout = config.timeout.map(web_time::Duration::from_secs_f64);
     let mut exec = exec.max_iter(u64::MAX).stop_when(move |state| {
         let stop = if interrupted() {
             STOP_INTERRUPT
-        } else if errors.borrow().is_some() {
+        } else if errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
             STOP_OBSERVER_ERROR
         } else if state.inner.iter > start_iter
             && timeout.is_some_and(|limit| started.elapsed() > limit)
@@ -354,7 +379,7 @@ where
         } else if state.inner.iter >= state.inner.max_iters {
             STOP_MAX_ITERS
         } else if state.inner.target_cost > f64::NEG_INFINITY
-            && state.best_cost() <= state.inner.target_cost
+            && state.inner.get_best_cost() <= state.inner.target_cost
         {
             STOP_TARGET_COST
         } else {
@@ -364,7 +389,7 @@ where
     });
     let writer_status = if checkpoint {
         std::fs::create_dir_all(path.parent().expect("checkpoint directory"))?;
-        let writer = ExactCheckpointWriter::new(path);
+        let writer = CheckpointWriter::new(path);
         let status = writer.status();
         exec = exec.checkpoint_with(writer, ObserverMode::Always);
         Some(status)
@@ -381,7 +406,11 @@ where
         );
     }
     let result = exec.run()?;
-    if let Some(error) = observer_error.borrow_mut().take() {
+    if let Some(error) = observer_error
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
         return Err(error);
     }
     if let Some(error) = writer_status.and_then(|status| status.last_error()) {
@@ -426,10 +455,11 @@ mod tests {
         let state = BasinState {
             inner,
             selected: Some(0),
-            best_evals: 1,
-            started: None,
+            ..BasinState::new(None)
         };
         assert_eq!(state.param(), &array![2.]);
-        assert_eq!(state.cost(), -1.);
+        let current = state.current_record().expect("current point");
+        assert_eq!(current.param, &array![2.]);
+        assert_eq!(current.cost, Some(-1.));
     }
 }

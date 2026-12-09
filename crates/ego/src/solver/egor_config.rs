@@ -155,12 +155,6 @@ impl GpConfig {
         self
     }
 
-    /// Removes any PLS dimension reduction usage
-    pub fn no_kpls(mut self) -> Self {
-        self.kpls_dim = None;
-        self
-    }
-
     /// Sets the number of clusters used by the mixture of surrogate experts.
     pub fn n_clusters(mut self, n_clusters: NbClusters) -> Self {
         self.n_clusters = n_clusters;
@@ -221,7 +215,9 @@ impl GpConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QEiConfig {
     /// Number of points returned by EGO iteration (aka qEI Multipoint strategy)
-    /// Actually as some point determination may fail (at most q_batch are returned)
+    /// Actually as some point determination may fail (at most q_batch are returned).
+    /// Not used by Thompson Sampling, which has its own (see
+    /// [`crate::criteria::ThompsonSampling::batch`])
     pub(crate) batch: usize,
     /// Multipoint strategy used to get several points to be evaluated at each iteration
     pub(crate) strategy: QEiStrategy,
@@ -244,7 +240,8 @@ impl Default for QEiConfig {
 }
 
 impl QEiConfig {
-    /// Sets number of parallel evaluations
+    /// Sets number of parallel evaluations. Not supported with Thompson Sampling, which sets its
+    /// own batch (see [`crate::criteria::ThompsonSampling::batch`])
     pub fn batch(mut self, batch: usize) -> Self {
         self.batch = batch;
         self
@@ -323,7 +320,7 @@ impl RuntimeFlags {
     }
 
     /// Enable state data recording to JSON.
-    pub fn use_state_recorder(mut self, enabled: bool) -> Self {
+    pub fn use_state_recording(mut self, enabled: bool) -> Self {
         self.use_state_recording = enabled;
         self
     }
@@ -334,7 +331,8 @@ impl RuntimeFlags {
 pub struct ValidEgorConfig {
     /// Max number of function iterations allocated to find the optimum (aka iteration budget)
     /// Note 1 : The number of cost function evaluations is deduced using the following formula (n_doe + max_iters)
-    /// Note 2 : When q_batch > 1, the number of cost function evaluations is (n_doe + max_iters * q_batch)
+    /// Note 2 : When q_batch > 1, the number of cost function evaluations is (n_doe + max_iters * q_batch),
+    /// q_batch being the Thompson Sampling batch with this infill strategy
     /// is is an upper bounds as some points may be rejected as being to close to previous ones.   
     pub(crate) max_iters: usize,
     /// Number of starts for multistart approach used for optimization
@@ -552,8 +550,11 @@ impl ValidEgorConfig {
                 "{:?} clusters (single-cluster surrogates required)",
                 self.gp.n_clusters
             ))
-        } else if self.iteration_strategy.name() == "TREGO" {
-            Some("TREGO iteration strategy".to_string())
+        } else if self.iteration_strategy.has_local_steps() {
+            Some(format!(
+                "{} iteration strategy",
+                self.iteration_strategy.name()
+            ))
         } else if self.activity_strategy.is_cooperative() {
             Some("CoEGO".to_string())
         } else if self.cstr_infill {
@@ -569,12 +570,27 @@ impl ValidEgorConfig {
         } else if self.runtime_flags.use_gp_var_portfolio {
             Some("GP variance portfolio".to_string())
         } else if let Some(ts) = self.infill_criterion.thompson_sampling()
-            && ts.n_draws(self.qei_config.batch) < self.qei_config.batch.max(1)
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
+            && self.design_space.is_some()
+        {
+            Some("trust region with a hierarchical design space".to_string())
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
+            && self.n_obj > 1
+        {
+            Some("trust region with several objectives".to_string())
+        } else if self.infill_criterion.thompson_sampling().is_some() && self.qei_config.batch > 1 {
+            Some(format!(
+                "qEI batch of {} points (set the batch with ThompsonSampling::batch)",
+                self.qei_config.batch
+            ))
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.n_draws() < ts.batch_size()
         {
             Some(format!(
                 "{} draws for a batch of {} points (draws >= batch required)",
-                ts.n_draws(self.qei_config.batch),
-                self.qei_config.batch
+                ts.n_draws(),
+                ts.batch_size()
             ))
         } else {
             None
@@ -595,6 +611,32 @@ impl ValidEgorConfig {
     /// Whether several objectives are each modeled with a surrogate
     pub(crate) fn is_per_objective(&self) -> bool {
         self.n_obj > 1 && !self.is_scalarized()
+    }
+
+    /// Number of points evaluated per iteration: the Thompson Sampling batch with this
+    /// infill strategy, the qEI one otherwise
+    pub(crate) fn batch_size(&self) -> usize {
+        match self.infill_criterion.thompson_sampling() {
+            Some(ts) => ts.batch_size(),
+            None => self.qei_config.batch,
+        }
+    }
+
+    /// Number of trust regions of the Thompson Sampling candidates, 0 for global candidates
+    /// (and without Thompson Sampling): the set one, by default one with continuous variables
+    /// and a single objective (see [`crate::criteria::ThompsonSampling::trust_regions`])
+    pub(crate) fn ts_trust_regions(&self) -> usize {
+        match self.infill_criterion.thompson_sampling() {
+            Some(ts) => {
+                ts.trust_regions_setting()
+                    .unwrap_or(if self.discrete() || self.n_obj > 1 {
+                        0
+                    } else {
+                        1
+                    })
+            }
+            None => 0,
+        }
     }
 
     /// Number of surrogate models of the objective(s)
@@ -619,7 +661,7 @@ impl ValidEgorConfig {
     /// Max number of tries without adding a point before the solver is considered converged.
     /// With ParEGO, every weight vector is tried once.
     pub(crate) fn max_point_addition_retries(&self) -> i32 {
-        let retries = crate::MAX_POINT_ADDITION_RETRY;
+        let retries = crate::solver::MAX_POINT_ADDITION_RETRY;
         if self.is_scalarized() {
             retries.max(crate::moo::parego::n_weights(self.n_obj, self.moo.n_divisions) as i32)
         } else {
@@ -646,6 +688,21 @@ impl ValidEgorConfig {
     /// Number of columns of the internal output data: objectives then internal constraints
     pub(crate) fn ny_internal(&self) -> usize {
         self.n_obj + self.n_internal_cstr()
+    }
+
+    /// Checks that there is at most one configured constraint tolerance per internal
+    /// constraint, `n_cstr` counting the surrogate and the function constraints
+    pub(crate) fn check_cstr_tol_len(&self, n_cstr: usize) -> Result<()> {
+        match self.cstr_tol.as_ref() {
+            Some(cstr_tol) if cstr_tol.len() > n_cstr => {
+                Err(crate::EgoError::InvalidConfigError(format!(
+                    "cstr_tol length ({}) is larger than total internal constraint count ({})",
+                    cstr_tol.len(),
+                    n_cstr
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Tolerances of the constraints: the configured ones (if any) padded with
@@ -772,12 +829,6 @@ impl EgorConfig {
         self
     }
 
-    /// Removes any previously specified initial doe to get the default doe usage
-    pub fn default_doe(mut self) -> Self {
-        self.0.doe = None;
-        self
-    }
-
     /// Configure qEI parameters
     pub fn configure_qei<F: FnOnce(QEiConfig) -> QEiConfig>(mut self, init: F) -> Self {
         self.0.qei_config = init(self.0.qei_config);
@@ -828,11 +879,6 @@ impl EgorConfig {
     /// Sets a directory to write optimization history and used as search path for warm start doe
     pub fn outdir(mut self, outdir: impl Into<String>) -> Self {
         self.0.outdir = Some(outdir.into());
-        self
-    }
-    /// Do not write optimization history
-    pub fn no_outdir(mut self) -> Self {
-        self.0.outdir = None;
         self
     }
 
@@ -1029,96 +1075,110 @@ impl EgorConfig {
         self
     }
 
-    /// Sets runtime flags directly.
-    pub fn runtime_flags(mut self, flags: RuntimeFlags) -> Self {
-        self.0.runtime_flags = flags;
-        self
-    }
-
     /// Checks and wraps an EgorConfig
     pub fn check(self) -> Result<ValidEgorConfig> {
         let mut config = self.0;
+        config.iteration_strategy.check().map_err(invalid)?;
+        config.check_constraints()?;
+        config.check_theta_lengths()?;
+        config.fix_hyperparameters_without_optimization();
+        config.check_design_space()?;
+        config.check_objectives()?;
+        config.check_infill()?;
+        Ok(config)
+    }
+}
 
-        config.iteration_strategy.check().map_err(|msg| {
-            crate::EgoError::InvalidConfigError(format!("EgorConfig invalid: {msg}"))
-        })?;
+/// Error of an invalid configuration
+fn invalid(msg: impl std::fmt::Display) -> crate::EgoError {
+    crate::EgoError::InvalidConfigError(format!("EgorConfig invalid: {msg}"))
+}
 
-        log::info!(
-            "n_cstr: {}, cstr_specs: {:?}",
-            config.n_cstr,
-            config.cstr_specs
-        );
+/// Checks of [`EgorConfig::check`], possibly adjusting the configuration
+impl ValidEgorConfig {
+    /// Constraints: number of constraints derived from their specifications if any,
+    /// one tolerance at least per constraint
+    fn check_constraints(&mut self) -> Result<()> {
+        log::info!("n_cstr: {}, cstr_specs: {:?}", self.n_cstr, self.cstr_specs);
 
         // When cstr_specs is set, derive internal n_cstr and validate
-        if let Some(ref specs) = config.cstr_specs {
+        if let Some(ref specs) = self.cstr_specs {
             // If n_cstr is set and does not match the number of specs, return an error
-            if config.n_cstr != specs.len() && config.n_cstr != 0 {
-                return Err(crate::EgoError::InvalidConfigError(format!(
-                    "EgorConfig invalid: n_cstr ({}) does not match cstr_specs length ({}). \
+            if self.n_cstr != specs.len() && self.n_cstr != 0 {
+                return Err(invalid(format!(
+                    "n_cstr ({}) does not match cstr_specs length ({}). \
                      When using cstr_specs, n_cstr is derived automatically.",
-                    config.n_cstr,
+                    self.n_cstr,
                     specs.len()
                 )));
             }
-            config.n_cstr = specs.len();
+            self.n_cstr = specs.len();
         }
 
         // Check cstr_tol length if any
-        let n_eff_cstr = config.n_internal_cstr();
+        let n_eff_cstr = self.n_internal_cstr();
         if n_eff_cstr > 0
-            && let Some(cstr_tol) = config.cstr_tol.as_ref()
+            && let Some(cstr_tol) = self.cstr_tol.as_ref()
             && cstr_tol.len() < n_eff_cstr
         {
-            return Err(crate::EgoError::InvalidConfigError(format!(
-                "EgorConfig invalid: cstr_tol length ({}) is smaller than effective surrogate constraint count ({})",
+            return Err(invalid(format!(
+                "cstr_tol length ({}) is smaller than effective surrogate constraint count ({})",
                 cstr_tol.len(),
                 n_eff_cstr
             )));
         }
+        Ok(())
+    }
 
-        // Initial theta and its bounds: one value, or one per input of the GP models
-        // (the columns of the continuous relaxation) or per PLS component
-        if !config.xtypes.is_empty() {
-            let dim = config
-                .gp
-                .kpls_dim
-                .unwrap_or_else(|| egobox_moe::as_continuous_limits::<f64>(&config.xtypes).nrows());
-            let init = config.gp.theta_tuning.init().len();
-            let bounds = crate::utils::theta_bounds(&config.gp.theta_tuning).len();
-            let expected = if dim == 1 {
-                "1 value".to_string()
-            } else {
-                format!("1 or {dim} values (one per input, or per PLS component with kpls_dim)")
-            };
-            for (what, n) in [("theta init", init), ("theta bounds", bounds)] {
-                if n != 1 && n != dim {
-                    return Err(crate::EgoError::InvalidConfigError(format!(
-                        "EgorConfig invalid: {what} should have {expected}, got {n}"
-                    )));
-                }
+    /// Initial theta and its bounds: one value, or one per input of the GP models
+    /// (the columns of the continuous relaxation) or per PLS component
+    fn check_theta_lengths(&self) -> Result<()> {
+        if self.xtypes.is_empty() {
+            return Ok(());
+        }
+        let dim = self
+            .gp
+            .kpls_dim
+            .unwrap_or_else(|| egobox_moe::as_continuous_limits::<f64>(&self.xtypes).nrows());
+        let init = self.gp.theta_tuning.init().len();
+        let bounds = crate::utils::theta_bounds(&self.gp.theta_tuning).len();
+        let expected = if dim == 1 {
+            "1 value".to_string()
+        } else {
+            format!("1 or {dim} values (one per input, or per PLS component with kpls_dim)")
+        };
+        for (what, n) in [("theta init", init), ("theta bounds", bounds)] {
+            if n != 1 && n != dim {
+                return Err(invalid(format!("{what} should have {expected}, got {n}")));
             }
         }
+        Ok(())
+    }
 
-        // Fix theta tuning if n_start is 0
-        if config.gp.n_start == 0 {
+    /// GP hyperparameters (theta, noise ratio) fixed to their initial value when they are
+    /// not optimized (`n_start` is 0)
+    fn fix_hyperparameters_without_optimization(&mut self) {
+        if self.gp.n_start == 0 {
             log::info!(
                 "n_start is 0, setting theta value to {}",
-                config.gp.theta_tuning.init()
+                self.gp.theta_tuning.init()
             );
-            config.gp.theta_tuning = config.gp.theta_tuning.to_fixed();
-            if let ParamTuning::Optimized { init, bounds: _ } = config.gp.noise_ratio {
+            self.gp.theta_tuning = self.gp.theta_tuning.to_fixed();
+            if let ParamTuning::Optimized { init, bounds: _ } = self.gp.noise_ratio {
                 log::info!("n_start is 0, setting noise ratio value to {init}");
-                config.gp.noise_ratio = ParamTuning::Fixed(init);
+                self.gp.noise_ratio = ParamTuning::Fixed(init);
             }
         }
+    }
 
+    /// Hierarchical design space and cooperative activity (CoEGO) options
+    fn check_design_space(&self) -> Result<()> {
         // CoEGO groups and the configurations of a hierarchical design space both
         // drive the infill optimization, and are exclusive (see the optional PR 11
         // of the hierarchical roadmap for combining them)
-        if config.activity_strategy.is_cooperative() && config.design_space.is_some() {
-            return Err(crate::EgoError::InvalidConfigError(
-                "EgorConfig invalid: CoEGO (activity strategy) is not supported with a hierarchical design space"
-                    .to_string(),
+        if self.activity_strategy.is_cooperative() && self.design_space.is_some() {
+            return Err(invalid(
+                "CoEGO (activity strategy) is not supported with a hierarchical design space",
             ));
         }
 
@@ -1126,14 +1186,14 @@ impl EgorConfig {
         // use the algebraic kernel when the GP options allow it, otherwise they impute
         // excluded variables with their default value (see
         // `MixintGpMixtureParams::design_space`)
-        if config
+        if self
             .design_space
             .as_ref()
             .is_some_and(DesignSpace::has_decreed)
             && let Some(option) = egobox_moe::algebraic_kernel_unsupported_option(
-                config.gp.correlation_spec,
-                &config.gp.n_clusters,
-                config.gp.kpls_dim,
+                self.gp.correlation_spec,
+                &self.gp.n_clusters,
+                self.gp.kpls_dim,
                 &egobox_moe::GpType::FullGp,
             )
         {
@@ -1146,127 +1206,336 @@ impl EgorConfig {
         // When both CoEGO and KPLS are enabled, KPLS takes priority for GP training
         // (full theta optimization in reduced PLS space) while CoEGO is used for
         // infill criterion optimization (partial x-space search).
-        if config.activity_strategy.is_cooperative() && config.gp.kpls_dim.is_some() {
+        if self.activity_strategy.is_cooperative() && self.gp.kpls_dim.is_some() {
             log::info!(
                 "CoEGO and KPLS both enabled: KPLS will be used for GP training, \
                  CoEGO for infill criterion optimization"
             );
         }
+        Ok(())
+    }
 
-        if config.n_obj == 0 {
-            return Err(crate::EgoError::InvalidConfigError(
-                "EgorConfig invalid: n_obj should be at least 1".to_string(),
-            ));
+    /// Number of objectives and options supported with several objectives
+    fn check_objectives(&mut self) -> Result<()> {
+        if self.n_obj == 0 {
+            return Err(invalid("n_obj should be at least 1"));
         }
-        if config.moo.n_divisions == Some(0) {
-            return Err(crate::EgoError::InvalidConfigError(
-                "EgorConfig invalid: MOO n_divisions should be at least 1".to_string(),
-            ));
-        }
-        if !config.moo.rho.is_finite() || config.moo.rho < 0. {
-            return Err(crate::EgoError::InvalidConfigError(format!(
-                "EgorConfig invalid: MOO rho should be a finite non-negative value, got {}",
-                config.moo.rho
-            )));
-        }
-        if let Some((tol, n_iters)) = config.moo.hv_stop
-            && (!tol.is_finite() || tol < 0. || n_iters == 0)
-        {
-            return Err(crate::EgoError::InvalidConfigError(format!(
-                "EgorConfig invalid: MOO hv_stop expects a finite non-negative tolerance and at least one iteration, got ({tol}, {n_iters})"
-            )));
-        }
-        if config.n_obj > 1 {
-            let unsupported = if config.iteration_strategy.name() != StandardEgoStrategy.name() {
-                Some(format!(
-                    "{} iteration strategy",
-                    config.iteration_strategy.name()
-                ))
-            } else if config.activity_strategy.is_cooperative() {
-                Some("CoEGO".to_string())
-            } else if config.target != f64::MIN {
-                Some("target".to_string())
-            } else if config.failsafe_strategy == FailsafeStrategy::Imputation
-                && config.is_scalarized()
-            {
-                Some("Imputation failsafe strategy with ParEGO (use EIM or EHVI)".to_string())
-            } else if matches!(
-                config.moo_strategy(),
-                crate::MooStrategy::Ehvi | crate::MooStrategy::QEhvi
-            ) && config.n_obj > crate::moo::ehvi::MAX_EHVI_OBJECTIVES
-            {
-                Some(format!(
-                    "{:?} with more than {} objectives (use EIM)",
-                    config.moo_strategy(),
-                    crate::moo::ehvi::MAX_EHVI_OBJECTIVES
-                ))
-            } else if config.moo_strategy() == crate::MooStrategy::QEhvi
-                && config.gp.n_clusters != NbClusters::fixed(1)
-            {
-                Some(format!(
-                    "QEhvi with {:?} clusters (single-cluster surrogates required)",
-                    config.gp.n_clusters
-                ))
-            } else if config.moo_strategy() == crate::MooStrategy::QEhvi
-                && config.qei_config.batch > crate::moo::qehvi::MAX_QEHVI_BATCH
-            {
-                Some(format!(
-                    "QEhvi with a batch of {} points (at most {})",
-                    config.qei_config.batch,
-                    crate::moo::qehvi::MAX_QEHVI_BATCH
-                ))
-            } else if config.feasibility_infill.is_enabled() && !config.is_scalarized() {
-                Some(format!(
-                    "{:?} feasible infill strategy with {:?}",
-                    config.feasibility_infill,
-                    config.moo_strategy()
-                ))
-            } else {
-                None
-            };
-            if let Some(feature) = unsupported {
-                return Err(crate::EgoError::InvalidConfigError(format!(
-                    "EgorConfig invalid: {feature} is not supported with several objectives (n_obj = {})",
-                    config.n_obj
+        self.moo.check().map_err(invalid)?;
+        if self.n_obj > 1 {
+            if let Some(feature) = self.unsupported_with_several_objectives() {
+                return Err(invalid(format!(
+                    "{feature} is not supported with several objectives (n_obj = {})",
+                    self.n_obj
                 )));
             }
-            if config.runtime_flags.use_gp_var_portfolio {
+            if self.runtime_flags.use_gp_var_portfolio {
                 log::warn!("GP variance portfolio is ignored with several objectives");
-                config.runtime_flags.use_gp_var_portfolio = false;
+                self.runtime_flags.use_gp_var_portfolio = false;
             }
         }
+        Ok(())
+    }
 
-        // Feasible infill strategy not implemented for LogEI, so warn if selected
-        if config.feasibility_infill.is_enabled() && config.infill_criterion.name() == "LogEI" {
+    /// Option which is not supported with several objectives, if any
+    fn unsupported_with_several_objectives(&self) -> Option<String> {
+        if self.iteration_strategy.has_local_steps() {
+            Some(format!(
+                "{} iteration strategy",
+                self.iteration_strategy.name()
+            ))
+        } else if self.activity_strategy.is_cooperative() {
+            Some("CoEGO".to_string())
+        } else if self.target > f64::MIN {
+            // no target: f64::MIN (default) or f64::NEG_INFINITY
+            Some("target".to_string())
+        } else if self.failsafe_strategy == FailsafeStrategy::Imputation && self.is_scalarized() {
+            Some("Imputation failsafe strategy with ParEGO (use EIM or EHVI)".to_string())
+        } else if matches!(
+            self.moo_strategy(),
+            crate::MooStrategy::Ehvi | crate::MooStrategy::QEhvi
+        ) && self.n_obj > crate::moo::ehvi::MAX_EHVI_OBJECTIVES
+        {
+            Some(format!(
+                "{:?} with more than {} objectives (use EIM)",
+                self.moo_strategy(),
+                crate::moo::ehvi::MAX_EHVI_OBJECTIVES
+            ))
+        } else if self.moo_strategy() == crate::MooStrategy::QEhvi
+            && self.gp.n_clusters != NbClusters::fixed(1)
+        {
+            Some(format!(
+                "QEhvi with {:?} clusters (single-cluster surrogates required)",
+                self.gp.n_clusters
+            ))
+        } else if self.moo_strategy() == crate::MooStrategy::QEhvi
+            && self.qei_config.batch > crate::moo::qehvi::MAX_QEHVI_BATCH
+        {
+            Some(format!(
+                "QEhvi with a batch of {} points (at most {})",
+                self.qei_config.batch,
+                crate::moo::qehvi::MAX_QEHVI_BATCH
+            ))
+        } else if self.feasibility_infill.is_enabled() && !self.is_scalarized() {
+            Some(format!(
+                "{:?} feasible infill strategy with {:?}",
+                self.feasibility_infill,
+                self.moo_strategy()
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Infill criterion and infill optimizer options
+    fn check_infill(&self) -> Result<()> {
+        // Feasible infill strategy not implemented for LogEI
+        if self.feasibility_infill.is_enabled() && self.infill_criterion.composition().is_log() {
             return Err(crate::EgoError::InvalidConfigError(format!(
                 "Feasible infill strategy {:?} is not implemented for LogEI criterion. Consider using EI, WB2 or WB2S instead.",
-                config.feasibility_infill
+                self.feasibility_infill
             )));
         }
 
-        if config.infill_criterion.thompson_sampling().is_some() {
-            config.check_thompson_sampling()?;
+        if self.infill_criterion.thompson_sampling().is_some() {
+            self.check_thompson_sampling()?;
         }
 
         // L-BFGS-B handles bound constraints only
-        if config.infill_optimizer == InfillOptimizer::Lbfgsb {
-            if !config.cstr_infill && config.n_internal_cstr() > 0 {
-                return Err(crate::EgoError::InvalidConfigError(
-                    "EgorConfig invalid: L-BFGS-B infill optimizer cannot handle constraint \
+        if self.infill_optimizer == InfillOptimizer::Lbfgsb {
+            if !self.cstr_infill && self.n_internal_cstr() > 0 {
+                return Err(invalid(
+                    "L-BFGS-B infill optimizer cannot handle constraint \
                      surrogates as optimizer constraints: use the constrained infill criterion \
-                     (cstr_infill), or SLSQP or COBYLA"
-                        .to_string(),
+                     (cstr_infill), or SLSQP or COBYLA",
                 ));
             }
-            if config.failsafe_strategy == FailsafeStrategy::Viability {
-                return Err(crate::EgoError::InvalidConfigError(
-                    "EgorConfig invalid: L-BFGS-B infill optimizer cannot handle the viability \
-                     constraint of the Viability failsafe strategy, use SLSQP or COBYLA"
-                        .to_string(),
+            if self.failsafe_strategy == FailsafeStrategy::Viability {
+                return Err(invalid(
+                    "L-BFGS-B infill optimizer cannot handle the viability \
+                     constraint of the Viability failsafe strategy, use SLSQP or COBYLA",
                 ));
             }
         }
+        Ok(())
+    }
+}
 
-        Ok(config)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        CoegoStatus, EgoError, FailsafeStrategy, FeasibleInfillStrategy, InfillStrategy, to_xtypes,
+    };
+    use ndarray::{Array1, array};
+
+    /// Configuration checked for one input within [0, 25]
+    fn checked(config: EgorConfig) -> Result<ValidEgorConfig> {
+        config.xtypes(&to_xtypes(&array![[0.0, 25.0]])).check()
+    }
+
+    #[test]
+    fn test_ts_trust_regions_default() {
+        let ts = || EgorConfig::default().infill_strategy(InfillStrategy::TS);
+        let regions = |config: EgorConfig, xtypes: &[XType]| {
+            config.xtypes(xtypes).check().unwrap().ts_trust_regions()
+        };
+        let float = [XType::Float(0., 25.)];
+        let int = [XType::Int(0, 25)];
+        // one region with continuous variables and a single objective
+        assert_eq!(regions(ts(), &float), 1);
+        // global candidates with discrete variables or several objectives
+        assert_eq!(regions(ts(), &int), 0);
+        let parego = ts()
+            .n_obj(2)
+            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo));
+        assert_eq!(regions(parego, &float), 0);
+        // the set number otherwise
+        let set = |m| {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_regions(m),
+            ))
+        };
+        assert_eq!(regions(set(0), &float), 0);
+        assert_eq!(regions(set(3), &int), 3);
+        // no Thompson Sampling
+        assert_eq!(regions(EgorConfig::default(), &float), 0);
+    }
+
+    #[test]
+    fn test_invalid_ts_configs() {
+        let invalid = |configure: fn(EgorConfig) -> EgorConfig| {
+            let res = checked(configure(
+                EgorConfig::default().infill_strategy(InfillStrategy::TS),
+            ));
+            matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("Thompson Sampling"))
+        };
+        assert!(invalid(|cfg| cfg.cstr_infill(true)));
+        assert!(invalid(|cfg| {
+            cfg.configure_gp(|gp| gp.n_clusters(NbClusters::fixed(2)))
+        }));
+        assert!(invalid(|cfg| cfg.trego(true)));
+        assert!(invalid(|cfg| cfg.coego(CoegoStatus::Enabled(2))));
+        assert!(invalid(
+            |cfg| cfg.failsafe_strategy(FailsafeStrategy::Viability)
+        ));
+        assert!(invalid(
+            |cfg| cfg.feasible_infill_strategy(FeasibleInfillStrategy::EfiP)
+        ));
+        assert!(invalid(|cfg| cfg.n_obj(2)));
+        assert!(invalid(|cfg| {
+            cfg.configure_runtime_flags(|flags| flags.use_gp_var_portfolio(true))
+        }));
+        // fewer draws than batch points
+        assert!(invalid(|cfg| {
+            cfg.infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default()
+                    .draws(2)
+                    .batch(3),
+            ))
+        }));
+        assert!(!invalid(|cfg| {
+            cfg.infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default()
+                    .draws(3)
+                    .batch(3),
+            ))
+        }));
+        // TS has its own batch: a qEI batch is refused, pointing to it
+        let qei_batch = checked(
+            EgorConfig::default()
+                .infill_strategy(InfillStrategy::TS)
+                .configure_qei(|qei| qei.batch(3)),
+        );
+        assert!(
+            matches!(qei_batch, Err(EgoError::InvalidConfigError(msg)) if msg.contains("ThompsonSampling::batch"))
+        );
+        assert!(!invalid(|cfg| cfg.configure_qei(|qei| qei.optmod(2))));
+        assert!(!invalid(|cfg| cfg
+            .n_obj(2)
+            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))));
+        // trust region: neither hierarchical design spaces nor several objectives
+        let trust_region = || {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_regions(3),
+            ))
+        };
+        let ts_error = |res: Result<_>| matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("trust region"));
+        let ds = DesignSpace::new(&[XType::Float(0., 1.), XType::Float(0., 1.)]);
+        assert!(ts_error(checked(trust_region().design_space(Some(ds)))));
+        assert!(ts_error(checked(
+            trust_region()
+                .n_obj(2)
+                .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))
+        )));
+        assert!(checked(trust_region()).is_ok());
+    }
+
+    #[test]
+    fn test_theta_tuning_lengths() {
+        // Initial theta and bounds: one value, or one per input of the GP models
+        // (the 4 columns of the relaxed Float and Enum(3) variables) or per PLS
+        // component
+        let xtypes = [XType::Float(0., 25.), XType::Enum(3)];
+        let config = |tuning: ThetaTuning<f64>, kpls_dim: Option<usize>| {
+            EgorConfig::default()
+                .configure_gp(|gp| gp.theta_tuning(tuning).kpls_dim(kpls_dim))
+                .xtypes(&xtypes)
+                .check()
+                .map(|_| ())
+        };
+        let full =
+            |init: Array1<f64>, bounds: Array1<(f64, f64)>| ThetaTuning::Full { init, bounds };
+        for (tuning, kpls_dim) in [
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), None),
+            (full(array![0.1], Array1::from_elem(2, (1e-2, 10.))), None),
+            (
+                full(Array1::from_elem(4, 0.1), array![(1e-2, 10.)]),
+                Some(2),
+            ),
+        ] {
+            let err = config(tuning, kpls_dim).expect_err("invalid theta tuning");
+            assert!(matches!(err, EgoError::InvalidConfigError(_)), "{err}");
+        }
+        for (tuning, kpls_dim) in [
+            (full(array![0.1], array![(1e-2, 10.)]), None),
+            (
+                full(Array1::from_elem(4, 0.1), Array1::from_elem(4, (1e-2, 10.))),
+                None,
+            ),
+            (full(array![0.1, 0.1], array![(1e-2, 10.)]), Some(2)),
+        ] {
+            assert!(config(tuning, kpls_dim).is_ok());
+        }
+    }
+
+    #[test]
+    fn test_invalid_trego_config() {
+        let res = checked(EgorConfig::default().configure_trego(|trego| trego.beta_uncertain(0.5)));
+        assert!(matches!(res, Err(EgoError::InvalidConfigError(_))));
+    }
+
+    #[test]
+    fn test_invalid_moo_configs() {
+        let invalid = |configure: fn(MooConfig) -> MooConfig| {
+            let res = checked(EgorConfig::default().n_obj(2).configure_moo(configure));
+            matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("MOO"))
+        };
+        assert!(invalid(|moo| moo.n_divisions(0)));
+        assert!(invalid(|moo| moo.rho(-1.)));
+        assert!(invalid(|moo| moo.hv_stop(1e-3, 0)));
+        assert!(!invalid(|moo| moo.hv_stop(1e-3, 2)));
+    }
+
+    #[test]
+    fn test_no_target_with_several_objectives() {
+        // no target: f64::MIN (default) or f64::NEG_INFINITY
+        assert!(checked(EgorConfig::default().n_obj(2)).is_ok());
+        assert!(checked(EgorConfig::default().n_obj(2).target(f64::NEG_INFINITY)).is_ok());
+        assert!(matches!(
+            checked(EgorConfig::default().n_obj(2).target(-1.)),
+            Err(EgoError::InvalidConfigError(msg)) if msg.contains("target")
+        ));
+    }
+
+    #[test]
+    fn test_gp_config_theta_optimizer_serialization() {
+        let gp_config = GpConfig::default().theta_optimizer(crate::ThetaOptimizer::Lbfgsb);
+        let mut value = serde_json::to_value(&gp_config).unwrap();
+        assert_eq!(value["theta_optimizer"], "Lbfgsb");
+        let loaded: GpConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Lbfgsb);
+
+        // configurations saved before theta optimizer introduction load with COBYLA
+        value.as_object_mut().unwrap().remove("theta_optimizer");
+        let loaded: GpConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.theta_optimizer, crate::ThetaOptimizer::Cobyla);
+    }
+
+    #[test]
+    fn test_egor_config_feasibility_first_serialization() {
+        let config = EgorConfig::default().feasibility_first(true);
+        let mut value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["feasibility_first"], true);
+        let loaded: EgorConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
+            true
+        );
+
+        // configurations saved before feasibility_first introduction load with false
+        value.as_object_mut().unwrap().remove("feasibility_first");
+        let loaded: EgorConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["feasibility_first"],
+            false
+        );
+    }
+
+    #[test]
+    fn test_gp_config_without_noise_ratio_deserialization() {
+        let mut value = serde_json::to_value(GpConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("noise_ratio");
+        let gp_config: GpConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(gp_config.noise_ratio, ParamTuning::Fixed(0.));
     }
 }

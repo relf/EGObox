@@ -23,6 +23,7 @@
 //! - [`SurrogateState`] - GP surrogate model state (clusterings, hyperparameters, training data)
 //! - [`TregoState`] - Trust Region EGO algorithm state (sigma, iteration counters)
 //! - [`CoegoState`] - Cooperative EGO state (component activity for high-dim problems)
+//! - [`TsRegionState`] - Trust regions of Thompson Sampling candidates (centre, length, counters)
 //!
 //! ### Strategy Pattern for Algorithm Variants
 //!

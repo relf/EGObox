@@ -104,6 +104,57 @@ class TestSampling(unittest.TestCase):
         )
         np.testing.assert_allclose(actual, expected)
 
+    def test_sobol(self):
+        n = 256
+        x = egx.sampling([[0.0, 1.0]] * 5, n, method=egx.Sampling.SOBOL, seed=42)
+        self.assertEqual(x.shape, (n, 5))
+        # balanced: one point in each interval [k/n, (k+1)/n) of each variable
+        for col in x.T:
+            np.testing.assert_array_equal(np.sort(np.floor(col * n)), np.arange(n))
+        np.testing.assert_array_equal(
+            x, egx.sampling([[0.0, 1.0]] * 5, n, method=8, seed=42)
+        )
+        self.assertFalse(
+            np.array_equal(
+                x, egx.sampling([[0.0, 1.0]] * 5, n, method=egx.Sampling.SOBOL, seed=43)
+            )
+        )
+
+    def test_sobol_discrepancy(self):
+        from scipy.stats import qmc
+
+        n, nx = 256, 10
+        sobol = egx.sampling([[0.0, 1.0]] * nx, n, method=egx.Sampling.SOBOL, seed=0)
+        random = [
+            egx.sampling([[0.0, 1.0]] * nx, n, method=egx.Sampling.RANDOM, seed=seed)
+            for seed in range(5)
+        ]
+        self.assertLess(qmc.discrepancy(sobol), min(qmc.discrepancy(x) for x in random))
+
+    def test_sobol_mixed(self):
+        xtypes = [
+            egx.XSpec(egx.XType.FLOAT, [-5.0, 5.0]),
+            egx.XSpec(egx.XType.ENUM, tags=["blue", "red", "green"]),
+            egx.XSpec(egx.XType.INT, [-10, 10]),
+            egx.XSpec(egx.XType.ORD, [0, 2, 3]),
+        ]
+        x = egx.sampling(xtypes, 64, method=egx.Sampling.SOBOL, seed=42)
+        self.assertEqual(x.shape, (64, 4))
+        self.assertTrue(np.all((-5.0 <= x[:, 0]) & (x[:, 0] <= 5.0)))
+        self.assertEqual(set(x[:, 1]), {0.0, 1.0, 2.0})
+        np.testing.assert_array_equal(x[:, 2], np.round(x[:, 2]))
+        self.assertTrue(np.all((-10.0 <= x[:, 2]) & (x[:, 2] <= 10.0)))
+        self.assertEqual(set(x[:, 3]), {0.0, 2.0, 3.0})
+
+    def test_invalid_method(self):
+        with self.assertRaises(ValueError):
+            egx.sampling([[0.0, 1.0]], 4, method=9)
+
+    def test_sobol_too_many_dimensions(self):
+        egx.sampling([[0.0, 1.0]] * 1111, 4, method=egx.Sampling.SOBOL)
+        with self.assertRaisesRegex(ValueError, "limited to 1111 dimensions"):
+            egx.sampling([[0.0, 1.0]] * 1112, 4, method=egx.Sampling.SOBOL)
+
 
 if __name__ == "__main__":
     unittest.main()

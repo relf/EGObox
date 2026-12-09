@@ -8,7 +8,6 @@ use egobox_ego::{
     OptimResult,
     // QEiStrategy,
     Result,
-    RunInfo,
 };
 use egobox_moe::{CorrelationSpec, RegressionSpec};
 use ndarray::{Array, Array2, ArrayView2, Zip, array};
@@ -67,10 +66,6 @@ fn run_egor(dim: usize, outdir: &String, num: usize) -> Result<OptimResult<f64>>
         .verbose(log::LevelFilter::Info)
         .min_within(&xlimits)
         .expect("Egor configured")
-        .run_info(RunInfo {
-            fname: "ackley".to_string(),
-            num,
-        })
         .run()
 }
 

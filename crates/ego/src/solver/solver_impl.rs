@@ -142,6 +142,8 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorSolver<
             feasibility,
             fcstrs: &fcstrs,
             fcstr_specs,
+            // no state kept: initial trust regions of TS candidates
+            ts_regions: &[],
         };
         let candidates = self
             .select_candidates(&inputs, &mut surrogates, &mut rng)
@@ -293,6 +295,25 @@ where
         }
         let init = new_state.get_iter() == 0;
 
+        // Thompson Sampling trust regions: updated from the progress of their best points
+        let n_ts_regions = self.config.ts_trust_regions();
+        if n_ts_regions > 0 {
+            let merits = super::thompson::merits(
+                &y_data.view(),
+                &c_data.view(),
+                self.config.n_obj(),
+                &state.doe.cstr_tol,
+            );
+            super::thompson::update_regions(
+                &mut new_state.ts_regions,
+                n_ts_regions,
+                &super::thompson::unit_coordinates(&self.xlimits, &x_data.view()),
+                &merits,
+                self.config.batch_size(),
+            );
+        }
+        let ts_regions = new_state.ts_regions.clone();
+
         let n_obj = self.config.n_obj();
         // Multi-objective (ParEGO): weight vectors tried in a random order, a distinct one at each try
         let parego_weights = if self.config.is_scalarized() {
@@ -342,6 +363,7 @@ where
             let inputs = SelectionInputs {
                 init,
                 recluster,
+                ts_regions: &ts_regions,
                 ..SelectionInputs::from_state(
                     &state,
                     (x_data.view(), y_train.view(), c_data.view()),
@@ -381,7 +403,7 @@ where
                         self.config.max_point_addition_retries()
                     );
                     info!("Consider solver has converged");
-                    return Err(EgoError::NoMorePointToAddError(Box::new(new_state)));
+                    return Ok(new_state.terminate_with(crate::TerminationReason::SolverConverged));
                 }
             } else {
                 // ok point added we can go on
@@ -672,7 +694,7 @@ where
             // (iteration boundaries are not kept in the state)
             let n_prev_rows = y_data
                 .nrows()
-                .saturating_sub(n_iters * self.config.qei_config.batch)
+                .saturating_sub(n_iters * self.config.batch_size())
                 .max(1);
             let (hv_prev, hv_now) = crate::moo::hypervolume::hypervolume_progress(
                 y_data,
@@ -695,6 +717,6 @@ where
 
     /// Global index of the first point of iteration `iter` (`iter * batch`)
     pub(crate) fn point_index(&self, iter: u64) -> usize {
-        iter as usize * self.config.qei_config.batch
+        iter as usize * self.config.batch_size()
     }
 }

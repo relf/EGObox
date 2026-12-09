@@ -140,7 +140,7 @@ pub struct EgorSolver<SB: SurrogateBuilder, C: CstrFn = Cstr> {
     #[serde(skip)]
     pub(crate) cancellation: Cancellation,
     /// Phantom data for constraint function type
-    pub phantom: PhantomData<C>,
+    pub(crate) phantom: PhantomData<C>,
 }
 
 /// Build `xtypes` from simple float bounds of `x` input components when x belongs to R^n.
@@ -416,16 +416,10 @@ where
 
     /// Tolerances of the `n_cstr` internal constraints (surrogated then function constraints):
     /// the configured ones padded with default tolerance
+    /// (checked when the optimizer is built, checked again for a configuration loaded from
+    /// a checkpoint)
     fn internal_cstr_tol(&self, n_cstr: usize) -> Result<Array1<f64>> {
-        if let Some(cstr_tol) = self.config.cstr_tol.as_ref()
-            && cstr_tol.len() > n_cstr
-        {
-            return Err(EgoError::InvalidConfigError(format!(
-                "cstr_tol length ({}) is larger than total internal constraint count ({})",
-                cstr_tol.len(),
-                n_cstr
-            )));
-        }
+        self.config.check_cstr_tol_len(n_cstr)?;
         Ok(self.config.cstr_tol_padded(n_cstr))
     }
 
@@ -514,9 +508,6 @@ where
         match self.global_step(problem, state.clone()) {
             // interrupted before evaluating any new point: the iteration is dropped
             Err(err) if err.is_interruption() => Err(EgoError::Interrupted),
-            Err(EgoError::NoMorePointToAddError(state)) => {
-                Ok(state.terminate_with(TerminationReason::SolverConverged))
-            }
             // models trained before evaluating any new point
             Err(err @ EgoError::MoeError(_)) => Ok(exit_on_training_failure(err, state)),
             result => exit_on_objective_error(result, state),

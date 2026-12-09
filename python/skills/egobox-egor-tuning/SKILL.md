@@ -32,7 +32,7 @@ The cookbook contains 13 practical recipes covering:
 - Cheap constraints
 - Warm restarts from existing DOE
 - Constrained engineering problems with active constraints (e.g. MDO)
-- Batch Thompson Sampling in low dimension
+- Batch Thompson Sampling
 
 ---
 
@@ -94,20 +94,26 @@ When parallel evaluations are available:
 - Use `QEiConfig` with appropriate batch size
 - Batch size ≈ dimension/10 is a good starting point
 - Strategy `KB` works well for most cases
-- In low dimension (nx ≲ 8), try `infill_strategy=egx.InfillStrategy.TS` with the same `QEiConfig(batch=...)`:
-  batch points come from independent posterior samples, with one GP training per iteration
+- From nx ≈ 10 on, in particular on multimodal objectives, try `infill_strategy=egx.InfillStrategy.TS` with
+  the same `QEiConfig(batch=...)`: batch points come from independent posterior samples in a trust region,
+  with one GP training per iteration
 
 ### Thompson Sampling (`InfillStrategy.TS`)
 
 Use it:
 
-- for batches in low dimension (nx ≲ 8), in particular on multimodal objectives
-- with an initial DOE spread over the domain (e.g. `n_doe` ≈ 3 × nx): TS follows the GP belief, with
-  a tiny DOE it keeps sampling the current basin (2 successes out of 10 seeds on xsinx with 3 points)
+- for batches from nx ≈ 10 on, in particular on multimodal objectives (30 seeds, batch 4: better than
+  Kriging Believer qEI on Ackley 10D, equal on Rosenbrock and Michalewicz 10D)
+- when the infill optimization is expensive compared to the evaluations (many constraints, high
+  dimension): candidates are drawn in a trust region around the best point (TuRBO/SCBO), no infill
+  optimization is run (MOPTA08, 124D, 68 constraints: about a minute per iteration)
+- with an initial DOE spread over the domain (e.g. `n_doe` ≈ 3 × nx): TS follows the GP belief
 
 Avoid it:
 
-- in high dimension: the candidate set (`min(100 * nx, 1000)` points) gets sparse
+- when evaluations are expensive and their number is the limit, in low dimension (nx ≲ 6) in
+  particular: LogEI is as good or better per evaluation
+- with discrete variables in low dimension: candidates are then global, sparse in larger spaces
 - when TREGO, CoEGO, clustered GPs (`n_clusters != 1`), `cstr_infill`, feasible infill strategies or
   `FailsafeStrategy.VIABILITY` are needed: they are rejected with TS (`ValueError`)
 
@@ -147,7 +153,7 @@ See [examples directory](examples/) for concrete use cases:
 - `parallel.yaml` - Batch/parallel evaluation setup
 - `bad_progress.yaml` - Stagnation recovery strategies
 - `constrained_engineering.yaml` - Constrained engineering problem with active constraints
-- `thompson_sampling.yaml` - Batch Thompson Sampling in low dimension
+- `thompson_sampling.yaml` - Batch Thompson Sampling
 
 ---
 

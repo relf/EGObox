@@ -12,7 +12,7 @@ keywords = [
     "design",
     "experiments",
     "lhs",
-    "full-factorial",
+    "sobol",
 ]
 categories = ["algorithms", "mathematics", "science"]
 

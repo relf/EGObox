@@ -43,8 +43,6 @@
 //! println!("xsinx min result = {} at {}", y_doe.row(best), doe.row(best));
 //! ```
 //!
-use std::marker::PhantomData;
-
 use crate::{EgorConfig, EgorSolver, errors::Result, to_xtypes, types::*};
 use egobox_gp::Cancellation;
 use egobox_moe::{DesignSpace, GpMixtureParams, MixintGpMixtureParams, to_continuous_space};
@@ -55,12 +53,11 @@ use serde::{Serialize, de::DeserializeOwned};
 /// EGO optimizer service builder allowing to use Egor optimizer
 /// as a service.
 ///
-pub struct EgorServiceFactory<C: CstrFn = Cstr> {
+pub struct EgorServiceFactory {
     config: EgorConfig,
-    phantom: PhantomData<C>,
 }
 
-impl<C: CstrFn> EgorServiceFactory<C> {
+impl EgorServiceFactory {
     /// Function to be minimized domain should be basically R^nx -> R^ny
     /// where nx is the dimension of input x and ny the output dimension
     /// equal to `n_obj` objectives (1 by default) + `n_cstr` constraints.
@@ -71,7 +68,6 @@ impl<C: CstrFn> EgorServiceFactory<C> {
     pub fn optimize() -> Self {
         EgorServiceFactory {
             config: EgorConfig::default(),
-            phantom: PhantomData,
         }
     }
 
@@ -89,7 +85,7 @@ impl<C: CstrFn> EgorServiceFactory<C> {
     pub fn min_within(
         self,
         xlimits: &ArrayBase<impl Data<Elem = f64>, Ix2>,
-    ) -> Result<EgorServiceApi<GpMixtureParams<f64>, C>> {
+    ) -> Result<EgorServiceApi<GpMixtureParams<f64>>> {
         self.build(&to_xtypes(xlimits), None)
     }
 
@@ -99,7 +95,7 @@ impl<C: CstrFn> EgorServiceFactory<C> {
     pub fn min_within_mixint_space(
         self,
         xtypes: &[XType],
-    ) -> Result<EgorServiceApi<MixintGpMixtureParams, C>> {
+    ) -> Result<EgorServiceApi<MixintGpMixtureParams>> {
         self.build(xtypes, None)
     }
 
@@ -113,7 +109,7 @@ impl<C: CstrFn> EgorServiceFactory<C> {
     pub fn min_within_design_space(
         self,
         design_space: &DesignSpace,
-    ) -> Result<EgorServiceApi<MixintGpMixtureParams, C>> {
+    ) -> Result<EgorServiceApi<MixintGpMixtureParams>> {
         self.build(design_space.xtypes(), Some(design_space.clone()))
     }
 
@@ -123,21 +119,28 @@ impl<C: CstrFn> EgorServiceFactory<C> {
         self,
         xtypes: &[XType],
         design_space: Option<DesignSpace>,
-    ) -> Result<EgorServiceApi<SB, C>> {
-        let config = self.config.xtypes(xtypes).design_space(design_space);
+    ) -> Result<EgorServiceApi<SB>> {
+        let config = self
+            .config
+            .xtypes(xtypes)
+            .design_space(design_space)
+            .check()?;
+        // no function constraints in the service
+        config.check_cstr_tol_len(config.n_internal_cstr())?;
         Ok(EgorServiceApi {
-            solver: EgorSolver::new(config.check()?),
+            solver: EgorSolver::new(config),
         })
     }
 }
 
 /// Egor optimizer service API.
 #[derive(Clone)]
-pub struct EgorServiceApi<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn = Cstr> {
-    solver: EgorSolver<SB, C>,
+pub struct EgorServiceApi<SB: SurrogateBuilder + Serialize + DeserializeOwned> {
+    /// Function constraints are not supported by the service
+    solver: EgorSolver<SB, Cstr>,
 }
 
-impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorServiceApi<SB, C> {
+impl<SB: SurrogateBuilder + Serialize + DeserializeOwned> EgorServiceApi<SB> {
     /// Given an evaluated doe (x, y) data, return the next promising x point
     /// where optimum may be located with regard to the infill criterion.
     /// This function inverses the control of the optimization and can be used
@@ -204,20 +207,17 @@ impl<SB: SurrogateBuilder + Serialize + DeserializeOwned, C: CstrFn> EgorService
 }
 
 /// Egor Service
-pub type EgorServiceBuilder = EgorServiceFactory<Cstr>;
+pub type EgorServiceBuilder = EgorServiceFactory;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::xsinx;
     use approx::assert_abs_diff_eq;
     use egobox_moe::{CorrelationSpec, RegressionSpec};
-    use ndarray::{ArrayView2, Axis, array, concatenate};
+    use ndarray::{Array1, ArrayView2, Axis, array, concatenate};
 
     use ndarray_stats::QuantileExt;
-
-    fn xsinx(x: &ArrayView2<f64>) -> Array2<f64> {
-        (x - 3.5) * ((x - 3.5) / std::f64::consts::PI).mapv(|v| v.sin())
-    }
 
     #[test]
     fn test_suggest_interrupted() {
@@ -234,6 +234,21 @@ mod tests {
         ));
         // not interrupted
         assert_eq!(ego.best_index(&doe, &y_doe), 2);
+    }
+
+    #[test]
+    fn test_cstr_tol_length_checked_when_built() {
+        let build = |n_tols: usize| {
+            EgorServiceBuilder::optimize()
+                .configure(|conf| conf.n_cstr(1).cstr_tol(Array1::from_elem(n_tols, 1e-3)))
+                .min_within(&array![[0., 25.]])
+                .map(|_| ())
+        };
+        assert!(build(1).is_ok());
+        assert!(matches!(
+            build(2),
+            Err(crate::EgoError::InvalidConfigError(_))
+        ));
     }
 
     #[test]
