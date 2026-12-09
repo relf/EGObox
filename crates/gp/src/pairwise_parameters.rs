@@ -1,6 +1,6 @@
 use crate::correlation_models::{CorrelationModel, SquaredExponentialCorr};
 use crate::errors::{GpError, Result};
-use crate::{Cancellation, GP_COBYLA_MAX_EVAL, GP_COBYLA_MIN_EVAL, GP_OPTIM_N_START, ThetaTuning};
+use crate::{Cancellation, GP_OPTIM_MAX_EVAL, GP_OPTIM_MIN_EVAL, GP_OPTIM_N_START, ThetaTuning};
 use linfa::{Float, ParamGuard};
 use ndarray::{Array1, ArrayBase, Data, Ix2, array};
 #[cfg(feature = "serializable")]
@@ -122,7 +122,7 @@ impl<F: Float, Corr: CorrelationModel<F>> Default for PairwiseValidParams<F, Cor
             },
             likelihood: PairwiseLikelihood::default(),
             n_start: GP_OPTIM_N_START,
-            max_eval: GP_COBYLA_MAX_EVAL,
+            max_eval: GP_OPTIM_MAX_EVAL,
             nugget: F::cast(1e-5),
             tie_variance: F::cast(0.15),
             reject_threshold: F::cast(-0.75),
@@ -283,7 +283,7 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseGpParams<F, Corr> {
 
     /// Set maximum number of COBYLA evaluations per multistart run.
     pub fn max_eval(mut self, max_eval: usize) -> Self {
-        self.0.max_eval = GP_COBYLA_MIN_EVAL.max(max_eval);
+        self.0.max_eval = GP_OPTIM_MIN_EVAL.max(max_eval);
         self
     }
 

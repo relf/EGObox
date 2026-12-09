@@ -3,7 +3,8 @@ use crate::correlation_models::CorrelationModel;
 use crate::errors::{GpError, Result};
 use crate::linalg::{UPLO, cholesky, solve_triangular};
 use crate::optimization::{
-    CobylaParams, broadcast_bounds, broadcast_theta0, multistart_minimize, prepare_multistart,
+    Algorithm, OptimParams, broadcast_bounds, broadcast_theta0, multistart_minimize,
+    prepare_multistart,
 };
 use crate::pairwise_parameters::{
     PairwiseGpParams, PairwiseLikelihood, PairwiseValidParams, PreferenceComparison,
@@ -235,7 +236,7 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
         let eye_weights = Array2::<f64>::eye(nx);
         let nugget_f64 = self.nugget.to_f64().unwrap_or(1e-5);
 
-        let theta0 = broadcast_theta0(self.theta_tuning.init(), nx);
+        let theta0 = broadcast_theta0(self.theta_tuning.init(), nx)?;
         let theta0_f64 = theta0.mapv(|v| v.to_f64().unwrap_or(0.5));
 
         // Reinterpret Corr on f64 coordinates by evaluating kernel via F conversions
@@ -258,15 +259,16 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
                 if obs_rows.is_empty() {
                     theta0_f64
                 } else {
-                    let b_vec = broadcast_bounds(bounds, nx);
+                    let b_vec = broadcast_bounds(bounds, nx)?;
                     let b_f64: Vec<(f64, f64)> = b_vec
                         .iter()
                         .map(|(lo, up)| (lo.to_f64().unwrap_or(1e-2), up.to_f64().unwrap_or(10.0)))
                         .collect();
                     let (inits, log_bounds) = prepare_multistart(self.n_start, &theta0_f64, &b_f64);
-                    let cobyla = CobylaParams {
+                    let optim = OptimParams {
+                        algorithm: Algorithm::Cobyla,
                         maxeval: self.max_eval,
-                        ..CobylaParams::default()
+                        ..OptimParams::default()
                     };
                     let (best_neg_ev, opt_log_theta) = multistart_minimize(
                         |u_log10: &[f64], _grad: Option<&mut [f64]>, _data: &mut ()| -> f64 {
@@ -280,7 +282,7 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
                         },
                         &inits,
                         &log_bounds,
-                        cobyla,
+                        optim,
                         &self.cancellation,
                     );
                     if self.cancellation.is_cancelled() {
@@ -301,7 +303,7 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
                 if obs_rows.is_empty() || active.is_empty() {
                     theta0_f64
                 } else {
-                    let full_bounds = broadcast_bounds(bounds, nx);
+                    let full_bounds = broadcast_bounds(bounds, nx)?;
                     let active_init = Array1::from_iter(active.iter().map(|&i| theta0_f64[i]));
                     let active_bounds: Vec<(f64, f64)> = active
                         .iter()
@@ -314,9 +316,10 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
                         .collect();
                     let (inits, log_bounds) =
                         prepare_multistart(self.n_start, &active_init, &active_bounds);
-                    let cobyla = CobylaParams {
+                    let optim = OptimParams {
+                        algorithm: Algorithm::Cobyla,
                         maxeval: self.max_eval,
-                        ..CobylaParams::default()
+                        ..OptimParams::default()
                     };
                     let (best_neg_ev, opt_log_active) = multistart_minimize(
                         |u_log10: &[f64], _grad: Option<&mut [f64]>, _data: &mut ()| -> f64 {
@@ -332,7 +335,7 @@ impl<F: Float, Corr: CorrelationModel<F>> PairwiseValidParams<F, Corr> {
                         },
                         &inits,
                         &log_bounds,
-                        cobyla,
+                        optim,
                         &self.cancellation,
                     );
                     if self.cancellation.is_cancelled() {
