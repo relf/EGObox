@@ -2534,7 +2534,8 @@ class InfillStrategy(enum.Enum):
     TS = ...
     r"""
     Thompson Sampling (TS), exact on a discrete candidate set: joint posterior samples of the
-    surrogates on a LHS of the domain completed with points around the best point, the minimizer
+    surrogates on points of a trust region around the best point (TuRBO/SCBO), or with discrete
+    variables on a LHS of the domain completed with points around the best point, the minimizer
     of each sample being a candidate (max(10, 4 * batch) samples per iteration).
     Constraint surrogates are sampled as well. Requires a single-cluster GP, no TREGO nor CoEGO.
     Better used with an initial DOE spread over the domain

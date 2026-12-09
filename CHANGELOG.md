@@ -101,6 +101,37 @@
   is a power of 2. `egobox-moe`: `MixintContext::create_sobol_sampling`. Python: `Sampling.SOBOL` method of
   `sampling()`, for continuous, mixed-integer and hierarchical design spaces
   by @relf in <https://github.com/relf/EGObox/pull/622>
+* Thompson Sampling: `ThompsonSampling::trust_regions(m)` draws the candidates in `m` trust regions, as TuRBO and
+  SCBO do (Eriksson et al., 2019; Eriksson and Poloczek, 2021), for high dimension where global candidates are too
+  sparse. Each region is a box of side 0.8 (relative to the domain ranges) around its best point, stretched along
+  the variables of large GP lengthscales, each candidate replacing about 20 components of that point with the ones of
+  a scrambled Sobol' point of the box. The side is halved after `ceil(max(4, nx) / batch)` iterations without
+  improving the region's best point, doubled after 3 improvements (up to 1.6), restarted below `0.5^7`. Several
+  regions (TuRBO-m) start at distinct good points; each posterior sample selects the best candidate over the
+  regions. Their state, `EgorState::ts_regions` (`TsRegionState`), is resumed by hot start. Not supported with
+  hierarchical design spaces nor several objectives. **One region by default** with continuous variables and a single
+  objective (also Python `InfillStrategy.TS`): better than or equal to global candidates on all benchmark cases
+  (2D–10D, 30 seeds), `trust_regions(0)` sets global candidates, still the default with discrete variables
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* Thompson Sampling: `ThompsonSampling::batch(q)` sets the number of points per iteration (1 by default): TS handles
+  its batches itself, without the qEI configuration (Kriging believer virtual points, `optmod` periodic
+  hyperparameters optimization). Python `QEiConfig(batch=q)` sets it with `InfillStrategy.TS`, as before
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* Thompson Sampling: the posterior distributions of the surrogates on the candidates are computed in parallel
+  (MOPTA08, 124D with 68 constraints: 5× faster iterations), GP correlation matrices between many points being
+  computed by blocks of rows to bound their memory
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
+  longer load
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: `InfillStrategy::TS` (Python `InfillStrategy.TS`) draws its candidates in a trust region by
+  default with continuous variables: results differ from 1.2.0, `ThompsonSampling::default().trust_regions(0)` gives
+  the global candidates back
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: a qEI batch (`configure_qei(|qei| qei.batch(q))`, q > 1) with Thompson Sampling is refused, use
+  `infill_criterion(Box::new(ThompsonSampling::default().batch(q)))` (Python is unchanged). TS batches no longer
+  re-optimize hyperparameters every `optmod` points: the z-score trigger applies, as with a single point
+  by @relf in <https://github.com/relf/EGObox/pull/623>
 
 ## Version 1.2.0 - 01/12/2026
 

@@ -155,8 +155,8 @@ Rule of thumb:
 
 - around d=50, try batch=5
 - around d=100, try batch=10
-- in low dimension (d ≲ 8), Thompson Sampling is an alternative, see
-  [Recipe 13](#recipe-13-batch-thompson-sampling-in-low-dimension)
+- from d ≈ 10 on, in particular with a multimodal objective, Thompson Sampling is an
+  alternative, see [Recipe 13](#recipe-13-batch-thompson-sampling)
 
 ## Recipe 6: Stagnation or Poor Progress
 
@@ -488,13 +488,14 @@ Note:
 - Compare configurations with at least two seeds: in this case study the seed alone changed
   the final objective by up to 1.3%.
 
-## Recipe 13: Batch Thompson Sampling in Low Dimension
+## Recipe 13: Batch Thompson Sampling
 
 Use when:
 
 - you can evaluate several points concurrently
-- the dimension is low (d ≲ 8)
-- the objective may be multimodal
+- the dimension is moderate to high (d ≳ 10), in particular with a multimodal objective
+- the infill criterion optimization is expensive compared to the evaluations (many constraints,
+  high dimension): a TS iteration needs no infill optimization
 
 Suggested setup:
 
@@ -511,26 +512,37 @@ res = optim.minimize(fun, max_iters=20, seed=42)
 
 Why it helps:
 
-- At each iteration, joint samples of the GP posterior are drawn on a candidate set (a LHS of the
-  domain plus points around the best point): the minimizer of each sample is a batch point.
-  The batch comes from independent samples with a single GP training per iteration, instead of
-  Kriging Believer fantasy points, and no infill criterion optimization is run.
+- At each iteration, joint samples of the GP posterior are drawn on candidate points of a trust
+  region around the best point (TuRBO/SCBO): a box that grows after improvements and shrinks after
+  failures, each candidate changing about 20 components of the best point. The minimizer of each
+  sample is a batch point. The batch comes from independent samples with a single GP training per
+  iteration, instead of Kriging Believer fantasy points, and no infill criterion optimization is run.
 - Samples are drawn without replacement: each iteration adds `batch` distinct points, even when
   the GP posterior is concentrated.
 - Constraint surrogates are sampled as well (SCBO rule): the batch point minimizes the objective
   sample among the points feasible for the constraint samples, or the total constraint violation
   when none is.
 
+What to expect (30 seeds, same budget in evaluations):
+
+- in 2D–6D, LogEI is as good or better per evaluation, with or without batches
+- in 10D, TS matches LogEI, and beats Kriging Believer batches on a multimodal objective (Ackley)
+- on MOPTA08 (124D, 68 constraints, batch 10), TS iterations take about a minute where LogEI with
+  CoEGO takes about an hour late in the run, but LogEI reaches better values for the same
+  number of evaluations
+
 Rule of thumb:
 
-- Spread the initial DOE (e.g. `n_doe = 3 * d`): TS follows the GP belief, and with a few points
-  a GP confident that unexplored regions are high keeps sampling the current basin.
+- Prefer LogEI when evaluations are expensive and their number is the limit, in low dimension
+  in particular.
+- Spread the initial DOE (e.g. `n_doe = 3 * d`): TS follows the GP belief.
 - Keep `cstr_infill=False` and scale constraints to order 1.
-- Only `QEiConfig.batch` is used: `QEiConfig.strategy`, `infill_optimizer` and `infill_n_start`
-  have no effect.
+- Only `QEiConfig.batch` is used: `QEiConfig.strategy`, `optim_every`, `infill_optimizer` and
+  `infill_n_start` have no effect.
+- With discrete variables, the candidates are global (a LHS of the domain completed with points
+  around the best point): a trust region holds too few discrete points to fill batches.
 - TS is rejected (`ValueError`) with `trego`, `coego_n_coop`, `cstr_infill`, `feasible_infill_strategy`,
   `FailsafeStrategy.VIABILITY` or `GpConfig(n_clusters != 1)`.
-- Avoid it in high dimension: the candidate set (`min(100 * d, 1000)` points) gets sparse.
 
 ## Recipe 14: Hierarchical (Conditional) Variables
 

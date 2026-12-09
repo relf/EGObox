@@ -1198,6 +1198,15 @@ impl Egor {
             .hot_start(hot_start.into())
             .failsafe_strategy(self.failsafe_strategy.into());
 
+        // Thompson Sampling has its own batch, the qEI one being refused with it
+        if matches!(self.infill_strategy, InfillStrategy::Ts) {
+            config = config
+                .infill_criterion(Box::new(
+                    egobox_ego::criteria::ThompsonSampling::default().batch(self.qei_config.batch),
+                ))
+                .configure_qei(|qei_config| qei_config.batch(1));
+        }
+
         if let Some(target) = self.target {
             config = config.target(target);
         }

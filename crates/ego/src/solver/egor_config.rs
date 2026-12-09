@@ -215,7 +215,9 @@ impl GpConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QEiConfig {
     /// Number of points returned by EGO iteration (aka qEI Multipoint strategy)
-    /// Actually as some point determination may fail (at most q_batch are returned)
+    /// Actually as some point determination may fail (at most q_batch are returned).
+    /// Not used by Thompson Sampling, which has its own (see
+    /// [`crate::criteria::ThompsonSampling::batch`])
     pub(crate) batch: usize,
     /// Multipoint strategy used to get several points to be evaluated at each iteration
     pub(crate) strategy: QEiStrategy,
@@ -238,7 +240,8 @@ impl Default for QEiConfig {
 }
 
 impl QEiConfig {
-    /// Sets number of parallel evaluations
+    /// Sets number of parallel evaluations. Not supported with Thompson Sampling, which sets its
+    /// own batch (see [`crate::criteria::ThompsonSampling::batch`])
     pub fn batch(mut self, batch: usize) -> Self {
         self.batch = batch;
         self
@@ -328,7 +331,8 @@ impl RuntimeFlags {
 pub struct ValidEgorConfig {
     /// Max number of function iterations allocated to find the optimum (aka iteration budget)
     /// Note 1 : The number of cost function evaluations is deduced using the following formula (n_doe + max_iters)
-    /// Note 2 : When q_batch > 1, the number of cost function evaluations is (n_doe + max_iters * q_batch)
+    /// Note 2 : When q_batch > 1, the number of cost function evaluations is (n_doe + max_iters * q_batch),
+    /// q_batch being the Thompson Sampling batch with this infill strategy
     /// is is an upper bounds as some points may be rejected as being to close to previous ones.   
     pub(crate) max_iters: usize,
     /// Number of starts for multistart approach used for optimization
@@ -566,12 +570,27 @@ impl ValidEgorConfig {
         } else if self.runtime_flags.use_gp_var_portfolio {
             Some("GP variance portfolio".to_string())
         } else if let Some(ts) = self.infill_criterion.thompson_sampling()
-            && ts.n_draws(self.qei_config.batch) < self.qei_config.batch.max(1)
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
+            && self.design_space.is_some()
+        {
+            Some("trust region with a hierarchical design space".to_string())
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.trust_regions_setting().is_some_and(|m| m > 0)
+            && self.n_obj > 1
+        {
+            Some("trust region with several objectives".to_string())
+        } else if self.infill_criterion.thompson_sampling().is_some() && self.qei_config.batch > 1 {
+            Some(format!(
+                "qEI batch of {} points (set the batch with ThompsonSampling::batch)",
+                self.qei_config.batch
+            ))
+        } else if let Some(ts) = self.infill_criterion.thompson_sampling()
+            && ts.n_draws() < ts.batch_size()
         {
             Some(format!(
                 "{} draws for a batch of {} points (draws >= batch required)",
-                ts.n_draws(self.qei_config.batch),
-                self.qei_config.batch
+                ts.n_draws(),
+                ts.batch_size()
             ))
         } else {
             None
@@ -592,6 +611,32 @@ impl ValidEgorConfig {
     /// Whether several objectives are each modeled with a surrogate
     pub(crate) fn is_per_objective(&self) -> bool {
         self.n_obj > 1 && !self.is_scalarized()
+    }
+
+    /// Number of points evaluated per iteration: the Thompson Sampling batch with this
+    /// infill strategy, the qEI one otherwise
+    pub(crate) fn batch_size(&self) -> usize {
+        match self.infill_criterion.thompson_sampling() {
+            Some(ts) => ts.batch_size(),
+            None => self.qei_config.batch,
+        }
+    }
+
+    /// Number of trust regions of the Thompson Sampling candidates, 0 for global candidates
+    /// (and without Thompson Sampling): the set one, by default one with continuous variables
+    /// and a single objective (see [`crate::criteria::ThompsonSampling::trust_regions`])
+    pub(crate) fn ts_trust_regions(&self) -> usize {
+        match self.infill_criterion.thompson_sampling() {
+            Some(ts) => {
+                ts.trust_regions_setting()
+                    .unwrap_or(if self.discrete() || self.n_obj > 1 {
+                        0
+                    } else {
+                        1
+                    })
+            }
+            None => 0,
+        }
     }
 
     /// Number of surrogate models of the objective(s)
@@ -1289,6 +1334,34 @@ mod tests {
     }
 
     #[test]
+    fn test_ts_trust_regions_default() {
+        let ts = || EgorConfig::default().infill_strategy(InfillStrategy::TS);
+        let regions = |config: EgorConfig, xtypes: &[XType]| {
+            config.xtypes(xtypes).check().unwrap().ts_trust_regions()
+        };
+        let float = [XType::Float(0., 25.)];
+        let int = [XType::Int(0, 25)];
+        // one region with continuous variables and a single objective
+        assert_eq!(regions(ts(), &float), 1);
+        // global candidates with discrete variables or several objectives
+        assert_eq!(regions(ts(), &int), 0);
+        let parego = ts()
+            .n_obj(2)
+            .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo));
+        assert_eq!(regions(parego, &float), 0);
+        // the set number otherwise
+        let set = |m| {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_regions(m),
+            ))
+        };
+        assert_eq!(regions(set(0), &float), 0);
+        assert_eq!(regions(set(3), &int), 3);
+        // no Thompson Sampling
+        assert_eq!(regions(EgorConfig::default(), &float), 0);
+    }
+
+    #[test]
     fn test_invalid_ts_configs() {
         let invalid = |configure: fn(EgorConfig) -> EgorConfig| {
             let res = checked(configure(
@@ -1312,21 +1385,49 @@ mod tests {
         assert!(invalid(|cfg| {
             cfg.configure_runtime_flags(|flags| flags.use_gp_var_portfolio(true))
         }));
+        // fewer draws than batch points
         assert!(invalid(|cfg| {
             cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().draws(2),
+                crate::criteria::ThompsonSampling::default()
+                    .draws(2)
+                    .batch(3),
             ))
-            .configure_qei(|qei| qei.batch(3))
         }));
         assert!(!invalid(|cfg| {
             cfg.infill_criterion(Box::new(
-                crate::criteria::ThompsonSampling::default().draws(3),
+                crate::criteria::ThompsonSampling::default()
+                    .draws(3)
+                    .batch(3),
             ))
-            .configure_qei(|qei| qei.batch(3))
         }));
+        // TS has its own batch: a qEI batch is refused, pointing to it
+        let qei_batch = checked(
+            EgorConfig::default()
+                .infill_strategy(InfillStrategy::TS)
+                .configure_qei(|qei| qei.batch(3)),
+        );
+        assert!(
+            matches!(qei_batch, Err(EgoError::InvalidConfigError(msg)) if msg.contains("ThompsonSampling::batch"))
+        );
+        assert!(!invalid(|cfg| cfg.configure_qei(|qei| qei.optmod(2))));
         assert!(!invalid(|cfg| cfg
             .n_obj(2)
             .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))));
+        // trust region: neither hierarchical design spaces nor several objectives
+        let trust_region = || {
+            EgorConfig::default().infill_criterion(Box::new(
+                crate::criteria::ThompsonSampling::default().trust_regions(3),
+            ))
+        };
+        let ts_error = |res: Result<_>| matches!(res, Err(EgoError::InvalidConfigError(msg)) if msg.contains("trust region"));
+        let ds = DesignSpace::new(&[XType::Float(0., 1.), XType::Float(0., 1.)]);
+        assert!(ts_error(checked(trust_region().design_space(Some(ds)))));
+        assert!(ts_error(checked(
+            trust_region()
+                .n_obj(2)
+                .configure_moo(|moo| moo.strategy(crate::MooStrategy::ParEgo))
+        )));
+        assert!(checked(trust_region()).is_ok());
     }
 
     #[test]
