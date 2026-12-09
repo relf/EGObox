@@ -41,6 +41,11 @@ pub const GP_COBYLA_MIN_EVAL: usize = GP_OPTIM_MIN_EVAL;
 #[deprecated(since = "0.39.0", note = "use GP_OPTIM_MAX_EVAL")]
 pub const GP_COBYLA_MAX_EVAL: usize = GP_OPTIM_MAX_EVAL;
 
+/// Number of pairwise differences of points (rows times components) computed at a time for
+/// correlation matrices between many points (prediction, posterior covariance): bounds their
+/// memory (32 MB in f64) whatever the number of points
+const CORRELATION_BLOCK_SIZE: usize = 1 << 22;
+
 /// Internal parameters computed Gp during training
 /// used later on in prediction computations
 #[derive(Default, Debug)]
@@ -340,14 +345,7 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         let corr = self._compute_correlation(&xnorm);
         let (rt, u) = self._compute_rt_u(&xnorm, &corr);
 
-        let cross_dx = self.kernel_distances(pairwise_differences(&xnorm, &xnorm));
-        let k = self
-            .params
-            .corr
-            .rval_from_distances(&cross_dx, &self.theta, &self.w_star);
-        let k = k
-            .into_shape_with_order((xnorm.nrows(), xnorm.nrows()))
-            .unwrap();
+        let k = self.correlation_between(&xnorm, &xnorm);
 
         // let cov_matrix =
         //     &array![self.inner_params.sigma2] * (k - rt.t().to_owned().dot(&rt) + u.t().dot(&u));
@@ -375,16 +373,35 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
 
     /// Compute correlation matrix given x points specified as a (n, nx) matrix
     fn _compute_correlation(&self, xnorm: &ArrayBase<impl Data<Elem = F>, Ix2>) -> Array2<F> {
-        // Get pairwise componentwise L1-distances to the input training set
-        let dx = self.kernel_distances(pairwise_differences(xnorm, &self.xt_norm.data));
-        // Compute the correlation function
-        let r = self
-            .params
-            .corr
-            .rval_from_distances(&dx, &self.theta, &self.w_star);
-        let n_obs = xnorm.nrows();
-        let nt = self.xt_norm.data.nrows();
-        r.into_shape_with_order((n_obs, nt)).unwrap().to_owned()
+        self.correlation_between(xnorm, &self.xt_norm.data)
+    }
+
+    /// Correlation matrix (na, nb) between normalized points `a` (na, nx) and `b` (nb, nx).
+    /// Computed by blocks of rows of `a`, so that the pairwise differences of the points
+    /// ((na * nb, nx), and their transforms) are never held at once: about
+    /// [`CORRELATION_BLOCK_SIZE`] differences at a time. Each value is computed as with the
+    /// whole matrix of differences.
+    fn correlation_between(
+        &self,
+        a: &ArrayBase<impl Data<Elem = F>, Ix2>,
+        b: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    ) -> Array2<F> {
+        let (na, nb) = (a.nrows(), b.nrows());
+        let mut r = Array2::zeros((na, nb));
+        let rows = (CORRELATION_BLOCK_SIZE / (nb * a.ncols()).max(1)).max(1);
+        for (a_rows, mut r_rows) in a
+            .axis_chunks_iter(Axis(0), rows)
+            .zip(r.axis_chunks_iter_mut(Axis(0), rows))
+        {
+            // pairwise componentwise differences of the block rows with the `b` points
+            let dx = self.kernel_distances(pairwise_differences(&a_rows, b));
+            let block = self
+                .params
+                .corr
+                .rval_from_distances(&dx, &self.theta, &self.w_star);
+            r_rows.assign(&block.into_shape_with_order((a_rows.nrows(), nb)).unwrap());
+        }
+        r
     }
 
     /// Distances given to the correlation model for the differences `d` (n, nx)
@@ -1920,6 +1937,36 @@ mod tests {
             .unwrap();
         let trajs = krg.sample(&x, n_traj);
         assert_eq!(&[n_plot, n_traj], trajs.shape())
+    }
+
+    #[test]
+    fn test_correlation_by_blocks() {
+        // correlation matrices computed by blocks of rows are the ones computed at once,
+        // with KPLS weights too
+        let mut rng = Xoshiro256Plus::seed_from_u64(42);
+        let xt = Array::random_using((20, 4), Uniform::new(-1., 1.), &mut rng);
+        let yt = xt.map_axis(Axis(1), |x| x.sum() + x[0] * x[1]);
+        let a = Array::random_using((1500, 4), Uniform::new(-1., 1.), &mut rng);
+        let b = Array::random_using((800, 4), Uniform::new(-1., 1.), &mut rng);
+        // CORRELATION_BLOCK_SIZE / (800 * 4) = 1310 rows: 2 blocks
+        assert!(CORRELATION_BLOCK_SIZE / (b.nrows() * b.ncols()) < a.nrows());
+        for kpls_dim in [None, Some(2)] {
+            let gp = GaussianProcess::<f64, ConstantMean, SquaredExponentialCorr>::params(
+                ConstantMean::default(),
+                SquaredExponentialCorr::default(),
+            )
+            .kpls_dim(kpls_dim)
+            .fit(&Dataset::new(xt.clone(), yt.clone()))
+            .expect("GP fit");
+            let dx = gp.kernel_distances(pairwise_differences(&a, &b));
+            let expected = gp
+                .params
+                .corr
+                .rval_from_distances(&dx, &gp.theta, &gp.w_star)
+                .into_shape_with_order((a.nrows(), b.nrows()))
+                .unwrap();
+            assert_eq!(gp.correlation_between(&a, &b), expected);
+        }
     }
 
     #[test]
