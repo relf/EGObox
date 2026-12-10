@@ -445,7 +445,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "egobox"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "egobox-doe",
  "egobox-ego",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "egobox-doe"
-version = "0.35.2"
+version = "0.35.3"
 dependencies = [
  "approx",
  "criterion",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "egobox-gp"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "approx",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "egobox-gpx"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "egobox-moe"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "approx",
  "argmin_testfunctions",

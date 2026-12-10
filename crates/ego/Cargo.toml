@@ -16,11 +16,11 @@ blas = ["egobox-gp/blas", "egobox-moe/blas"]
 
 [dependencies]
 basin = { workspace = true, features = ["serde", "checkpoint-postcard"] }
-egobox-doe = { version = "0.35.2", path = "../doe", features = [
+egobox-doe = { version = "0.35.3", path = "../doe", features = [
     "serializable",
 ] }
-egobox-gp = { version = "0.39.0", path = "../gp", features = ["serializable"] }
-egobox-moe = { version = "0.39.0", path = "../moe" }
+egobox-gp = { version = "0.40.0", path = "../gp", features = ["serializable"] }
+egobox-moe = { version = "0.40.0", path = "../moe" }
 
 linfa.workspace = true
 linfa-clustering = { version = "0.9", default-features = false }
