@@ -2,82 +2,32 @@
 
 ## Unreleased
 
-* Upgrade `basin` to 4.1. **Compatibility**: `Egor` hot start checkpoints saved before no longer load (checkpoint
-  format and basin version change). GP model files are unchanged
-  by @relf in <https://github.com/relf/EGObox/pull/624>
-* Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
-  absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
-  `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
-  `GpParams::theta_groups`, whatever the model (it was column by column, which only the squared exponential one
-  combines Euclidean-wise). `algebraic_kernel_unsupported_option` keeps its signature, its correlation argument
-  being ignored
-  by @relf in <https://github.com/relf/EGObox/pull/604>
+## Version 1.3.0 - 10/12/2026
+
+This release extends the algebraic kernel of hierarchical design spaces to every correlation model and to KPLS,
+adds trust regions (TuRBO/SCBO) and batches to the Thompson Sampling infill strategy, now drawing its candidates in a
+trust region by default, adds scrambled Sobol' sampling, and fixes GP hyperparameters checks, KPLS weights and
+several `Egor` infill criterion gradients. The Python API changes are additive, except the deprecated
+`TregoConfig.sigma0`; breaking changes are Rust only (crates: `egobox-ego` 0.46.0, `egobox-gp` 0.40.0, `egobox-moe`
+0.40.0, `egobox-gpx` 0.9.0, `egobox-doe` 0.35.3). Binary GP model files and hot start checkpoints of 1.2.0 no longer
+load. See [release notes](doc/release-notes-1.3.0.md) for details.
+
 * **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
   1.2.0 or earlier no longer load: GP models now save their theta groups (`GpParams::theta_groups`), needed to
-  predict. JSON GP model files still load, hierarchical models of 1.2.0 included, and predict the same
+  predict. JSON GP model files still load, hierarchical models of 1.2.0 included, and predict the same.
+  `egobox-gp` and `egobox-moe` are bumped to 0.40.0 for this format change (their API is unchanged)
   by @relf in <https://github.com/relf/EGObox/pull/604>
-* Hierarchical design spaces: the algebraic kernel works with KPLS (`kpls_dim`), the PLS reduction being applied
-  over the variables: one theta per PLS component, and the PLS rotation reduced to one weight per variable (root
-  sum of squares of the rows of its columns), so that each variable keeps its Euclidean distance. A `kpls_dim` not
-  smaller than the number of variables is ignored. Only several clusters and sparse GPs still fall back to the
-  mixed-integer GP trained on corrected points; `Egor`'s viability surrogate, which uses KPLS from 10 inputs, now
-  uses the algebraic kernel too. `egobox-gp`: `GpParams::theta_groups` and `kpls_dim` can be combined (`kpls_dim` at
-  most the number of groups). `algebraic_kernel_unsupported_option` keeps its signature, its `kpls_dim` argument
-  being ignored. Python: `Gpx` passes `kpls_dim` to the hierarchical mixture
-  by @relf in <https://github.com/relf/EGObox/pull/605>
-* **Fixes** (GP hyperparameters): a theta init or bounds of the wrong length (neither one value nor one per input,
-  theta group or PLS component), or a `ThetaTuning::Partial` active component out of range, is an error instead
-  of a panic, in `egobox-gp` (full and sparse GPs) and in `Egor`, whose configuration check now validates them
-  (e.g. one theta init per input with `kpls_dim` was a panic). Python raises `ValueError` for them, including GP
-  errors on invalid values (`RuntimeError` before). A fixed theta given as one value, and the initial value of a
-  partial tuning, are used for every component: the model's `theta()` has one value per component (it kept the
-  single value). `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients`: it computed
-  the derivative of `exp(-θ d²)` instead of the squared exponential `exp(-½ θ² d²)` of egobox, ignoring PLS
-  weights and other correlation models
-  by @relf in <https://github.com/relf/EGObox/pull/606>
-* **Fixes** (KPLS): the PLS weights apply to the coordinates the correlation model works in. With
-  `GpParams::unscaled_columns` (hierarchical design spaces with `kpls_dim`), the PLS of standardized inputs was
-  applied to columns only centered: PLS now scales the unscaled columns of each theta group together, to a unit total
-  variance, and the weights are expressed in their centered units, so that the weight of a variable doesn't depend on
-  how its embedding is oriented or scaled (hierarchical Goldstein: normalized test RMSE 3 to 7% lower, all PLS
-  dimensions). Sparse GPs, which don't normalize their inputs, applied the PLS weights of standardized inputs to raw
-  differences, weighting each input by its standard deviation: the weights are now expressed in input units, so that
-  the model doesn't depend on the scale of the inputs (10-D inputs with ranges from 1e-2 to 1e3: normalized test RMSE
-  0.83 to 0.27). Saved models load and predict as before; training gives different weights
-  by @relf in <https://github.com/relf/EGObox/pull/607>
-* `egobox-ego`: remove dead code (the vendored `sort_axis` module, the unused infill optimizer constraint tolerance)
-  and unused dependencies (`linfa-pls`, `rawpointer`; `anyhow`, `finitediff` and `linfa-linalg` are dev-dependencies)
-  by @relf in <https://github.com/relf/EGObox/pull/608>
-* `egobox-ego`: one copy of the solver step logic duplicated by the global and TREGO local steps (bookkeeping of the
-  evaluated points, infill value log which TREGO printed with the value of the previous iteration)
-  by @relf in <https://github.com/relf/EGObox/pull/609>
-* `egobox-ego`: solver implementation split by concern (surrogate training, noisy values, local step) and infill
-  criterion optimization constraints built by one function per constraint family
-  by @relf in <https://github.com/relf/EGObox/pull/610>
-* `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
-  criterion no longer depends on the solver module
-  by @relf in <https://github.com/relf/EGObox/pull/611>
-* `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
-  (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
-  by @relf in <https://github.com/relf/EGObox/pull/612>
-* **Fixes**: `egobox-ego` `WB2Criterion(Some(s))` used a scale of 1 whatever `s` (the built-in WB2 and WB2S
-  strategies are not affected)
-  by @relf in <https://github.com/relf/EGObox/pull/613>
-* **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
-  probability of viability is null, and used the gradient of the viability prediction where it is clamped
-  by @relf in <https://github.com/relf/EGObox/pull/614>
-* **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
-  every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
-  points are proposed instead of rejected bound points until `SolverConverged`
-  by @relf in <https://github.com/relf/EGObox/pull/615>
-* **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
-  strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
-  training can be interrupted
-  by @relf in <https://github.com/relf/EGObox/pull/616>
-* **Fixes**: `egobox-ego` a `cstr_tol` longer than the number of constraints is rejected when `Egor` or `EgorService`
-  is built (it was rejected when the run started, and ignored by the service); `target(f64::NEG_INFINITY)` means no
-  target, as the default value, and is no longer rejected with several objectives
-  by @relf in <https://github.com/relf/EGObox/pull/617>
+* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
+  longer load
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Behaviour change**: `InfillStrategy::TS` (Python `InfillStrategy.TS`) draws its candidates in a trust region by
+  default with continuous variables: results differ from 1.2.0, `ThompsonSampling::default().trust_regions(0)` gives
+  the global candidates back
+  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Compatibility**: a qEI batch (`configure_qei(|qei| qei.batch(q))`, q > 1) with Thompson Sampling is refused, use
+  `infill_criterion(Box::new(ThompsonSampling::default().batch(q)))` (Python is unchanged). TS batches no longer
+  re-optimize hyperparameters every `optmod` points: the z-score trigger applies, as with a single point
+  by @relf in <https://github.com/relf/EGObox/pull/623>
 * **Breaking changes**: `egobox-ego` 0.46.0 removes its dead public API: `RunInfo` and the `run_info` setters,
   `EgorConfig::default_doe`, `no_outdir`, `runtime_flags` (use `configure_runtime_flags`), `GpConfig::no_kpls`
   (use `kpls_dim(None)`), `EgoError::InvalidValue`, `LinfaError`, `LoadBinaryError` and `NoMorePointToAddError`,
@@ -94,10 +44,22 @@
   design space volume, as in the TREGO paper). **Deprecations**: Python `TregoConfig.sigma0` (argument, attribute,
   `trego` dict key) is ignored, as it always was, and emits a `DeprecationWarning`
   by @relf in <https://github.com/relf/EGObox/pull/619>
-* `egobox-ego` tests: test functions shared by the unit tests and by the integration tests, run helpers and
-  table-driven tests in the `egor.rs` test suite, per-test output directories, and `#[serial]` only where tests
-  share state
-  by @relf in <https://github.com/relf/EGObox/pull/620>
+* Hierarchical design spaces: the algebraic kernel works with every correlation model (squared exponential,
+  absolute exponential, Matérn 3/2 and 5/2, or several of them), in `Egor`, `Gpx` and `HierarchicalGpMixture`.
+  `egobox-gp`: the correlation model is applied to the Euclidean norm of the differences of each group of
+  `GpParams::theta_groups`, whatever the model (it was column by column, which only the squared exponential one
+  combines Euclidean-wise). `algebraic_kernel_unsupported_option` keeps its signature, its correlation argument
+  being ignored
+  by @relf in <https://github.com/relf/EGObox/pull/604>
+* Hierarchical design spaces: the algebraic kernel works with KPLS (`kpls_dim`), the PLS reduction being applied
+  over the variables: one theta per PLS component, and the PLS rotation reduced to one weight per variable (root
+  sum of squares of the rows of its columns), so that each variable keeps its Euclidean distance. A `kpls_dim` not
+  smaller than the number of variables is ignored. Only several clusters and sparse GPs still fall back to the
+  mixed-integer GP trained on corrected points; `Egor`'s viability surrogate, which uses KPLS from 10 inputs, now
+  uses the algebraic kernel too. `egobox-gp`: `GpParams::theta_groups` and `kpls_dim` can be combined (`kpls_dim` at
+  most the number of groups). `algebraic_kernel_unsupported_option` keeps its signature, its `kpls_dim` argument
+  being ignored. Python: `Gpx` passes `kpls_dim` to the hierarchical mixture
+  by @relf in <https://github.com/relf/EGObox/pull/605>
 * Sobol' sampling: `egobox-doe` provides `Sobol`, the start of a Sobol' sequence with the direction numbers of
   Joe and Kuo (2008), for up to `SOBOL_MAX_DIM` (1111) dimensions, scrambled by default (linear matrix scramble and
   random digital shift, drawn at each `sample` call from the random generator), balanced when the number of samples
@@ -124,17 +86,66 @@
   (MOPTA08, 124D with 68 constraints: 5× faster iterations), GP correlation matrices between many points being
   computed by blocks of rows to bound their memory
   by @relf in <https://github.com/relf/EGObox/pull/623>
-* **Compatibility**: `Egor` hot start checkpoints saved before the TS trust regions (`EgorState::ts_regions`) no
-  longer load
-  by @relf in <https://github.com/relf/EGObox/pull/623>
-* **Compatibility**: `InfillStrategy::TS` (Python `InfillStrategy.TS`) draws its candidates in a trust region by
-  default with continuous variables: results differ from 1.2.0, `ThompsonSampling::default().trust_regions(0)` gives
-  the global candidates back
-  by @relf in <https://github.com/relf/EGObox/pull/623>
-* **Compatibility**: a qEI batch (`configure_qei(|qei| qei.batch(q))`, q > 1) with Thompson Sampling is refused, use
-  `infill_criterion(Box::new(ThompsonSampling::default().batch(q)))` (Python is unchanged). TS batches no longer
-  re-optimize hyperparameters every `optmod` points: the z-score trigger applies, as with a single point
-  by @relf in <https://github.com/relf/EGObox/pull/623>
+* **Fixes** (GP hyperparameters): a theta init or bounds of the wrong length (neither one value nor one per input,
+  theta group or PLS component), or a `ThetaTuning::Partial` active component out of range, is an error instead
+  of a panic, in `egobox-gp` (full and sparse GPs) and in `Egor`, whose configuration check now validates them
+  (e.g. one theta init per input with `kpls_dim` was a panic). Python raises `ValueError` for them, including GP
+  errors on invalid values (`RuntimeError` before). A fixed theta given as one value, and the initial value of a
+  partial tuning, are used for every component: the model's `theta()` has one value per component (it kept the
+  single value). `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients`: it computed
+  the derivative of `exp(-θ d²)` instead of the squared exponential `exp(-½ θ² d²)` of egobox, ignoring PLS
+  weights and other correlation models
+  by @relf in <https://github.com/relf/EGObox/pull/606>
+* **Fixes** (KPLS): the PLS weights apply to the coordinates the correlation model works in. With
+  `GpParams::unscaled_columns` (hierarchical design spaces with `kpls_dim`), the PLS of standardized inputs was
+  applied to columns only centered: PLS now scales the unscaled columns of each theta group together, to a unit total
+  variance, and the weights are expressed in their centered units, so that the weight of a variable doesn't depend on
+  how its embedding is oriented or scaled (hierarchical Goldstein: normalized test RMSE 3 to 7% lower, all PLS
+  dimensions). Sparse GPs, which don't normalize their inputs, applied the PLS weights of standardized inputs to raw
+  differences, weighting each input by its standard deviation: the weights are now expressed in input units, so that
+  the model doesn't depend on the scale of the inputs (10-D inputs with ranges from 1e-2 to 1e3: normalized test RMSE
+  0.83 to 0.27). Saved models load and predict as before; training gives different weights
+  by @relf in <https://github.com/relf/EGObox/pull/607>
+* **Fixes**: `egobox-ego` `WB2Criterion(Some(s))` used a scale of 1 whatever `s` (the built-in WB2 and WB2S
+  strategies are not affected)
+  by @relf in <https://github.com/relf/EGObox/pull/613>
+* **Fixes**: `egobox-ego` EI gradient with a viability model (feasible infill strategies): it was null where the
+  probability of viability is null, and used the gradient of the viability prediction where it is clamped
+  by @relf in <https://github.com/relf/EGObox/pull/614>
+* **Fixes**: `egobox-ego` LogEI gradient where the GP variance vanishes (e.g. constant values): it was `f64::MIN` in
+  every component, driving SLSQP and L-BFGS-B to the bounds of the domain, and is now null. On a flat objective, new
+  points are proposed instead of rejected bound points until `SolverConverged`
+  by @relf in <https://github.com/relf/EGObox/pull/615>
+* **Fixes**: `egobox-ego` a failure of the viability model training (Viability failsafe strategy, feasible infill
+  strategies) panicked: it stops the run with the best point found as the other GP training failures, and the
+  training can be interrupted
+  by @relf in <https://github.com/relf/EGObox/pull/616>
+* **Fixes**: `egobox-ego` a `cstr_tol` longer than the number of constraints is rejected when `Egor` or `EgorService`
+  is built (it was rejected when the run started, and ignored by the service); `target(f64::NEG_INFINITY)` means no
+  target, as the default value, and is no longer rejected with several objectives
+  by @relf in <https://github.com/relf/EGObox/pull/617>
+* `egobox-ego`: remove dead code (the vendored `sort_axis` module, the unused infill optimizer constraint tolerance)
+  and unused dependencies (`linfa-pls`, `rawpointer`; `anyhow`, `finitediff` and `linfa-linalg` are dev-dependencies)
+  by @relf in <https://github.com/relf/EGObox/pull/608>
+* `egobox-ego`: one copy of the solver step logic duplicated by the global and TREGO local steps (bookkeeping of the
+  evaluated points, infill value log which TREGO printed with the value of the previous iteration)
+  by @relf in <https://github.com/relf/EGObox/pull/609>
+* `egobox-ego`: solver implementation split by concern (surrogate training, noisy values, local step) and infill
+  criterion optimization constraints built by one function per constraint family
+  by @relf in <https://github.com/relf/EGObox/pull/610>
+* `egobox-ego`: shared helpers in the infill criteria, multi-objective and utility modules; the Thompson sampling
+  criterion no longer depends on the solver module
+  by @relf in <https://github.com/relf/EGObox/pull/611>
+* `egobox-ego`: configuration checks split by area; iteration strategies are no longer identified by name
+  (`IterationStrategy::has_local_steps`), any strategy with local steps being rejected with Thompson sampling
+  by @relf in <https://github.com/relf/EGObox/pull/612>
+* `egobox-ego` tests: test functions shared by the unit tests and by the integration tests, run helpers and
+  table-driven tests in the `egor.rs` test suite, per-test output directories, and `#[serial]` only where tests
+  share state
+  by @relf in <https://github.com/relf/EGObox/pull/620>
+* Upgrade `basin` to 4.1. **Compatibility**: `Egor` hot start checkpoints saved before no longer load (checkpoint
+  format and basin version change). GP model files are unchanged
+  by @relf in <https://github.com/relf/EGObox/pull/624>
 
 ## Version 1.2.0 - 01/12/2026
 
