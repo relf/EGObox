@@ -10,7 +10,8 @@ trust region by default, adds scrambled Sobol' sampling, and fixes GP hyperparam
 several `Egor` infill criterion gradients. The Python API changes are additive, except the deprecated
 `TregoConfig.sigma0`; breaking changes are Rust only (crates: `egobox-ego` 0.46.0, `egobox-gp` 0.40.0, `egobox-moe`
 0.40.0, `egobox-gpx` 0.9.0, `egobox-doe` 0.35.3). Binary GP model files and hot start checkpoints of 1.2.0 no longer
-load. See [release notes](doc/release-notes-1.3.0.md) for details.
+load. `egobox-doe` 0.35.3 makes the 1.2.0 Rust crates build from crates.io again. See
+[release notes](doc/release-notes-1.3.0.md) for details.
 
 * **Compatibility**: binary GP model files (`.bin`, e.g. `egor_gp.bin`) and `Egor` hot start checkpoints saved by
   1.2.0 or earlier no longer load: GP models now save their theta groups (`GpParams::theta_groups`), needed to
@@ -146,6 +147,11 @@ load. See [release notes](doc/release-notes-1.3.0.md) for details.
 * Upgrade `basin` to 4.1. **Compatibility**: `Egor` hot start checkpoints saved before no longer load (checkpoint
   format and basin version change). GP model files are unchanged
   by @relf in <https://github.com/relf/EGObox/pull/624>
+* **Fixes** (crates.io): `egobox-doe` 0.35.3 is published with `linfa` 0.9. The `egobox-doe` 0.35.2 on crates.io was
+  built with `linfa` 0.8, while 1.2.0 moved to `linfa` 0.9 (#581) without publishing it again: `egobox-gp` 0.39.0,
+  `egobox-moe` 0.39.0, `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0 didn't compile from crates.io. They resolve
+  `egobox-doe` 0.35.3 and build again. Users of `egobox-doe` alone get `linfa` 0.9 types (`Float`)
+  by @relf in <https://github.com/relf/EGObox/pull/625>
 
 ## Version 1.2.0 - 01/12/2026
 

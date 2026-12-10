@@ -19,7 +19,8 @@ Rust crates:
 - `egobox-ego` 0.46.0;
 - `egobox-gp` 0.40.0 and `egobox-moe` 0.40.0 (binary model format change, API unchanged);
 - `egobox-gpx` 0.9.0;
-- `egobox-doe` 0.35.3.
+- `egobox-doe` 0.35.3, built with `linfa` 0.9: the 1.2.0 crates on crates.io build again with it, see
+  [Other changes](#other-changes).
 
 ## Compatibility
 
@@ -108,6 +109,10 @@ Rust crates:
 
 * **Fixes**: `GaussianProcess::predict_kth_derivatives` is the column of `predict_gradients` (#606);
   `WB2Criterion(Some(s))` uses the scale `s` (#613).
+* **crates.io build of 1.2.0** (#625): the `egobox-doe` 0.35.2 on crates.io was built with `linfa` 0.8, while 1.2.0
+  moved to `linfa` 0.9 (#581) without publishing it again, so `egobox-gp` 0.39.0, `egobox-moe` 0.39.0,
+  `egobox-ego` 0.45.0 and `egobox-gpx` 0.8.0 didn't compile from crates.io. `egobox-doe` 0.35.3 is built with
+  `linfa` 0.9: those crates resolve it and build again. Users of `egobox-doe` alone get `linfa` 0.9 types (`Float`).
 * **Dependencies**: `basin` 4.1 (#624). `egobox-ego` no longer depends on `linfa-pls` and `rawpointer`; `anyhow`,
   `finitediff` and `linfa-linalg` are dev-dependencies (#608).
 
