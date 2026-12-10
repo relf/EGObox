@@ -8,6 +8,7 @@ pub(crate) mod criterion;
 pub(crate) mod ehvi;
 pub(crate) mod eim;
 pub(crate) mod hypervolume;
+pub(crate) mod nsga2;
 pub(crate) mod parego;
 pub(crate) mod pareto;
 pub(crate) mod qehvi;

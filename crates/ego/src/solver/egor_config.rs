@@ -60,7 +60,7 @@ use crate::{HotStartMode, MooConfig, criteria::*, errors::Result, types::*};
 use egobox_gp::{ParamTuning, ThetaOptimizer, ThetaTuning};
 use egobox_moe::Recombination;
 use egobox_moe::{CorrelationSpec, RegressionSpec};
-use egobox_moe::{DesignSpace, NbClusters, to_continuous_space, to_discrete_space};
+use egobox_moe::{DesignSpace, NbClusters, to_discrete_space};
 use ndarray::Array1;
 use ndarray::{Array2, ArrayBase, ArrayView2, Data, Ix2};
 use ndarray_rand::rand::SeedableRng;
@@ -461,17 +461,7 @@ impl ValidEgorConfig {
     /// space, excluded variables at their default value and value constraints
     /// satisfied. Unchanged for continuous problems.
     pub(crate) fn projected(&self, x: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Array2<f64> {
-        match &self.design_space {
-            Some(ds) => {
-                ds.correct_get_included_unfolded(x)
-                    .expect("points of the internal space are corrected")
-                    .0
-            }
-            None if self.discrete() => {
-                to_continuous_space(&self.xtypes, &to_discrete_space(&self.xtypes, x))
-            }
-            None => x.to_owned(),
-        }
+        crate::utils::projected(&self.xtypes, self.design_space.as_ref(), x)
     }
 
     /// Points of the internal space as the objective and constraint functions
