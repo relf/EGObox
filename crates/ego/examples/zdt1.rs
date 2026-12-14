@@ -18,6 +18,7 @@ fn zdt1(x: &ArrayView2<f64>) -> Array2<f64> {
 fn main() {
     let res = EgorBuilder::optimize(zdt1)
         .configure(|config| config.n_obj(2).n_doe(10).max_iters(30).seed(42))
+        .verbose(log::LevelFilter::Info)
         .min_within(&array![[0., 1.], [0., 1.], [0., 1.]])
         .expect("Egor configured")
         .run_pareto()

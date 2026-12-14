@@ -44,6 +44,19 @@ pub enum MooStrategy {
     QEhvi,
 }
 
+impl MooStrategy {
+    /// Name of the infill criterion optimized with this strategy, used in logs
+    /// (`None` for ParEGO which optimizes the mono-objective infill criterion)
+    pub(crate) fn criterion_name(&self) -> Option<&'static str> {
+        match self {
+            MooStrategy::ParEgo => None,
+            MooStrategy::Eim => Some("EIM"),
+            MooStrategy::Ehvi => Some("EHVI"),
+            MooStrategy::QEhvi => Some("qEHVI"),
+        }
+    }
+}
+
 /// Aggregation of the expected improvement matrix used by [`MooStrategy::Eim`]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
