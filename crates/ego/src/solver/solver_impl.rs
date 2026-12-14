@@ -596,16 +596,24 @@ where
         }
     }
 
-    /// Log the infill criterion value found by this solver
+    /// Log the infill criterion value found by this solver: the multi-objective
+    /// criterion (scaled by its max over a sample) when there is one surrogate per
+    /// objective, the mono-objective infill criterion otherwise
     pub(crate) fn log_infill_value(&self, value: f64) {
+        let moo_name = if self.config.is_per_objective() {
+            self.config.moo_strategy().criterion_name()
+        } else {
+            None
+        };
         info!(
-            "{} criterion {} max found = {value}",
+            "{} criterion {} max found{} = {value}",
             if self.config.cstr_infill {
                 "Constrained infill"
             } else {
                 "Infill"
             },
-            self.config.infill_criterion.name(),
+            moo_name.unwrap_or_else(|| self.config.infill_criterion.name()),
+            if moo_name.is_some() { " (scaled)" } else { "" },
         );
     }
 
