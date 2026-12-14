@@ -92,8 +92,6 @@ pub(crate) fn pareto_front_indices(
 /// Constraint violation of each row: sum of the constraint values above their tolerance, over
 /// the constraints of `y_data` (columns after the `n_obj` objectives) then those of `c_data`.
 /// A row is feasible when its violation is zero, as in [`pareto_front_indices`].
-// Used by NSGA-II (doc/nsga-roadmap.md, PR 2)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn constraint_violations(
     y_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
     c_data: &ArrayBase<impl Data<Elem = f64>, Ix2>,
@@ -130,8 +128,6 @@ fn constrained_dominates(
 /// constrained domination is used: feasible rows come first, then infeasible rows by increasing
 /// violation. Rows with non finite values are not compared: they form a last front of their own.
 /// Every row is in exactly one front.
-// Used by NSGA-II (doc/nsga-roadmap.md, PR 2)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn non_dominated_fronts(
     objs: &ArrayBase<impl Data<Elem = f64>, Ix2>,
     violations: Option<&[f64]>,
@@ -184,8 +180,6 @@ pub(crate) fn non_dominated_fronts(
 /// objective, the gap between the two neighbours of the row along that objective, normalized by
 /// the range of the objective over the front, summed over objectives. The rows with the extreme
 /// values of an objective get an infinite distance, an objective with a zero range is ignored.
-// Used by NSGA-II (doc/nsga-roadmap.md, PR 2)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn crowding_distances(
     objs: &ArrayBase<impl Data<Elem = f64>, Ix2>,
     front: &[usize],

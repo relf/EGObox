@@ -1,10 +1,33 @@
-use egobox_moe::MixtureGpSurrogate;
+use egobox_moe::{
+    DesignSpace, MixtureGpSurrogate, XType, discrete, to_continuous_space, to_discrete_space,
+};
 use libm::erfc;
 use linfa::Float;
 use ndarray::{Array1, Array2, ArrayBase, ArrayView2, Axis, Data, Ix1, Ix2, Zip};
 use ndarray_stats::{DeviationExt, QuantileExt};
 use rayon::prelude::*;
 const SQRT_2PI: f64 = 2.5066282746310007;
+
+/// Points of the internal continuous (unfolded) space projected on valid
+/// values, in that same space: discrete values of `xtypes` cast and, with a
+/// `design_space` (whose types are `xtypes`), excluded variables at their
+/// default value and value constraints satisfied. Unchanged for continuous
+/// problems.
+pub(crate) fn projected(
+    xtypes: &[XType],
+    design_space: Option<&DesignSpace>,
+    x: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+) -> Array2<f64> {
+    match design_space {
+        Some(ds) => {
+            ds.correct_get_included_unfolded(x)
+                .expect("points of the internal space are corrected")
+                .0
+        }
+        None if discrete(xtypes) => to_continuous_space(xtypes, &to_discrete_space(xtypes, x)),
+        None => x.to_owned(),
+    }
+}
 
 /// Computes scaling factors used to scale constraint functions values.
 pub fn compute_cstr_scales(
