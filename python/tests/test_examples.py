@@ -23,7 +23,9 @@ class TestExamples(unittest.TestCase):
     def test_belfegor_pymoo_example(self):
         example = runpy.run_path(str(EXAMPLES_DIR / "belfegor_pymoo.py"))
         example["main"](["--list"])
-        example["main"](["zdt1", "--n-var", "3", "--max-iters", "3", "--no-show"])
+        example["main"](
+            ["zdt1", "--n-var", "3", "--max-iters", "3", "--predicted", "--no-show"]
+        )
         example["main"](
             [
                 "bnh",

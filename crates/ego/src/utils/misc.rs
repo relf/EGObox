@@ -29,6 +29,21 @@ pub(crate) fn projected(
     }
 }
 
+/// Points of the internal continuous (unfolded) space as the objective and
+/// constraint functions expect them: projected (see [`projected`]), then
+/// folded, with one column per variable
+pub(crate) fn to_user_space(
+    xtypes: &[XType],
+    design_space: Option<&DesignSpace>,
+    x: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+) -> Array2<f64> {
+    match design_space {
+        Some(_) => to_discrete_space(xtypes, &projected(xtypes, design_space, x)),
+        None if discrete(xtypes) => to_discrete_space(xtypes, x),
+        None => x.to_owned(),
+    }
+}
+
 /// Computes scaling factors used to scale constraint functions values.
 pub fn compute_cstr_scales(
     x: &ArrayView2<f64>,

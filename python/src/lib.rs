@@ -71,6 +71,7 @@ fn egobox(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<EgorOptim>()?;
     m.add_class::<ParetoResult>()?;
     m.add_class::<BelfegorOptim>()?;
+    m.add_class::<PredictedFront>()?;
     m.add_class::<Recombination>()?;
     m.add_class::<ThetaOptimizer>()?;
     m.add_class::<RunInfo>()?;

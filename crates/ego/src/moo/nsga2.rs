@@ -8,9 +8,6 @@
 //! batch on the whole population. All objectives are minimized and constraints are satisfied
 //! when below their tolerance (Deb's constrained domination).
 
-// Used by the predicted Pareto front and STREGO's global phase (doc/nsga-roadmap.md, PR 3 and 5)
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::moo::pareto::{constraint_violations, crowding_distances, non_dominated_fronts};
 use crate::utils::projected;
 

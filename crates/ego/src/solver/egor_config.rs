@@ -60,7 +60,7 @@ use crate::{HotStartMode, MooConfig, criteria::*, errors::Result, types::*};
 use egobox_gp::{ParamTuning, ThetaOptimizer, ThetaTuning};
 use egobox_moe::Recombination;
 use egobox_moe::{CorrelationSpec, RegressionSpec};
-use egobox_moe::{DesignSpace, NbClusters, to_discrete_space};
+use egobox_moe::{DesignSpace, NbClusters};
 use ndarray::Array1;
 use ndarray::{Array2, ArrayBase, ArrayView2, Data, Ix2};
 use ndarray_rand::rand::SeedableRng;
@@ -468,11 +468,7 @@ impl ValidEgorConfig {
     /// expect them: projected (see [`projected`](Self::projected)), then
     /// folded, with one column per variable
     pub(crate) fn to_user_space(&self, x: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> Array2<f64> {
-        match &self.design_space {
-            Some(_) => to_discrete_space(&self.xtypes, &self.projected(x)),
-            None if self.discrete() => to_discrete_space(&self.xtypes, x),
-            None => x.to_owned(),
-        }
+        crate::utils::to_user_space(&self.xtypes, self.design_space.as_ref(), x)
     }
 
     /// With a design space, corrects a point of the internal space in place

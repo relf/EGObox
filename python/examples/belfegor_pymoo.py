@@ -4,11 +4,15 @@
 #
 # Approximate the Pareto front of a pymoo (https://pymoo.org) multi-objective test problem
 # with Belfegor, then plot the front and print quality metrics wrt the true front.
+# With --predicted, the front predicted by the surrogates of the final state (NSGA-II on the
+# surrogate means, see BelfegorOptim.predicted_front) is added, its metrics computed with the
+# true objective values of its points.
 #
 # Requires pymoo (`pip install pymoo`). Examples:
 #
 #   python belfegor_pymoo.py --list
 #   python belfegor_pymoo.py zdt1 --n-var 5
+#   python belfegor_pymoo.py zdt1 --n-var 5 --predicted
 #   python belfegor_pymoo.py bnh --strategy eim --max-iters 30
 #   python belfegor_pymoo.py dtlz2 --n-var 5 --n-obj 3 --strategy qehvi --batch 3
 #   python belfegor_pymoo.py wfg1 --n-var 6 --n-obj 2
@@ -190,6 +194,22 @@ def run(problem, args):
     return res, time.perf_counter() - start
 
 
+def predicted_front(res, problem, args):
+    """Front predicted by the surrogates: x, predicted and true objective values"""
+    try:
+        front = res.predicted_front(seed=args.seed)
+    except ValueError as err:
+        print(f"Predicted front not available: {err}")
+        return None
+    fun, _ = objective_function(problem)
+    return {
+        "x": front.x,
+        "predicted": front.y,
+        "true": fun(front.x)[:, : problem.n_obj],
+        "feasible": front.feasible,
+    }
+
+
 def reference_point(front):
     """Front nadir point plus 10% of its range"""
     ideal, nadir = front.min(axis=0), front.max(axis=0)
@@ -197,8 +217,8 @@ def reference_point(front):
     return nadir + 0.1 * span
 
 
-def metrics(res, problem, pf, elapsed):
-    """Quality metrics of the found front (objective values only)"""
+def metrics(res, problem, pf, elapsed, predicted=None):
+    """Quality metrics of the found front and of the predicted one (objective values only)"""
     found = res.y_pareto[:, : problem.n_obj]
     values = {
         "evaluations": len(res.y_doe),
@@ -216,6 +236,15 @@ def metrics(res, problem, pf, elapsed):
         values["IGD"] = IGD(pf)(found)
         values["IGD+"] = IGDPlus(pf)(found)
         values["GD"] = GD(pf)(found)
+        if predicted is not None:
+            true = predicted["true"]
+            hv = HV(ref_point=ref_point)(true)
+            values["predicted front size"] = len(true)
+            values["predicted front feasible (surrogates)"] = str(predicted["feasible"])
+            values["predicted front HV ratio (true values)"] = (
+                hv / hv_true if hv_true > 0.0 else float("nan")
+            )
+            values["predicted front IGD (true values)"] = IGD(pf)(true)
     else:
         values["HV (ref: found front nadir + 10%)"] = HV(
             ref_point=reference_point(found)
@@ -236,7 +265,7 @@ def print_metrics(values):
 # -----------------------------------------------------
 # Plot
 # -----------------------------------------------------
-def plot(res, problem, pf, values, args):
+def plot(res, problem, pf, values, args, predicted=None):
     import matplotlib
 
     if args.no_show:
@@ -260,6 +289,19 @@ def plot(res, problem, pf, values, args):
             evaluated[:, 0], evaluated[:, 1], ".", color="grey", label="evaluations"
         )
         ax.plot(found[:, 0], found[:, 1], "o", mfc="none", label="Pareto front")
+        if predicted is not None:
+            ax.plot(
+                *predicted["predicted"].T,
+                "-",
+                color="tab:green",
+                label="predicted front",
+            )
+            ax.plot(
+                *predicted["true"].T,
+                "+",
+                color="tab:green",
+                label="predicted front, true values",
+            )
         ax.plot(compromise[0], compromise[1], "r*", ms=14, label="compromise")
         ax.set_xlabel("f1")
         ax.set_ylabel("f2")
@@ -271,6 +313,13 @@ def plot(res, problem, pf, values, args):
             ax.scatter(*pf.T, s=2, c="k", alpha=0.3, label="true front")
         ax.scatter(*evaluated.T, s=12, c="grey", marker="x", label="evaluations")
         ax.scatter(*found.T, s=30, label="Pareto front")
+        if predicted is not None:
+            ax.scatter(
+                *predicted["true"].T,
+                s=8,
+                c="tab:green",
+                label="predicted front, true values",
+            )
         ax.scatter(*compromise, s=150, c="r", marker="*", label="compromise")
         ax.set_xlabel("f1")
         ax.set_ylabel("f2")
@@ -352,6 +401,11 @@ def main(argv=None):
     parser.add_argument(
         "--verbose", type=int, default=0, help="Belfegor verbosity (0 to 4)"
     )
+    parser.add_argument(
+        "--predicted",
+        action="store_true",
+        help="add the front predicted by the surrogates (not with parego)",
+    )
     parser.add_argument("--save", metavar="FILE", help="save the plot to FILE")
     parser.add_argument(
         "--no-show", action="store_true", help="do not display the plot window"
@@ -369,9 +423,10 @@ def main(argv=None):
     problem = make_problem(args)
     res, elapsed = run(problem, args)
     pf = true_front(problem)
-    values = metrics(res, problem, pf, elapsed)
+    predicted = predicted_front(res, problem, args) if args.predicted else None
+    values = metrics(res, problem, pf, elapsed, predicted)
     print_metrics(values)
-    plot(res, problem, pf, values, args)
+    plot(res, problem, pf, values, args, predicted)
 
 
 if __name__ == "__main__":

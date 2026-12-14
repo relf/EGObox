@@ -16,4 +16,5 @@ mod result;
 pub(crate) mod scalarization;
 
 pub use config::{EimAggregation, MooConfig, MooStrategy};
-pub use result::ParetoResult;
+pub(crate) use result::FrontContext;
+pub use result::{ParetoResult, PredictedFront, PredictedFrontConfig};
