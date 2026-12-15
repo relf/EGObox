@@ -8,7 +8,7 @@
   EHVI and its gradient underflow to zero, while LogEHVI keeps them informative for the infill optimizer, as LogEI
   does for EI. With the constrained infill criterion, the log of the probability of feasibility is added to it. Same
   box decomposition and limits as EHVI, which stays the default strategy for 2 or 3 objectives
-  by @relf
+  by @relf in <https://github.com/relf/EGObox/pull/629>
 * Multi-objective: `ParetoResult::predicted_front(&PredictedFrontConfig)` (Python
   `BelfegorOptim.predicted_front(pop_size, n_gen, seed)`) gives a dense Pareto front predicted by the surrogates of
   the final state: NSGA-II minimizes the surrogate means of the objectives, subject to the surrogate means of the
