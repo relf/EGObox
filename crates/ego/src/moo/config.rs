@@ -61,8 +61,10 @@ pub enum MooStrategy {
     /// Pareto optimal Thompson sampling (qPOTS, Renganathan and Carlson 2023) on a finite
     /// candidate set, for batches of any size (see [`crate::EgorConfig::configure_qei`]): at each
     /// iteration, one joint posterior sample of each objective surrogate (and of each constraint
-    /// surrogate) is drawn on the candidate points of Thompson sampling
-    /// (see [`crate::criteria::ThompsonSampling`]). The non-dominated sampled feasible candidates
+    /// surrogate) is drawn on candidate points: Latin hypercube points, as for Thompson sampling
+    /// (see [`crate::criteria::ThompsonSampling`]), and gaussian perturbations of the points of the
+    /// current Pareto set (clipped to the domain, so that fronts on the bounds of some variables
+    /// are reached). The non-dominated sampled feasible candidates
     /// form the sampled Pareto set, from which the points of the batch are picked by sequential
     /// maximin: each one is the farthest from the evaluated points and the points already picked.
     /// When the sampled Pareto set has fewer points than the batch, the next sampled fronts are

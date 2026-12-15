@@ -308,7 +308,8 @@ where
     }
 
     /// Points of the qPOTS batch: one joint posterior sample of each objective and constraint
-    /// model on the Thompson Sampling candidate set (see [`thompson::candidate_set`] and
+    /// model on a candidate set, LHS points and perturbations of the points of the Pareto set
+    /// of the data (see [`thompson::candidate_set`] and
     /// [`Self::sampling_candidates`]), the points picked by [`crate::moo::pots::pots_batch`] in
     /// the unit hypercube of the domain, each one with its distance as infill value
     fn pots_samples(
@@ -319,9 +320,22 @@ where
     ) -> Result<Vec<Candidates>> {
         let (obj_models, cstr_models) = models.split_at(self.config.n_obj_models());
         let n_candidates = ThompsonSampling::default().n_candidates(self.xlimits.nrows());
+        // local candidates around each point of the Pareto set of the data, as fronts often
+        // lie on the bounds of some variables, which global candidates hardly reach
+        let excluded = self.config.imputed_rows(&inputs.x_data, inputs.x_fail);
+        let mut front = pareto_front_indices(
+            &inputs.y_data,
+            &inputs.c_data,
+            self.config.n_obj(),
+            inputs.cstr_tol,
+            &excluded,
+        );
+        if front.is_empty() {
+            front.push(inputs.best_index);
+        }
         let xc = thompson::candidate_set(
             &self.xlimits,
-            inputs.x_data.row(inputs.best_index),
+            inputs.x_data.select(Axis(0), &front).view(),
             n_candidates,
             rng,
             self.config.design_space.as_ref(),
@@ -484,7 +498,7 @@ where
         } else {
             vec![thompson::candidate_set(
                 &self.xlimits,
-                inputs.x_data.row(inputs.best_index),
+                inputs.x_data.row(inputs.best_index).insert_axis(Axis(0)),
                 n_candidates,
                 rng,
                 self.config.design_space.as_ref(),

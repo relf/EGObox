@@ -2647,8 +2647,8 @@ class MooStrategy(enum.Enum):
     POTS = ...
     r"""
     Pareto optimal Thompson sampling (qPOTS, Renganathan and Carlson 2023) for batches of any
-    size (see MooConfig batch): one joint posterior sample of each surrogate on a candidate
-    set, the batch points being picked from the sampled Pareto set by sequential maximin
+    size (see MooConfig batch): one joint posterior sample of each surrogate on candidate
+    points (Latin hypercube points and perturbations of the Pareto set points), the batch points being picked from the sampled Pareto set by sequential maximin
     (farthest from the evaluated and already picked points). Surrogates are trained once per
     iteration and no infill criterion is optimized (single-cluster surrogates)
     """

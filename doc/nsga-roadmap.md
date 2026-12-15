@@ -216,8 +216,12 @@ change until PR 3, and afterwards only through new opt-in options.
   sampled fronts (constrained domination,
   `pareto::non_dominated_fronts`). Candidates duplicating an evaluated or
   picked point are never picked.
-- The candidate set is the Thompson sampling one (100 points per variable, at
-  most 1000, 20 % of them around the compromise point), prepared as for
+- Candidate set: the Thompson sampling LHS points (100 per variable, at most
+  1000) and 20 % of gaussian perturbations, around each point of the evaluated
+  Pareto set in turn rather than the compromise point only. Clipped to the
+  bounds, they reach fronts lying on the bounds of some variables (ZDT), which
+  global candidates hardly do: on ZDT1 with 5 variables and 40 evaluations,
+  the hypervolume ratio goes from 0.49 to 0.88. Candidates are prepared as for
   Thompson sampling (`sampling_candidates`, shared with it).
 - Surrogates are trained once per iteration, with no virtual points. Batches
   can be of any size.

@@ -10,7 +10,7 @@ use log::info;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip, concatenate};
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand::{Rng, SeedableRng};
-use ndarray_rand::rand_distr::{Normal, StandardNormal};
+use ndarray_rand::rand_distr::StandardNormal;
 use rand_xoshiro::Xoshiro256Plus;
 use std::cmp::Ordering;
 
@@ -20,13 +20,13 @@ const LOCAL_CANDIDATES_RATIO: f64 = 0.2;
 const LOCAL_CANDIDATES_STD: f64 = 0.05;
 
 /// Candidate points: `n_global` LHS points of the domain `xlimits` and `n_global * 0.2`
-/// gaussian perturbations of `xbest` (standard deviation 5% of the ranges, clipped to the domain)
-/// for the set to be dense around the current best point.
+/// gaussian perturbations of the `centers` points, taken in turn (standard deviation 5% of the
+/// ranges, clipped to the domain), for the set to be dense around the current best point(s).
 /// With a hierarchical `design_space`, the global points are spread over its valid
 /// configurations (see [`HierarchicalSampling`]).
 pub(crate) fn candidate_set(
     xlimits: &Array2<f64>,
-    xbest: ArrayView1<f64>,
+    centers: ArrayView2<f64>,
     n_global: usize,
     rng: &mut Xoshiro256Plus,
     design_space: Option<&DesignSpace>,
@@ -44,11 +44,17 @@ pub(crate) fn candidate_set(
     for (j, mut col) in local.columns_mut().into_iter().enumerate() {
         let (lower, upper) = (xlimits[[j, 0]], xlimits[[j, 1]]);
         let std = LOCAL_CANDIDATES_STD * (upper - lower);
+        let center = |i: usize| centers[[i % centers.nrows(), j]];
         if std > 0. {
-            let normal = Normal::new(xbest[j], std).unwrap();
-            col.assign(&Array1::random_using(n_local, normal, rng).mapv(|v| v.clamp(lower, upper)));
+            // `center + std * z`, as a normal distribution of mean `center` draws it
+            let z: Array1<f64> = Array1::random_using(n_local, StandardNormal, rng);
+            for (i, (v, zi)) in col.iter_mut().zip(z.iter()).enumerate() {
+                *v = (center(i) + std * zi).clamp(lower, upper);
+            }
         } else {
-            col.fill(xbest[j]);
+            for (i, v) in col.iter_mut().enumerate() {
+                *v = center(i);
+            }
         }
     }
     concatenate![Axis(0), global, local]
@@ -635,7 +641,7 @@ mod tests {
     fn test_candidate_set() {
         let xlimits = array![[0., 25.], [-1., 1.]];
         let mut rng = Xoshiro256Plus::seed_from_u64(42);
-        let xc = candidate_set(&xlimits, array![24.9, 0.].view(), 50, &mut rng, None);
+        let xc = candidate_set(&xlimits, array![[24.9, 0.]].view(), 50, &mut rng, None);
         assert_eq!(xc.nrows(), 60);
         for row in xc.rows() {
             for (v, lim) in row.iter().zip(xlimits.rows()) {
