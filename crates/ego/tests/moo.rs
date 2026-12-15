@@ -766,6 +766,23 @@ fn test_zdt1_logehvi() {
 
 #[test]
 #[serial]
+fn test_zdt1_logehvi_no_premature_stop() {
+    // LogEHVI resolves the tiny improvement left at evaluated points of the front by the
+    // residual uncertainty of the surrogates: with these seeds, its maximum was found at an
+    // evaluated extreme point, rejected again and again until the solver stopped
+    for seed in [2, 17, 22, 28] {
+        let res = EgorBuilder::optimize(zdt1)
+            .configure(|cfg| logehvi(cfg.n_obj(2).n_doe(10).max_iters(20).seed(seed)))
+            .min_within(&array![[0., 1.], [0., 1.]])
+            .expect("Egor configured")
+            .run_pareto()
+            .expect("ZDT1 optimization");
+        assert_max_iters_reached(&res);
+    }
+}
+
+#[test]
+#[serial]
 fn test_bnh_logehvi() {
     // constraint surrogates handled by the infill optimizer, or through the log of their
     // probability of feasibility added to the criterion (constrained infill criterion)

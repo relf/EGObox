@@ -203,3 +203,61 @@ impl MultiStarter for ConfigurationMultiStarter {
         coego::get_active_x(Axis(0), &self.xlimits, active)
     }
 }
+
+/// Multistart strategy starting from given points first (e.g. the best points of the
+/// criterion over a sample), completed by the points of an inner strategy
+pub(crate) struct SeededMultiStarter<M: MultiStarter> {
+    inner: M,
+    /// Starting points (all components, one per row)
+    seeds: Array2<f64>,
+}
+
+impl<M: MultiStarter> SeededMultiStarter<M> {
+    pub(crate) fn new(inner: M, seeds: Array2<f64>) -> Self {
+        Self { inner, seeds }
+    }
+}
+
+impl<M: MultiStarter> MultiStarter for SeededMultiStarter<M> {
+    fn multistart(&mut self, n_start: usize, active: &[usize]) -> Array2<f64> {
+        let n_seeds = self.seeds.nrows().min(n_start);
+        let seeds = self.seeds.slice(s![..n_seeds, ..]).to_owned();
+        let seeds = coego::get_active_x(Axis(1), &seeds, active);
+        if n_seeds == n_start {
+            return seeds;
+        }
+        let others = self.inner.multistart(n_start - n_seeds, active);
+        concatenate(Axis(0), &[seeds.view(), others.view()]).unwrap()
+    }
+
+    fn xbounds(&self, active: &[usize]) -> Array2<f64> {
+        self.inner.xbounds(active)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn test_seeded_multistarter() {
+        let xlimits = array![[0., 1.], [0., 2.]];
+        let xtrain = array![[0.1, 0.2], [0.5, 1.5], [0.9, 0.4]];
+        let inner =
+            MiddlePickerMultiStarter::new(&xlimits, &xtrain, Xoshiro256Plus::seed_from_u64(42));
+        let seeds = array![[0.3, 0.3], [0.7, 1.7]];
+        let mut starter = SeededMultiStarter::new(inner, seeds.clone());
+        let x = starter.multistart(5, &[0, 1]);
+        assert_eq!(x.dim(), (5, 2));
+        assert_eq!(x.slice(s![..2, ..]), seeds);
+        // active components only
+        let x = starter.multistart(4, &[1]);
+        assert_eq!(x.dim(), (4, 1));
+        assert_eq!(x.column(0).slice(s![..2]), seeds.column(1));
+        // fewer starting points than seeds
+        let x = starter.multistart(1, &[0, 1]);
+        assert_eq!(x, seeds.slice(s![..1, ..]));
+        assert_eq!(starter.xbounds(&[0, 1]), xlimits);
+    }
+}

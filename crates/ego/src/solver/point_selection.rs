@@ -10,12 +10,12 @@ use crate::moo::eim::EimCriterion;
 use crate::moo::logehvi::LogEhviCriterion;
 use crate::moo::pareto::pareto_front_indices;
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
-use crate::solver::multistart::MiddlePickerMultiStarter;
+use crate::solver::multistart::{MiddlePickerMultiStarter, SeededMultiStarter};
 use crate::solver::solver_infill_optim::InfillOptProblem;
 use crate::solver::surrogate_set::{DataClustering, SurrogateSet};
 use crate::solver::thompson::{self, CstrSampler, JointSampler};
 use crate::utils::{
-    GP_VAR_PORTFOLIO_MAX_POINTS, distinct_indices, duplicates, select_from_portfolio,
+    GP_VAR_PORTFOLIO_MAX_POINTS, distinct_indices, duplicates, is_update_ok, select_from_portfolio,
 };
 use crate::{EgorSolver, EgorState, TsRegionState, types::*};
 
@@ -27,6 +27,10 @@ use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
 use rayon::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
+
+/// Number of starting points of the infill optimization of a log multi-objective criterion
+/// taken among the best points of a sample (the other ones are picked between data points)
+const LOG_CRITERION_START_SEEDS: usize = 5;
 
 /// Weights of the GP standard deviation used by the GP variance portfolio: the GP variance
 /// is not believed and weighted to generate possibly several clusters hence several points
@@ -717,13 +721,19 @@ where
         } else {
             None
         };
+        // Starting points of the infill optimization from the best points of a sample
+        let mut start_seeds = None;
         if let Some(criterion) = moo_criterion.as_ref() {
-            // log criteria are not scaled (whatever the mono-objective infill criterion)
+            let sample = sampling.sample(self.scaling_sample_size());
             let scale = if criterion.composition().is_log() {
+                // Log criteria are not scaled (whatever the mono-objective infill criterion).
+                // Far from the front, their landscape has many local maxima (where the
+                // uncertainty is the largest) instead of being flat as linear criteria are:
+                // the infill optimization also starts from the best points of the sample.
+                start_seeds = Some(criterion.best_points(&sample, LOG_CRITERION_START_SEEDS));
                 1.
             } else {
-                let npts = self.scaling_sample_size();
-                criterion.scaling(&sampling.sample(npts))
+                criterion.scaling(&sample)
             };
             info!(
                 "{} criterion ({} front points) scaling is updated to {scale}",
@@ -756,6 +766,11 @@ where
             moo_criterion: moo_criterion.as_ref(),
         };
 
+        // best point of the sample, proposed instead of an evaluated point (see below)
+        let best_sampled = start_seeds
+            .as_ref()
+            .filter(|seeds| seeds.nrows() > 0)
+            .map(|seeds| seeds.row(0).to_owned());
         let current_best = (xbest, ybest, cbest);
         let (infill_obj, xk) = match searches {
             Some(searches) => self.optimize_infill_criterion_in_configurations(
@@ -765,10 +780,33 @@ where
             ),
             None => {
                 let multistarter = MiddlePickerMultiStarter::new(&self.xlimits, &xsamples, sub_rng);
-                self.optimize_infill_criterion(infill_optpb, multistarter, current_best)
+                match start_seeds {
+                    Some(seeds) => self.optimize_infill_criterion(
+                        infill_optpb,
+                        SeededMultiStarter::new(multistarter, seeds),
+                        current_best,
+                    ),
+                    None => {
+                        self.optimize_infill_criterion(infill_optpb, multistarter, current_best)
+                    }
+                }
             }
         };
         debug!("+++++++  xk = {xk}");
+        // A log criterion resolves the tiny improvement that the residual uncertainty of the
+        // surrogates at evaluated points (nugget) still gives, typically at an extreme point of
+        // the front: when its maximum is found at an evaluated point, which would be rejected
+        // again and again, the best point of the sample is proposed instead.
+        let (infill_obj, xk) = match (best_sampled, moo_criterion.as_ref()) {
+            (Some(x_sampled), Some(criterion)) if !is_update_ok(xt, &xk) => {
+                info!(
+                    "{} maximum found at an evaluated point, best sampled point proposed instead",
+                    criterion.name()
+                );
+                (-criterion.value(&x_sampled.to_vec()), x_sampled)
+            }
+            _ => (infill_obj, xk),
+        };
 
         // infill objective was minimized while infill criterion itself
         // is expected to be maximized hence the negative sign here

@@ -48,7 +48,11 @@ pub enum MooStrategy {
     /// EHVI and its gradient underflow to zero where the objective predictions are dominated by
     /// the Pareto front by more than a few standard deviations, leaving the infill optimizer
     /// on flat plateaus. LogEHVI keeps an informative value and gradient there, as LogEI does
-    /// for the expected improvement. Same box decomposition and limits as
+    /// for the expected improvement. Far from the front, its landscape has many local maxima
+    /// (where the uncertainty is the largest) instead of being flat: the infill optimization
+    /// also starts from the best points of a random sample, the best of them being proposed
+    /// when the maximum found is an evaluated point (where the residual uncertainty of the
+    /// surrogates leaves a tiny improvement). Same box decomposition and limits as
     /// [`MooStrategy::Ehvi`]; batches of points use the qEI strategy
     /// (see [`crate::EgorConfig::configure_qei`]). With constraints and the constrained infill
     /// criterion (see [`crate::EgorConfig::cstr_infill`]), the log of the probability of
