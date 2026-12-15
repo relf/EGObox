@@ -57,6 +57,10 @@ pub(crate) struct FrontContext {
     pub(crate) x_pareto: Array2<f64>,
 }
 
+/// Relative size of the boxes of the box dominance of the predicted front
+/// (see [`crate::moo::nsga2::Nsga2::eps`])
+const PREDICTED_FRONT_EPS: f64 = 1e-3;
+
 /// Settings of [`ParetoResult::predicted_front`]
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -126,6 +130,9 @@ impl ParetoResult<f64> {
     /// The predicted front is denser than the evaluated one (`y_pareto`), but only as accurate as
     /// the surrogates: `y_std` tells where it can be trusted.
     ///
+    /// Points whose objectives differ by less than 0.1 % of their ranges are compared as equal
+    /// (box dominance), so that the front does not extend along surrogate noise.
+    ///
     /// Function constraints ([`crate::CstrFn`]) are not applied: they are not available from
     /// the result.
     ///
@@ -179,6 +186,8 @@ impl ParetoResult<f64> {
         let nsga2 = Nsga2 {
             pop_size: config.pop_size,
             n_gen: config.n_gen,
+            // differences below 0.1 % of the objective ranges are taken as surrogate noise
+            eps: Some(PREDICTED_FRONT_EPS),
             ..Nsga2::default()
         };
         let front = nsga2.minimize(&problem, Some(&ctx.x_pareto.view()), &mut rng);
