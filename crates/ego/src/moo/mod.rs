@@ -12,6 +12,7 @@ pub(crate) mod logehvi;
 pub(crate) mod nsga2;
 pub(crate) mod parego;
 pub(crate) mod pareto;
+pub(crate) mod pots;
 pub(crate) mod qehvi;
 mod result;
 pub(crate) mod scalarization;

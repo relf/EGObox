@@ -472,7 +472,7 @@ pub(crate) fn sampled_argmin(
 
 /// Total violation of the constraint samples `g` at point `i`, each constraint violation
 /// being divided by its scale (see [`sampled_argmin`])
-fn sampled_violation(g: &[Array1<f64>], tols: &[f64], scales: &[f64], i: usize) -> f64 {
+pub(crate) fn sampled_violation(g: &[Array1<f64>], tols: &[f64], scales: &[f64], i: usize) -> f64 {
     g.iter()
         .zip(tols)
         .zip(scales)

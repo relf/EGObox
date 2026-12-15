@@ -34,7 +34,8 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///     stop, ParEGO options), see MooConfig for details.
 /// gp_config : GpConfig or dict, optional
 ///     GP configuration of the surrogates, see GpConfig for details.
-///     MooStrategy.QEHVI requires single-cluster surrogates (n_clusters=1, the default).
+///     MooStrategy.QEHVI and MooStrategy.POTS require single-cluster surrogates (n_clusters=1,
+///     the default).
 /// n_cstr : int
 ///     Number of constraints returned by `fun` after the objectives, approximated by surrogates.
 ///     Can be omitted when `cstr_specs` is given.

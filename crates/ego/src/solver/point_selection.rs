@@ -125,7 +125,8 @@ struct TsCandidates {
     c: Array2<f64>,
     /// Their columns, the function constraints "samples"
     fcstr_values: Vec<Array1<f64>>,
-    obj_sampler: JointSampler,
+    /// Samplers of the objective models
+    obj_samplers: Vec<JointSampler>,
     cstr_samplers: Vec<CstrSampler>,
     /// Candidates which may still be selected
     available: Vec<bool>,
@@ -183,6 +184,10 @@ where
         surrogates: &mut SurrogateSet,
         rng: &mut Xoshiro256Plus,
     ) -> Result<Candidates> {
+        if self.config.is_per_objective() && self.config.moo_strategy() == crate::MooStrategy::Pots
+        {
+            return self.select_pots_candidates(inputs, surrogates, rng);
+        }
         if let Some(ts) = self.config.infill_criterion.thompson_sampling() {
             return self.select_ts_candidates(ts, inputs, surrogates, rng);
         }
@@ -252,16 +257,13 @@ where
         }
     }
 
-    /// Thompson Sampling: surrogates are trained once, then each of the `draws` joint
-    /// posterior samples on a candidate set gives a candidate point (its minimizer),
-    /// the batch points being selected from these candidates in draw order
-    fn select_ts_candidates(
+    /// Surrogates trained once on the evaluated points, as Thompson Sampling and qPOTS do,
+    /// and the imputed failed points of the initial DOE if any, with their number
+    fn train_once(
         &self,
-        ts: &ThompsonSampling,
         inputs: &SelectionInputs<impl CstrFn>,
         surrogates: &mut SurrogateSet,
-        rng: &mut Xoshiro256Plus,
-    ) -> Result<Candidates> {
+    ) -> Result<(Candidates, usize)> {
         let (x_data, y_data) = (&inputs.x_data, &inputs.y_data);
         self.train_for_point(
             inputs,
@@ -271,7 +273,7 @@ where
             0,
             true,
         )?;
-        let (imputed, n_imputed) = if inputs.iter == 0
+        let imputed = if inputs.iter == 0
             && self.config.failsafe_strategy == FailsafeStrategy::Imputation
             && let Some(x_fail) = inputs.x_fail
         {
@@ -286,7 +288,113 @@ where
             )
         };
         self.save_models(&surrogates.models, inputs.iter);
+        Ok(imputed)
+    }
 
+    /// qPOTS (see [`crate::MooStrategy::Pots`]): surrogates are trained once, the batch points
+    /// are picked from the sampled Pareto set of one joint posterior sample of the models on a
+    /// candidate set, after the imputed failed points if any
+    fn select_pots_candidates(
+        &self,
+        inputs: &SelectionInputs<impl CstrFn>,
+        surrogates: &mut SurrogateSet,
+        rng: &mut Xoshiro256Plus,
+    ) -> Result<Candidates> {
+        let (mut points, _) = self.train_once(inputs, surrogates)?;
+        for member in self.pots_samples(inputs, &surrogates.models, rng)? {
+            points.append(member);
+        }
+        Ok(points)
+    }
+
+    /// Points of the qPOTS batch: one joint posterior sample of each objective and constraint
+    /// model on the Thompson Sampling candidate set (see [`thompson::candidate_set`] and
+    /// [`Self::sampling_candidates`]), the points picked by [`crate::moo::pots::pots_batch`] in
+    /// the unit hypercube of the domain, each one with its distance as infill value
+    fn pots_samples(
+        &self,
+        inputs: &SelectionInputs<impl CstrFn>,
+        models: &[Box<dyn MixtureGpSurrogate>],
+        rng: &mut Xoshiro256Plus,
+    ) -> Result<Vec<Candidates>> {
+        let (obj_models, cstr_models) = models.split_at(self.config.n_obj_models());
+        let n_candidates = ThompsonSampling::default().n_candidates(self.xlimits.nrows());
+        let xc = thompson::candidate_set(
+            &self.xlimits,
+            inputs.x_data.row(inputs.best_index),
+            n_candidates,
+            rng,
+            self.config.design_space.as_ref(),
+        );
+        let fcstrs = crate::types::affine_fcstrs(inputs.fcstrs, inputs.fcstr_specs);
+        let x_evaluated = self.projected(&inputs.x_data);
+        let set = self.sampling_candidates(
+            xc,
+            obj_models,
+            cstr_models,
+            &fcstrs,
+            inputs.cstr_tol,
+            &x_evaluated,
+        )?;
+        let n_cstr = cstr_models.len();
+        let tols: Vec<f64> = (0..n_cstr + set.c.ncols())
+            .map(|i| {
+                inputs
+                    .cstr_tol
+                    .get(i)
+                    .copied()
+                    .unwrap_or(crate::DEFAULT_CSTR_TOL)
+            })
+            .collect();
+        let mut scales = thompson::violation_scales(cstr_models, &set.xc);
+        scales.extend(thompson::value_scales(&set.c));
+
+        // one joint sample per objective, then per constraint
+        let samples: Vec<Array1<f64>> = set.obj_samplers.iter().map(|s| s.sample(rng)).collect();
+        let views: Vec<ArrayView1<f64>> = samples.iter().map(|s| s.view()).collect();
+        let f = ndarray::stack(Axis(1), &views).expect("one sample per objective");
+        let mut g = thompson::sample_constraints(&set.cstr_samplers, rng);
+        g.extend(set.fcstr_values.iter().cloned());
+        let violations: Vec<f64> = (0..set.xc.nrows())
+            .map(|i| thompson::sampled_violation(&g, &tols, &scales, i))
+            .collect();
+
+        let picks = crate::moo::pots::pots_batch(
+            &f,
+            &violations,
+            &set.available,
+            &thompson::unit_coordinates(&self.xlimits, &set.xc.view()),
+            &thompson::unit_coordinates(&self.xlimits, &x_evaluated.view()),
+            self.config.batch_size(),
+        );
+        info!(
+            "qPOTS: {} points picked among {} candidates",
+            picks.len(),
+            set.xc.nrows()
+        );
+        Ok(picks
+            .into_iter()
+            .filter_map(|(k, distance)| {
+                debug!(
+                    "+++++++  qPOTS xk = {}, distance = {distance}",
+                    set.xc.row(k)
+                );
+                self.candidate(&set.xc.row(k), &inputs.y_data, models, &fcstrs, distance)
+            })
+            .collect())
+    }
+
+    /// Thompson Sampling: surrogates are trained once, then each of the `draws` joint
+    /// posterior samples on a candidate set gives a candidate point (its minimizer),
+    /// the batch points being selected from these candidates in draw order
+    fn select_ts_candidates(
+        &self,
+        ts: &ThompsonSampling,
+        inputs: &SelectionInputs<impl CstrFn>,
+        surrogates: &mut SurrogateSet,
+        rng: &mut Xoshiro256Plus,
+    ) -> Result<Candidates> {
+        let (imputed, n_imputed) = self.train_once(inputs, surrogates)?;
         let members = self.thompson_samples(ts, inputs, &surrogates.models, rng)?;
         if members.is_empty() {
             return Ok(imputed);
@@ -304,7 +412,7 @@ where
                 }
             })
             .collect();
-        Ok(self.select_from(&Portfolio::ThompsonSampling, portfolio, x_data))
+        Ok(self.select_from(&Portfolio::ThompsonSampling, portfolio, &inputs.x_data))
     }
 
     /// Candidate points of the `draws` joint posterior samples of the `models` on a candidate
@@ -387,86 +495,18 @@ where
         // them, they are kept and the least violation is selected
         let transformed_fcstrs = crate::types::affine_fcstrs(inputs.fcstrs, inputs.fcstr_specs);
         let n_cstr = cstr_models.len();
-        let n_obj = self.config.n_obj_models();
-        // Expanded `Eq`/`Btw` constraint specifications: the second constraint is an
-        // affine transform of the first one, so is its sample
-        let mapping = self
-            .config
-            .cstr_specs
-            .as_ref()
-            .map(|specs| output_mapping(n_obj, specs));
         // Evaluated points, to skip candidates duplicating them
         let x_evaluated = self.projected(&inputs.x_data);
         let mut sets = Vec::with_capacity(candidate_sets.len());
         for xc in candidate_sets {
-            // Mixed-integer: candidates projected on discrete values, as surrogates and
-            // objective see them, so that duplicates are detected
-            let xc = self.projected(&xc);
-            let (xc, c) = if transformed_fcstrs.is_empty() {
-                let c = Array2::zeros((xc.nrows(), 0));
-                (xc, c)
-            } else {
-                let c = self.evaluate_fcstrs(&transformed_fcstrs, &xc);
-                let feasible: Vec<usize> = (0..xc.nrows())
-                    .filter(|&i| {
-                        c.row(i)
-                            .iter()
-                            .enumerate()
-                            .all(|(j, cj)| *cj <= tol(n_cstr + j))
-                    })
-                    .collect();
-                if feasible.is_empty() {
-                    info!(
-                        "No TS candidate point satisfies the function constraints: least violation"
-                    );
-                    (xc, c)
-                } else {
-                    (xc.select(Axis(0), &feasible), c.select(Axis(0), &feasible))
-                }
-            };
-            // The joint posterior distributions of the models on the candidates (covariance
-            // and its factorization, the cost of TS) are computed in parallel
-            let cstr_samplers = || {
-                cstr_models
-                    .par_iter()
-                    .enumerate()
-                    .map(|(i, model)| match mapping.as_ref().map(|m| &m[n_obj + i]) {
-                        Some(InternalCstrKind::Derived {
-                            source,
-                            scale,
-                            offset,
-                        }) => Ok(CstrSampler::Affine {
-                            source: source - n_obj,
-                            scale: *scale,
-                            offset: *offset,
-                        }),
-                        _ => JointSampler::new(model.as_ref(), &xc).map(CstrSampler::Joint),
-                    })
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            };
-            let (obj_sampler, cstr_samplers) = rayon::join(
-                || JointSampler::new(obj_models[0].as_ref(), &xc),
-                cstr_samplers,
-            );
-            // Sampling without replacement: candidates already selected by a previous sample
-            // or duplicating an evaluated point are not available
-            let mut available: Vec<bool> = duplicates(&xc, &self.xlimits, &x_evaluated)
-                .into_iter()
-                .map(|dup| !dup)
-                .collect();
-            if !available.contains(&true) {
-                info!("All TS candidate points duplicate evaluated points");
-                available.fill(true);
-            }
-            sets.push(TsCandidates {
-                obj_sampler: obj_sampler?,
-                cstr_samplers: cstr_samplers?,
-                // Function constraints values are the same for all samples
-                fcstr_values: c.columns().into_iter().map(|v| v.to_owned()).collect(),
+            sets.push(self.sampling_candidates(
                 xc,
-                c,
-                available,
-            });
+                &obj_models[..1],
+                cstr_models,
+                &transformed_fcstrs,
+                inputs.cstr_tol,
+                &x_evaluated,
+            )?);
         }
         info!(
             "Thompson Sampling: {} samples on {} candidate points",
@@ -494,7 +534,7 @@ where
             // best selection over the candidate sets: (set, index, sampled merit, sampled value)
             let mut best: Option<(usize, usize, (u8, f64), f64)> = None;
             for (r, set) in sets.iter().enumerate() {
-                let f = set.obj_sampler.sample(rng);
+                let f = set.obj_samplers[0].sample(rng);
                 let mut g = thompson::sample_constraints(&set.cstr_samplers, rng);
                 g.extend(set.fcstr_values.iter().cloned());
                 if let Some((k, merit)) =
@@ -525,6 +565,102 @@ where
             ));
         }
         Ok(members)
+    }
+
+    /// Candidate set `xc` prepared for joint posterior sampling: projected on valid values
+    /// (mixed-integer), points violating the function constraints `fcstrs` removed unless none
+    /// satisfies them (their values are then sampled as constraints, least violation), joint
+    /// samplers of the objective models `obj_models` and of the constraint models, candidates
+    /// duplicating the evaluated points `x_evaluated` unavailable. `cstr_tol` gives the
+    /// tolerances of the constraint models then of the function constraints.
+    fn sampling_candidates(
+        &self,
+        xc: Array2<f64>,
+        obj_models: &[Box<dyn MixtureGpSurrogate>],
+        cstr_models: &[Box<dyn MixtureGpSurrogate>],
+        fcstrs: &[impl CstrFn],
+        cstr_tol: &Array1<f64>,
+        x_evaluated: &Array2<f64>,
+    ) -> Result<TsCandidates> {
+        let tol = |i: usize| cstr_tol.get(i).copied().unwrap_or(crate::DEFAULT_CSTR_TOL);
+        let n_cstr = cstr_models.len();
+        let n_obj = self.config.n_obj_models();
+        // Expanded `Eq`/`Btw` constraint specifications: the second constraint is an
+        // affine transform of the first one, so is its sample
+        let mapping = self
+            .config
+            .cstr_specs
+            .as_ref()
+            .map(|specs| output_mapping(n_obj, specs));
+        // Mixed-integer: candidates projected on discrete values, as surrogates and
+        // objective see them, so that duplicates are detected
+        let xc = self.projected(&xc);
+        let (xc, c) = if fcstrs.is_empty() {
+            let c = Array2::zeros((xc.nrows(), 0));
+            (xc, c)
+        } else {
+            let c = self.evaluate_fcstrs(fcstrs, &xc);
+            let feasible: Vec<usize> = (0..xc.nrows())
+                .filter(|&i| {
+                    c.row(i)
+                        .iter()
+                        .enumerate()
+                        .all(|(j, cj)| *cj <= tol(n_cstr + j))
+                })
+                .collect();
+            if feasible.is_empty() {
+                info!("No TS candidate point satisfies the function constraints: least violation");
+                (xc, c)
+            } else {
+                (xc.select(Axis(0), &feasible), c.select(Axis(0), &feasible))
+            }
+        };
+        // The joint posterior distributions of the models on the candidates (covariance
+        // and its factorization, the cost of TS) are computed in parallel
+        let cstr_samplers = || {
+            cstr_models
+                .par_iter()
+                .enumerate()
+                .map(|(i, model)| match mapping.as_ref().map(|m| &m[n_obj + i]) {
+                    Some(InternalCstrKind::Derived {
+                        source,
+                        scale,
+                        offset,
+                    }) => Ok(CstrSampler::Affine {
+                        source: source - n_obj,
+                        scale: *scale,
+                        offset: *offset,
+                    }),
+                    _ => JointSampler::new(model.as_ref(), &xc).map(CstrSampler::Joint),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let obj_samplers = || {
+            obj_models
+                .par_iter()
+                .map(|model| JointSampler::new(model.as_ref(), &xc))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let (obj_samplers, cstr_samplers) = rayon::join(obj_samplers, cstr_samplers);
+        // Sampling without replacement: candidates already selected by a previous sample
+        // or duplicating an evaluated point are not available
+        let mut available: Vec<bool> = duplicates(&xc, &self.xlimits, x_evaluated)
+            .into_iter()
+            .map(|dup| !dup)
+            .collect();
+        if !available.contains(&true) {
+            info!("All TS candidate points duplicate evaluated points");
+            available.fill(true);
+        }
+        Ok(TsCandidates {
+            obj_samplers: obj_samplers?,
+            cstr_samplers: cstr_samplers?,
+            // Function constraints values are the same for all samples
+            fcstr_values: c.columns().into_iter().map(|v| v.to_owned()).collect(),
+            xc,
+            c,
+            available,
+        })
     }
 
     /// Points selected from the `portfolio` batches, after imputed failed points if any

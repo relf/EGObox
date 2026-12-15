@@ -69,3 +69,9 @@ fn snapshot_zdt1_qehvi() {
 fn snapshot_zdt1_logehvi() {
     check_pareto_snapshot("zdt1_logehvi", &zdt1_with(MooStrategy::LogEhvi, 1, 4));
 }
+
+#[test]
+#[serial]
+fn snapshot_zdt1_pots() {
+    check_pareto_snapshot("zdt1_pots", &zdt1_with(MooStrategy::Pots, 4, 2));
+}

@@ -286,8 +286,8 @@ MooConfig(
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `strategy` | `Optional[MooStrategy]` | `None` | `PAREGO` (scalarization, single surrogate), `EIM` (expected improvement matrix), `EHVI` (expected hypervolume improvement, at most 8 objectives), `LOG_EHVI` (EHVI computed in log space, which does not vanish far from the front, at most 8 objectives) or `QEHVI` (batch EHVI, single-cluster surrogates). `None` gives `EHVI` for 2 or 3 objectives, `PAREGO` beyond. |
-| `batch` | `int` | `1` | Number of points evaluated at each iteration. With `QEHVI` (at most 4 points) the batch points are selected by qEHVI, otherwise by the Kriging believer heuristic (each point maximizes the criterion, the previous points of the batch being added with their predicted values). |
+| `strategy` | `Optional[MooStrategy]` | `None` | `PAREGO` (scalarization, single surrogate), `EIM` (expected improvement matrix), `EHVI` (expected hypervolume improvement, at most 8 objectives), `LOG_EHVI` (EHVI computed in log space, which does not vanish far from the front, at most 8 objectives), `QEHVI` (batch EHVI, single-cluster surrogates) or `POTS` (Pareto optimal Thompson sampling: batch points picked by maximin among the Pareto set of joint posterior samples on a candidate set, batches of any size, single-cluster surrogates). `None` gives `EHVI` for 2 or 3 objectives, `PAREGO` beyond. |
+| `batch` | `int` | `1` | Number of points evaluated at each iteration. With `QEHVI` (at most 4 points) the batch points are selected by qEHVI, with `POTS` (any size) by qPOTS, otherwise by the Kriging believer heuristic (each point maximizes the criterion, the previous points of the batch being added with their predicted values). |
 | `eim_aggregation` | `EimAggregation` | `EUCLIDEAN` | Aggregation used by `EIM`: `EUCLIDEAN`, `MAXIMIN` or `HYPERVOLUME`. |
 | `hv_stop` | `Optional[tuple[float, int]]` | `None` | `(tol, n_iters)`: stop when the hypervolume of the feasible front improves by less than `tol` (relative) over the last `n_iters` iterations (`ExitStatus.SOLVER_CONVERGED`). |
 | `rho` | `float` | `0.05` | ParEGO augmented Tchebycheff coefficient. |

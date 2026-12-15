@@ -1246,11 +1246,14 @@ impl ValidEgorConfig {
                 self.moo_strategy(),
                 crate::moo::ehvi::MAX_EHVI_OBJECTIVES
             ))
-        } else if self.moo_strategy() == crate::MooStrategy::QEhvi
-            && self.gp.n_clusters != NbClusters::fixed(1)
+        } else if matches!(
+            self.moo_strategy(),
+            crate::MooStrategy::QEhvi | crate::MooStrategy::Pots
+        ) && self.gp.n_clusters != NbClusters::fixed(1)
         {
             Some(format!(
-                "QEhvi with {:?} clusters (single-cluster surrogates required)",
+                "{:?} with {:?} clusters (single-cluster surrogates required)",
+                self.moo_strategy(),
                 self.gp.n_clusters
             ))
         } else if self.moo_strategy() == crate::MooStrategy::QEhvi

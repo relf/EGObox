@@ -212,6 +212,13 @@ change until PR 3, and afterwards only through new opt-in options.
   4. q points are picked by sequential maximin (paper Eq. 6): each pick is the
      point of X* farthest from the evaluated points and the points already
      picked.
+  When X* has fewer points than the batch, the picks go on with the next
+  sampled fronts (constrained domination,
+  `pareto::non_dominated_fronts`). Candidates duplicating an evaluated or
+  picked point are never picked.
+- The candidate set is the Thompson sampling one (100 points per variable, at
+  most 1000, 20 % of them around the compromise point), prepared as for
+  Thompson sampling (`sampling_candidates`, shared with it).
 - Surrogates are trained once per iteration, with no virtual points. Batches
   can be of any size.
 - Hierarchical design spaces work through the candidate set, which already

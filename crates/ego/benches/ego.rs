@@ -155,6 +155,7 @@ fn criterion_moo(c: &mut Criterion) {
         ("ehvi", MooStrategy::Ehvi, 1),
         ("qehvi", MooStrategy::QEhvi, 3),
         ("logehvi", MooStrategy::LogEhvi, 1),
+        ("pots", MooStrategy::Pots, 3),
     ];
     // (name, function, number of objectives, number of variables)
     let problems: [(&str, Problem, usize, usize); 2] =

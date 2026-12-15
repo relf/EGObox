@@ -71,7 +71,8 @@ class Belfegor:
         stop, ParEGO options), see MooConfig for details.
     gp_config : GpConfig or dict, optional
         GP configuration of the surrogates, see GpConfig for details.
-        MooStrategy.QEHVI requires single-cluster surrogates (n_clusters=1, the default).
+        MooStrategy.QEHVI and MooStrategy.POTS require single-cluster surrogates (n_clusters=1,
+        the default).
     n_cstr : int
         Number of constraints returned by `fun` after the objectives, approximated by surrogates.
         Can be omitted when `cstr_specs` is given.
@@ -1654,9 +1655,10 @@ class MooConfig:
     
     batch : int >= 1
         Number of points evaluated at each iteration (default: 1). With MooStrategy.QEHVI
-        (at most 4 points), the points of a batch are selected by qEHVI, otherwise by the Kriging
-        believer heuristic (each point maximizes the infill criterion, the previous points of the
-        batch being added with their predicted values).
+        (at most 4 points), the points of a batch are selected by qEHVI, with MooStrategy.POTS
+        (any size) by qPOTS, otherwise by the Kriging believer heuristic (each point maximizes
+        the infill criterion, the previous points of the batch being added with their predicted
+        values).
     
     eim_aggregation : EimAggregation
         Aggregation of the expected improvement matrix used by MooStrategy.EIM
@@ -1749,7 +1751,8 @@ class MooConfig:
         
         batch : int, optional
             Number of points evaluated at each iteration (default: 1), selected by qEHVI with
-            MooStrategy.QEHVI (at most 4 points), by the Kriging believer heuristic otherwise
+            MooStrategy.QEHVI (at most 4 points), by qPOTS with MooStrategy.POTS (any size), by
+            the Kriging believer heuristic otherwise
         
         eim_aggregation : EimAggregation, optional
             Aggregation used by MooStrategy.EIM (default: EimAggregation.EUCLIDEAN)
@@ -2640,6 +2643,14 @@ class MooStrategy(enum.Enum):
     Logarithm of the Expected Hypervolume Improvement (Ament et al. 2023): EHVI computed in
     log space, whose value and gradient do not vanish where the predictions are dominated
     by the Pareto front, unlike EHVI (at most 8 objectives)
+    """
+    POTS = ...
+    r"""
+    Pareto optimal Thompson sampling (qPOTS, Renganathan and Carlson 2023) for batches of any
+    size (see MooConfig batch): one joint posterior sample of each surrogate on a candidate
+    set, the batch points being picked from the sampled Pareto set by sequential maximin
+    (farthest from the evaluated and already picked points). Surrogates are trained once per
+    iteration and no infill criterion is optimized (single-cluster surrogates)
     """
 
 @typing.final

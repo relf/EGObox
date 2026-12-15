@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* Multi-objective: new `MooStrategy::Pots` (Python `MooStrategy.POTS`), Pareto optimal Thompson sampling (qPOTS,
+  Renganathan and Carlson 2023) on a finite candidate set, for batches of any size: at each iteration, one joint
+  posterior sample of each objective and constraint surrogate is drawn on the Thompson sampling candidate points, and
+  the batch points are picked by sequential maximin (farthest from the evaluated points and the points already
+  picked) among the non-dominated sampled feasible candidates, then among the next sampled fronts if needed. The
+  surrogates are trained once per iteration, without virtual points, and no infill criterion is optimized. Requires
+  single-cluster surrogates
+  by @relf in <https://github.com/relf/EGObox/pull/XXX>
 * Multi-objective: new `MooStrategy::LogEhvi` (Python `MooStrategy.LOG_EHVI`), the logarithm of the Expected
   Hypervolume Improvement (LogEHVI, Ament et al. 2023): the closed form of EHVI computed in log space, with its
   analytic gradient. Where the predictions are dominated by the Pareto front by more than a few standard deviations,
