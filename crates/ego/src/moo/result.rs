@@ -291,8 +291,9 @@ mod tests {
         );
         assert!(front.y_std.iter().all(|v| *v >= 0.));
         for (k, model) in res.state.surrogate.models.iter().take(n_obj).enumerate() {
+            // the means are predicted on batches of other sizes, which BLAS may round differently
             let mean = model.predict(&front.x.view()).unwrap();
-            assert_abs_diff_eq!(front.y.column(k), mean.view(), epsilon = 1e-12);
+            assert_abs_diff_eq!(front.y.column(k), mean.view(), epsilon = 1e-9);
         }
     }
 
