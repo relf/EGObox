@@ -30,6 +30,7 @@ __all__ = [
     "MooStrategy",
     "OptimResult",
     "ParetoResult",
+    "PredictedFront",
     "QEiConfig",
     "QEiStrategy",
     "Recombination",
@@ -331,6 +332,40 @@ class BelfegorOptim:
     def y_doe(self) -> numpy.typing.NDArray[numpy.float64]:
         r"""
         DOE y points, including initial points and optimization history, same as `result.y_doe`
+        """
+    def predicted_front(self, pop_size: builtins.int = 100, n_gen: builtins.int = 100, seed: typing.Optional[builtins.int] = None) -> PredictedFront:
+        r"""
+        Pareto front predicted by the surrogates of the final state
+        
+        NSGA-II minimizes the means of the objective surrogates, subject to the means of the
+        constraint surrogates satisfying the constraints. Its population starts from the Pareto
+        set and Latin hypercube points. The predicted front is denser than the evaluated one
+        (`y_pareto`), but only as accurate as the surrogates: `y_std` tells where it can be
+        trusted. Function constraints (`fcstrs`) are not applied.
+        
+        Parameters
+        ----------
+        pop_size : int > 0
+            Number of points of the NSGA-II population, an upper bound of the number of points
+            of the predicted front (default 100).
+        n_gen : int >= 0
+            Number of NSGA-II generations (default 100).
+        seed : int >= 0, optional
+            Random generator seed. When None, the generator of the final optimizer state is used,
+            so that a seeded optimization gives a reproducible predicted front.
+        
+        Returns
+        -------
+        PredictedFront
+            x (array[np, nx]), predicted objectives y (array[np, n_obj]) and their standard
+            deviations y_std (array[np, n_obj]), sorted by increasing first objective, and
+            whether the points are predicted feasible.
+        
+        Raises
+        ------
+        ValueError
+            After an optimization with MooStrategy.PAREGO, which does not model each objective
+            with a surrogate, or when no surrogate was trained.
         """
     def __iter__(self) -> typing.Iterator[numpy.typing.NDArray[numpy.float64]]:
         r"""
@@ -1806,6 +1841,35 @@ class ParetoResult:
     def y_doe(self) -> numpy.typing.NDArray[numpy.float64]:
         r"""
         DOE y points, including initial points and optimization history
+        """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class PredictedFront:
+    r"""
+    Pareto front predicted by the surrogates (see `BelfegorOptim.predicted_front`), its points
+    sorted by increasing value of the first objective
+    """
+    @property
+    def x(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        x values of the points (array[np, nx]), as given to the objective function
+        """
+    @property
+    def y(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Predicted values of the objectives (array[np, n_obj]): surrogate means
+        """
+    @property
+    def y_std(self) -> numpy.typing.NDArray[numpy.float64]:
+        r"""
+        Predicted standard deviations of the objectives (array[np, n_obj])
+        """
+    @property
+    def feasible(self) -> builtins.bool:
+        r"""
+        Whether the points satisfy the constraints as predicted by the surrogate means. When no
+        point is predicted feasible, the front holds the points of smallest predicted violation.
         """
     def __repr__(self) -> builtins.str: ...
 

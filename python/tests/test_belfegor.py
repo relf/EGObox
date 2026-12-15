@@ -228,5 +228,57 @@ class TestBelfegor(unittest.TestCase):
             ).minimize(zdt1, max_iters=1)
 
 
+class TestPredictedFront(unittest.TestCase):
+    def test_zdt1(self):
+        res = egx.Belfegor(ZDT1_XLIMITS, n_doe=10, seed=42).minimize(zdt1, max_iters=10)
+        front = res.predicted_front(pop_size=50, n_gen=50)
+        self.assertTrue(front.feasible)
+        n = front.x.shape[0]
+        self.assertGreater(n, res.x_pareto.shape[0])
+        self.assertEqual(front.x.shape, (n, 2))
+        self.assertEqual(front.y.shape, (n, 2))
+        self.assertEqual(front.y_std.shape, (n, 2))
+        self.assertTrue(np.all(front.y_std >= 0.0))
+        self.assertTrue(np.all(np.diff(front.y[:, 0]) >= 0.0))
+        # the true values of the predicted front dominate or match the evaluated front
+        hv = hypervolume_2d(zdt1(front.x))
+        self.assertGreaterEqual(hv, hypervolume_2d(res.y_pareto))
+        self.assertGreater(hv, 0.75 * ZDT1_HV_REF)
+        # reproducible from the final state, or with a seed
+        np.testing.assert_array_equal(
+            front.x, res.predicted_front(pop_size=50, n_gen=50).x
+        )
+        np.testing.assert_array_equal(
+            res.predicted_front(pop_size=20, n_gen=5, seed=3).x,
+            res.predicted_front(pop_size=20, n_gen=5, seed=3).x,
+        )
+        self.assertIn("PredictedFront(n_points=", repr(front))
+
+    def test_bnh_with_cstr_specs(self):
+        res = egx.Belfegor(
+            [[0.0, 5.0], [0.0, 3.0]],
+            cstr_specs=[egx.CstrSpec.leq(25.0), egx.CstrSpec.geq(7.7)],
+            n_doe=10,
+            seed=42,
+        ).minimize(bnh_raw, max_iters=10)
+        front = res.predicted_front(pop_size=50, n_gen=50)
+        self.assertTrue(front.feasible)
+        self.assertEqual(front.y.shape[1], 2)
+        # BNH constraints are well modeled: the true values are close to feasible
+        y = bnh_raw(front.x)
+        self.assertTrue(np.all(y[:, 2] <= 25.0 + 0.5), y[:, 2])
+        self.assertTrue(np.all(y[:, 3] >= 7.7 - 0.5), y[:, 3])
+
+    def test_parego(self):
+        res = egx.Belfegor(
+            ZDT1_XLIMITS,
+            moo_config=egx.MooConfig(strategy=egx.MooStrategy.PAREGO),
+            n_doe=10,
+            seed=42,
+        ).minimize(zdt1, max_iters=1)
+        with self.assertRaisesRegex(ValueError, "one surrogate per objective"):
+            res.predicted_front()
+
+
 if __name__ == "__main__":
     unittest.main()

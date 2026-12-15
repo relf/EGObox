@@ -701,8 +701,8 @@ impl MooSetup {
 
 /// Outcome of an optimization run: single optimum or Pareto front
 pub(crate) enum Outcome {
-    Single(egobox_ego::OptimResult<f64>),
-    Pareto(egobox_ego::ParetoResult<f64>),
+    Single(Box<egobox_ego::OptimResult<f64>>),
+    Pareto(Box<egobox_ego::ParetoResult<f64>>),
 }
 
 /// Status of a run given its final state
@@ -976,9 +976,11 @@ impl Egor {
         let res = py.detach(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if pareto {
-                    mixintegor.run_pareto().map(Outcome::Pareto)
+                    mixintegor
+                        .run_pareto()
+                        .map(|res| Outcome::Pareto(Box::new(res)))
                 } else {
-                    mixintegor.run().map(Outcome::Single)
+                    mixintegor.run().map(|res| Outcome::Single(Box::new(res)))
                 }
             }))
         });

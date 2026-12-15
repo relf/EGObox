@@ -123,8 +123,13 @@ change until PR 3, and afterwards only through new opt-in options.
   front is.
 - Python: `BelfegorOptim.predicted_front(pop_size, n_gen)`, stubs and
   docstrings.
-- Update `python/examples/belfegor_pymoo.py`: the same plot with the predicted
-  front instead of pymoo on the surrogates.
+- The surrogates are predicted in parallel (rayon, one task per surrogate);
+  NSGA-II itself stays sequential, for reproducibility.
+- Not available after ParEGO, which keeps a single surrogate of the scalarized
+  objective: `predicted_front` fails with an explicit error.
+- Update `python/examples/belfegor_pymoo.py`: `--predicted` adds the predicted
+  front to the plot and its metrics, computed with the true objective values of
+  its points.
 - Tests:
   - on ZDT1 after a short Belfegor run, the predicted front dominates or
     matches the evaluated one where the surrogate is accurate;

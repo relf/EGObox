@@ -154,6 +154,7 @@ use crate::EgoError;
 use crate::EgorConfig;
 use crate::ParetoResult;
 use crate::errors::Result;
+use crate::moo::FrontContext;
 use crate::moo::pareto::pareto_front_indices;
 use crate::outputs::CONFIG_FILE;
 use crate::types::*;
@@ -450,6 +451,20 @@ impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> E
             }
             _ => res.state.surrogate.best_index.into_iter().collect(),
         };
+        let config = &self.solver.config;
+        let front_context = res
+            .state
+            .surrogate
+            .data
+            .as_ref()
+            .map(|(x_data, _, _)| FrontContext {
+                n_obj,
+                n_cstr: config.n_internal_cstr(),
+                scalarized: config.is_scalarized(),
+                xtypes: config.xtypes.clone(),
+                design_space: config.design_space.clone(),
+                x_pareto: x_data.select(Axis(0), &indices),
+            });
         // Result DOE rows are in the same order as the internal data rows
         Ok(ParetoResult {
             x_pareto: res.x_doe.select(Axis(0), &indices),
@@ -459,6 +474,7 @@ impl<O: ObjFn, C: CstrFn, SB: SurrogateBuilder + Serialize + DeserializeOwned> E
             x_doe: res.x_doe,
             y_doe: res.y_doe,
             state: res.state,
+            front_context,
         })
     }
 

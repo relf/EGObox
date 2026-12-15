@@ -8,9 +8,6 @@
 //! batch on the whole population. All objectives are minimized and constraints are satisfied
 //! when below their tolerance (Deb's constrained domination).
 
-// Used by the predicted Pareto front and STREGO's global phase (doc/nsga-roadmap.md, PR 3 and 5)
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::moo::pareto::{constraint_violations, crowding_distances, non_dominated_fronts};
 use crate::utils::projected;
 
@@ -43,6 +40,11 @@ pub(crate) struct Nsga2 {
     /// Probability that a variable of a child is mutated, `1/d` when `None`, `d` being the
     /// dimension of the internal space
     pub mutation_prob: Option<f64>,
+    /// Box dominance (Laumanns et al. 2002) of relative size `eps`: points are compared by the
+    /// boxes of their objective values, of width `eps` times the range of each objective over
+    /// the sorted points. Differences smaller than a box, such as surrogate noise, then do not
+    /// keep a point in a front. Exact comparisons when `None`.
+    pub eps: Option<f64>,
 }
 
 impl Default for Nsga2 {
@@ -54,6 +56,7 @@ impl Default for Nsga2 {
             eta_c: 20.,
             eta_m: 20.,
             mutation_prob: None,
+            eps: None,
         }
     }
 }
@@ -138,9 +141,13 @@ impl Population {
         }
     }
 
-    fn fronts(&self) -> Vec<Vec<usize>> {
+    /// Non-dominated fronts, with box dominance of relative size `eps` if any
+    fn fronts(&self, eps: Option<f64>) -> Vec<Vec<usize>> {
         let violations = (self.c.ncols() > 0).then_some(self.violations.as_slice());
-        non_dominated_fronts(&self.y, violations)
+        match eps {
+            Some(eps) => non_dominated_fronts(&boxes(&self.y, eps), violations),
+            None => non_dominated_fronts(&self.y, violations),
+        }
     }
 }
 
@@ -193,7 +200,7 @@ impl Nsga2 {
         // the population is kept in the order of the selection, whose ranks and crowding
         // distances are the criteria of the tournament
         let population = problem.evaluate(x);
-        let mut selection = select(&population, self.pop_size);
+        let mut selection = select(&population, self.pop_size, self.eps);
         let mut population = population.select(&selection.rows);
         for _ in 0..self.n_gen {
             let children = self.offspring(&population, &selection, &xlimits, rng);
@@ -201,13 +208,20 @@ impl Nsga2 {
             // points already evaluated are not evaluated again
             let rows = unique_rows(&children, &mut seen);
             let merged = population.append(problem.evaluate(children.select(Axis(0), &rows)));
-            selection = select(&merged, self.pop_size);
+            selection = select(&merged, self.pop_size, self.eps);
             population = merged.select(&selection.rows);
         }
         let first: Vec<usize> = (0..selection.ranks.len())
             .filter(|&k| selection.ranks[k] == 0)
             .collect();
-        population.select(&first)
+        let front = population.select(&first);
+        if self.eps.is_some() {
+            // points sharing a box are not compared by the box dominance
+            let exact = front.fronts(None).swap_remove(0);
+            front.select(&exact)
+        } else {
+            front
+        }
     }
 
     /// `pop_size` children of parents chosen by binary tournament, recombined by SBX and mutated
@@ -271,13 +285,13 @@ fn initial_sample(
 
 /// Environmental selection of at most `n` rows: fronts are taken in turn while they fit, and the
 /// first front that does not fit is cut, keeping its rows of largest crowding distance
-fn select(population: &Population, n: usize) -> Selection {
+fn select(population: &Population, n: usize, eps: Option<f64>) -> Selection {
     let mut selection = Selection {
         rows: vec![],
         ranks: vec![],
         crowding: vec![],
     };
-    for (rank, front) in population.fronts().into_iter().enumerate() {
+    for (rank, front) in population.fronts(eps).into_iter().enumerate() {
         let room = n - selection.rows.len();
         if room == 0 {
             break;
@@ -299,6 +313,32 @@ fn select(population: &Population, n: usize) -> Selection {
         }
     }
     selection
+}
+
+/// Box index of each objective value: `floor((y - min) / (eps * (max - min)))`, `min` and `max`
+/// being taken over the finite values of the objective. An objective of zero range has a single
+/// box; non finite values stay non finite.
+fn boxes(y: &Array2<f64>, eps: f64) -> Array2<f64> {
+    let mut boxes = y.clone();
+    for mut col in boxes.columns_mut() {
+        let (min, max) = col
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            });
+        let width = eps * (max - min);
+        col.mapv_inplace(|v| {
+            if !v.is_finite() {
+                v
+            } else if width > 0. {
+                ((v - min) / width).floor()
+            } else {
+                0.
+            }
+        });
+    }
+    boxes
 }
 
 /// Indices of the rows of `x` not in `seen`, which records them. Comparisons are exact.
@@ -762,6 +802,42 @@ mod tests {
         assert_ne!(front(7), front(8));
     }
 
+    // f1 = x0 - 1e-5 x1 and f2 = 1 - sqrt(x0) + x1: at x0 = 0, x1 trades a negligible f1 gain for
+    // a large f2 loss, a tail of the exact front which box dominance removes
+    #[test]
+    fn test_nsga2_box_dominance() {
+        let objectives = |x: &ArrayView2<f64>| {
+            let mut y = Array2::zeros((x.nrows(), 2));
+            Zip::from(y.rows_mut()).and(x.rows()).for_each(|mut y, x| {
+                y[0] = x[0] - 1e-5 * x[1];
+                y[1] = 1. - x[0].sqrt() + x[1];
+            });
+            y
+        };
+        let tail = |eps| {
+            let nsga2 = Nsga2 {
+                pop_size: 50,
+                n_gen: 100,
+                eps,
+                ..Nsga2::default()
+            };
+            let front = solve(&nsga2, &objectives, &floats(2), 42);
+            assert_non_dominated(&front);
+            front.y.column(1).iter().filter(|&&f2| f2 > 1.01).count()
+        };
+        assert!(tail(None) > 5, "tail of {} points", tail(None));
+        assert_eq!(tail(Some(1e-3)), 0);
+    }
+
+    #[test]
+    fn test_boxes() {
+        let y = array![[0., 5.], [0.25, 5.], [1., 5.], [f64::NAN, 5.]];
+        let b = boxes(&y, 0.5);
+        assert_eq!(b.column(0).slice(s![..3]), array![0., 0., 2.]);
+        assert!(b[[3, 0]].is_nan());
+        assert_eq!(b.column(1), array![0., 0., 0., 0.]);
+    }
+
     #[test]
     fn test_select_cuts_by_crowding() {
         // one front of 5 points on a line, cut to 3: the extremes and the most isolated point
@@ -772,13 +848,13 @@ mod tests {
             violations: vec![0.; 5],
             y,
         };
-        let selection = select(&population, 3);
+        let selection = select(&population, 3, None);
         assert_eq!(selection.rows, vec![0, 4, 3]);
         assert_eq!(selection.ranks, vec![0; 3]);
         assert_eq!(selection.crowding[..2], [f64::INFINITY; 2]);
         assert_abs_diff_eq!(selection.crowding[2], 1.6, epsilon = 1e-12);
 
-        let selection = select(&population, 10);
+        let selection = select(&population, 10, None);
         assert_eq!(selection.rows, vec![0, 1, 2, 3, 4]);
     }
 

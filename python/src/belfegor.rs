@@ -327,20 +327,22 @@ impl Belfegor {
             Some(&self.moo),
             interrupt.as_ref().map(|flag| flag.get()),
         )?;
-        let Outcome::Pareto(res) = outcome else {
+        let Outcome::Pareto(mut res) = outcome else {
             unreachable!("multi-objective optimization gives a Pareto front")
         };
+        // the arrays move to Python, the Rust result keeps the final state for predicted_front
         let result = ParetoResult {
-            x_pareto: res.x_pareto.into_pyarray(py).into(),
-            y_pareto: res.y_pareto.into_pyarray(py).into(),
-            x_opt: res.x_opt.into_pyarray(py).into(),
-            y_opt: res.y_opt.into_pyarray(py).into(),
-            x_doe: res.x_doe.into_pyarray(py).into(),
-            y_doe: res.y_doe.into_pyarray(py).into(),
+            x_pareto: std::mem::take(&mut res.x_pareto).into_pyarray(py).into(),
+            y_pareto: std::mem::take(&mut res.y_pareto).into_pyarray(py).into(),
+            x_opt: std::mem::take(&mut res.x_opt).into_pyarray(py).into(),
+            y_opt: std::mem::take(&mut res.y_opt).into_pyarray(py).into(),
+            x_doe: std::mem::take(&mut res.x_doe).into_pyarray(py).into(),
+            y_doe: std::mem::take(&mut res.y_doe).into_pyarray(py).into(),
         };
         Ok(BelfegorOptim {
             result: Bound::new(py, result)?.into(),
             status,
+            pareto: res,
         })
     }
 
@@ -556,6 +558,8 @@ pub(crate) struct BelfegorOptim {
     /// Status of optimization run
     #[pyo3(get)]
     pub(crate) status: RunStatus,
+    /// Rust result, whose final state gives the surrogates of the predicted front
+    pareto: Box<egobox_ego::ParetoResult<f64>>,
 }
 
 #[gen_stub_pymethods]
@@ -597,6 +601,64 @@ impl BelfegorOptim {
         self.result.borrow(py).y_doe.clone_ref(py)
     }
 
+    /// Pareto front predicted by the surrogates of the final state
+    ///
+    /// NSGA-II minimizes the means of the objective surrogates, subject to the means of the
+    /// constraint surrogates satisfying the constraints. Its population starts from the Pareto
+    /// set and Latin hypercube points. The predicted front is denser than the evaluated one
+    /// (`y_pareto`), but only as accurate as the surrogates: `y_std` tells where it can be
+    /// trusted. Function constraints (`fcstrs`) are not applied.
+    ///
+    /// Parameters
+    /// ----------
+    /// pop_size : int > 0
+    ///     Number of points of the NSGA-II population, an upper bound of the number of points
+    ///     of the predicted front (default 100).
+    /// n_gen : int >= 0
+    ///     Number of NSGA-II generations (default 100).
+    /// seed : int >= 0, optional
+    ///     Random generator seed. When None, the generator of the final optimizer state is used,
+    ///     so that a seeded optimization gives a reproducible predicted front.
+    ///
+    /// Returns
+    /// -------
+    /// PredictedFront
+    ///     x (array[np, nx]), predicted objectives y (array[np, n_obj]) and their standard
+    ///     deviations y_std (array[np, n_obj]), sorted by increasing first objective, and
+    ///     whether the points are predicted feasible.
+    ///
+    /// Raises
+    /// ------
+    /// ValueError
+    ///     After an optimization with MooStrategy.PAREGO, which does not model each objective
+    ///     with a surrogate, or when no surrogate was trained.
+    ///
+    #[pyo3(signature = (pop_size = 100, n_gen = 100, seed = None))]
+    fn predicted_front(
+        &self,
+        py: Python,
+        pop_size: usize,
+        n_gen: usize,
+        seed: Option<u64>,
+    ) -> PyResult<PredictedFront> {
+        let mut config = egobox_ego::PredictedFrontConfig::default()
+            .pop_size(pop_size)
+            .n_gen(n_gen);
+        if let Some(seed) = seed {
+            config = config.seed(seed);
+        }
+        let pareto = &self.pareto;
+        let front = py
+            .detach(|| pareto.predicted_front(&config))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PredictedFront {
+            x: front.x.into_pyarray(py).into(),
+            y: front.y.into_pyarray(py).into(),
+            y_std: front.y_std.into_pyarray(py).into(),
+            feasible: front.feasible,
+        })
+    }
+
     /// Iterate over (x_pareto, y_pareto) to allow `x_pareto, y_pareto = belfegor.minimize(...)`
     #[gen_stub(override_return_type(type_repr = "typing.Iterator[numpy.typing.NDArray[numpy.float64]]", imports = ("typing", "numpy", "numpy.typing")))]
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
@@ -617,6 +679,45 @@ impl BelfegorOptim {
             &[
                 ("result", self.result.bind(py).clone().into_any()),
                 ("status", self.status.clone().into_pyobject(py)?.into_any()),
+            ],
+        )
+    }
+}
+
+/// Pareto front predicted by the surrogates (see `BelfegorOptim.predicted_front`), its points
+/// sorted by increasing value of the first objective
+#[gen_stub_pyclass]
+#[pyclass(module = "egobox")]
+#[derive(Debug)]
+pub(crate) struct PredictedFront {
+    /// x values of the points (array[np, nx]), as given to the objective function
+    #[pyo3(get)]
+    pub(crate) x: Py<PyArray2<f64>>,
+    /// Predicted values of the objectives (array[np, n_obj]): surrogate means
+    #[pyo3(get)]
+    pub(crate) y: Py<PyArray2<f64>>,
+    /// Predicted standard deviations of the objectives (array[np, n_obj])
+    #[pyo3(get)]
+    pub(crate) y_std: Py<PyArray2<f64>>,
+    /// Whether the points satisfy the constraints as predicted by the surrogate means. When no
+    /// point is predicted feasible, the front holds the points of smallest predicted violation.
+    #[pyo3(get)]
+    pub(crate) feasible: bool,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PredictedFront {
+    fn __repr__(&self, py: Python) -> PyResult<String> {
+        let n_points = self.x.bind(py).len()?;
+        repr_kwargs(
+            "PredictedFront",
+            &[
+                ("n_points", n_points.into_pyobject(py)?.into_any()),
+                (
+                    "feasible",
+                    self.feasible.into_pyobject(py)?.to_owned().into_any(),
+                ),
             ],
         )
     }

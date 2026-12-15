@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+* Multi-objective: `ParetoResult::predicted_front(&PredictedFrontConfig)` (Python
+  `BelfegorOptim.predicted_front(pop_size, n_gen, seed)`) gives a dense Pareto front predicted by the surrogates of
+  the final state: NSGA-II minimizes the surrogate means of the objectives, subject to the surrogate means of the
+  constraints, from the Pareto set and Latin hypercube points. `PredictedFront` holds the points, their predicted
+  objectives and standard deviations, sorted by the first objective, and whether they are predicted feasible. Not
+  available after ParEGO, which keeps no surrogate per objective; function constraints are not applied. The
+  surrogates are predicted in parallel. The `belfegor_pymoo.py` example plots it with `--predicted`
+  by @relf in <https://github.com/relf/EGObox/pull/628>
+
 ## Version 1.3.0 - 10/12/2026
 
 This release extends the algebraic kernel of hierarchical design spaces to every correlation model and to KPLS,
