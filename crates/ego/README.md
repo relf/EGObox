@@ -20,8 +20,8 @@
 * Trust region EGO algorithm
 * CoEGO method with CCBO setting
 * Multi-objective optimization (experimental): Pareto front approximation with ParEGO,
-  Expected Improvement Matrix (EIM) or Expected Hypervolume Improvement (EHVI) strategies,
-  batch EHVI (qEHVI) for batches of points
+  Expected Improvement Matrix (EIM), Expected Hypervolume Improvement (EHVI) or its logarithm
+  (LogEHVI) strategies, batch EHVI (qEHVI) for batches of points
 
 ## Examples
 

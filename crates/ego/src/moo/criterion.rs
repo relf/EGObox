@@ -3,8 +3,10 @@
 use super::ehvi::EhviCriterion;
 use super::eim::EimCriterion;
 use super::hypervolume::ideal_and_reference_point;
+use super::logehvi::LogEhviCriterion;
 use super::qehvi::{QEHVI_SCALING_POINTS, QEhviCriterion};
 use super::scalarization::Normalization;
+use crate::criteria::InfillComposition;
 use crate::utils::{norm_cdf, norm_pdf};
 use egobox_moe::MixtureGpSurrogate;
 use ndarray::{Array1, Array2, ArrayBase, Data, Ix2, s};
@@ -92,6 +94,7 @@ pub(crate) enum MooCriterion<'a> {
     Eim(EimCriterion<'a>),
     Ehvi(EhviCriterion<'a>),
     QEhvi(QEhviCriterion<'a>),
+    LogEhvi(LogEhviCriterion<'a>),
 }
 
 impl MooCriterion<'_> {
@@ -101,6 +104,16 @@ impl MooCriterion<'_> {
             MooCriterion::Eim(_) => "EIM",
             MooCriterion::Ehvi(_) => "EHVI",
             MooCriterion::QEhvi(_) => "qEHVI",
+            MooCriterion::LogEhvi(_) => "LogEHVI",
+        }
+    }
+
+    /// How the criterion combines with the probability of feasibility: log criteria are
+    /// added the log of the probability of feasibility and are not scaled
+    pub(crate) fn composition(&self) -> InfillComposition {
+        match self {
+            MooCriterion::LogEhvi(_) => InfillComposition::Log,
+            _ => InfillComposition::Linear,
         }
     }
 
@@ -110,6 +123,7 @@ impl MooCriterion<'_> {
             MooCriterion::Eim(c) => c.value(x),
             MooCriterion::Ehvi(c) => c.value(x),
             MooCriterion::QEhvi(c) => c.value(x),
+            MooCriterion::LogEhvi(c) => c.value(x),
         }
     }
 
@@ -119,6 +133,7 @@ impl MooCriterion<'_> {
             MooCriterion::Eim(c) => c.value_grad(x),
             MooCriterion::Ehvi(c) => c.value_grad(x),
             MooCriterion::QEhvi(c) => c.value_grad(x),
+            MooCriterion::LogEhvi(c) => c.value_grad(x),
         }
     }
 
@@ -128,12 +143,37 @@ impl MooCriterion<'_> {
             MooCriterion::Eim(c) => c.front_size(),
             MooCriterion::Ehvi(c) => c.front_size(),
             MooCriterion::QEhvi(c) => c.front_size(),
+            MooCriterion::LogEhvi(c) => c.front_size(),
         }
     }
 
+    /// The (at most) `n` points of `x` (one per row) with the largest criterion values,
+    /// best first, points where the criterion is null excluded
+    pub(crate) fn best_points(
+        &self,
+        x: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+        n: usize,
+    ) -> Array2<f64> {
+        let mut values: Vec<(f64, usize)> = x
+            .rows()
+            .into_iter()
+            .enumerate()
+            .map(|(i, xi)| (self.value(&xi.to_vec()), i))
+            .filter(|(v, _)| v.is_finite() && *v > f64::MIN)
+            .collect();
+        // ties broken by sample order (deterministic)
+        values.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let rows: Vec<usize> = values.iter().take(n).map(|(_, i)| *i).collect();
+        x.select(ndarray::Axis(0), &rows)
+    }
+
     /// Scaling factor of the criterion: max of the criterion over the given points
-    /// (1 if the criterion vanishes), the first ones only for the Monte Carlo qEHVI
+    /// (1 if the criterion vanishes), the first ones only for the Monte Carlo qEHVI.
+    /// Log criteria are not scaled (1).
     pub(crate) fn scaling(&self, x: &ArrayBase<impl Data<Elem = f64>, Ix2>) -> f64 {
+        if self.composition().is_log() {
+            return 1.;
+        }
         let n = match self {
             MooCriterion::QEhvi(_) => x.nrows().min(QEHVI_SCALING_POINTS),
             _ => x.nrows(),
@@ -162,5 +202,34 @@ mod tests {
         assert_abs_diff_eq!(dsigma, norm_pdf(0.), epsilon = 1e-12);
         let (ei, _, _) = ei_and_derivatives(1., 0., 0.);
         assert_abs_diff_eq!(ei, 1., epsilon = 1e-12);
+    }
+
+    #[test]
+    fn test_best_points() {
+        let (models, objs) = crate::moo::ehvi::tests::models(2);
+        let front_rows = crate::moo::pareto::non_dominated_indices(&objs);
+        let criterion = MooCriterion::LogEhvi(LogEhviCriterion::new(&models, &objs, &front_rows));
+        let x = Array2::from_shape_fn((21, 1), |(i, _)| i as f64 / 20.);
+        let best = criterion.best_points(&x, 3);
+        assert_eq!(best.dim(), (3, 1));
+        let values: Vec<f64> = best
+            .rows()
+            .into_iter()
+            .map(|r| criterion.value(&r.to_vec()))
+            .collect();
+        assert!(values.windows(2).all(|w| w[0] >= w[1]), "{values:?}");
+        let max = x
+            .rows()
+            .into_iter()
+            .map(|r| criterion.value(&r.to_vec()))
+            .fold(f64::MIN, f64::max);
+        assert_eq!(values[0], max);
+        // fewer points than requested
+        assert_eq!(
+            criterion
+                .best_points(&x.slice(ndarray::s![..2, ..]), 3)
+                .nrows(),
+            2
+        );
     }
 }

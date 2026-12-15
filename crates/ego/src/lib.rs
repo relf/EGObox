@@ -127,7 +127,10 @@
 //!   the first point of a batch then batch Expected Hypervolume Improvement
 //!   \[[Daulton2020](#Daulton2020)\] of each following point given the points already selected,
 //!   under the joint posterior of the surrogates (single-cluster surrogates, batches of at most
-//!   4 points).
+//!   4 points),
+//! * [`MooStrategy::LogEhvi`]: the logarithm of EHVI computed in log space, as LogEI
+//!   \[[Ament2025](#Ament2025)\]: unlike EHVI, its value and gradient do not vanish where the
+//!   predictions are far dominated by the Pareto front.
 //!
 //! ```no_run
 //! # use egobox_ego::{EgorConfig, EimAggregation, MooStrategy};
@@ -360,7 +363,7 @@
 //! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\]
 //! * CoEGO approach is implemented with CCBO setting where expensive evaluations are run after context vector update.
 //!   See \[[Zhan2024](#Zhan2024)\] and \[[Pretsch2024](#Pretsch2024)\]
-//! * Logarithm of Expected Improvement is implemented as in \[[Ament2025](#Ament2025)\]
+//! * Logarithm of Expected Improvement (and of Expected Hypervolume Improvement) is implemented as in \[[Ament2025](#Ament2025)\]
 //! * Hidden constraints handling is implemented as in \[[Bussemaker2024](#Bussemaker2024)\] and \[[Tfaily2024](#Tfaily2024)\]
 //! * Multi-objective optimization is implemented with ParEGO \[[Knowles2006](#Knowles2006)\], EIM \[[Zhan2017](#Zhan2017)\]
 //!   and EHVI \[[Emmerich2006](#Emmerich2006)\] (computed in closed form on a box decomposition of the non-dominated region),

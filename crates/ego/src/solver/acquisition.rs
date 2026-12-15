@@ -63,7 +63,7 @@ impl Acquisition for MonoAcquisition<'_> {
 
 impl Acquisition for MooCriterion<'_> {
     fn composition(&self) -> InfillComposition {
-        InfillComposition::Linear
+        MooCriterion::composition(self)
     }
 
     fn value(&self, x: &[f64], _data: &InfillObjData<f64>) -> f64 {
@@ -156,6 +156,7 @@ mod tests {
     use crate::criteria::{EI, LOG_EI, WB2S};
     use crate::moo::ehvi::EhviCriterion;
     use crate::moo::ehvi::tests::models;
+    use crate::moo::logehvi::LogEhviCriterion;
     use approx::assert_abs_diff_eq;
     use ndarray::array;
 
@@ -251,15 +252,20 @@ mod tests {
         let objs = objs.slice(ndarray::s![.., ..2]).to_owned();
         let front_rows = crate::moo::pareto::non_dominated_indices(&objs);
         let ehvi = MooCriterion::Ehvi(EhviCriterion::new(&models[..2], &objs, &front_rows));
-        for feasibility in [true, false] {
-            let data = InfillObjData {
-                scale_infill_obj: 2.,
-                feasibility,
-                ..Default::default()
-            };
-            for (pof_name, pof) in weightings {
-                let name = format!("EHVI {pof_name} feasibility={feasibility}");
-                check_gradient(&name, &ehvi, pof, &data, &xs);
+        let logehvi =
+            MooCriterion::LogEhvi(LogEhviCriterion::new(&models[..2], &objs, &front_rows));
+        assert!(logehvi.composition().is_log());
+        for criterion in [&ehvi, &logehvi] {
+            for feasibility in [true, false] {
+                let data = InfillObjData {
+                    scale_infill_obj: 2.,
+                    feasibility,
+                    ..Default::default()
+                };
+                for (pof_name, pof) in weightings {
+                    let name = format!("{} {pof_name} feasibility={feasibility}", criterion.name());
+                    check_gradient(&name, criterion, pof, &data, &xs);
+                }
             }
         }
     }

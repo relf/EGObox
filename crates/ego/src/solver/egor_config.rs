@@ -1238,7 +1238,7 @@ impl ValidEgorConfig {
             Some("Imputation failsafe strategy with ParEGO (use EIM or EHVI)".to_string())
         } else if matches!(
             self.moo_strategy(),
-            crate::MooStrategy::Ehvi | crate::MooStrategy::QEhvi
+            crate::MooStrategy::Ehvi | crate::MooStrategy::QEhvi | crate::MooStrategy::LogEhvi
         ) && self.n_obj > crate::moo::ehvi::MAX_EHVI_OBJECTIVES
         {
             Some(format!(

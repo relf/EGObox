@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+* Multi-objective: new `MooStrategy::LogEhvi` (Python `MooStrategy.LOG_EHVI`), the logarithm of the Expected
+  Hypervolume Improvement (LogEHVI, Ament et al. 2023): the closed form of EHVI computed in log space, with its
+  analytic gradient. Where the predictions are dominated by the Pareto front by more than a few standard deviations,
+  EHVI and its gradient underflow to zero, while LogEHVI keeps them informative for the infill optimizer, as LogEI
+  does for EI. With the constrained infill criterion, the log of the probability of feasibility is added to it. As its
+  landscape far from the front has many local maxima, the infill optimization also starts from the best points of a
+  random sample, the best one being proposed when the maximum found is an evaluated point. Same box decomposition and
+  limits as EHVI, which stays the default strategy for 2 or 3 objectives
+  by @relf in <https://github.com/relf/EGObox/pull/629>
 * Multi-objective: `ParetoResult::predicted_front(&PredictedFrontConfig)` (Python
   `BelfegorOptim.predicted_front(pop_size, n_gen, seed)`) gives a dense Pareto front predicted by the surrogates of
   the final state: NSGA-II minimizes the surrogate means of the objectives, subject to the surrogate means of the

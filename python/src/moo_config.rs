@@ -26,6 +26,10 @@ pub(crate) enum MooStrategy {
     /// improvement of each following point given the points already selected, under the joint
     /// posterior of the surrogates (single-cluster surrogates, batches of at most 4 points)
     Qehvi = 4,
+    /// Logarithm of the Expected Hypervolume Improvement (Ament et al. 2023): EHVI computed in
+    /// log space, whose value and gradient do not vanish where the predictions are dominated
+    /// by the Pareto front, unlike EHVI (at most 8 objectives)
+    LogEhvi = 5,
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for MooStrategy {
@@ -40,11 +44,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for MooStrategy {
             Ok(2) => Ok(Self::Eim),
             Ok(3) => Ok(Self::Ehvi),
             Ok(4) => Ok(Self::Qehvi),
+            Ok(5) => Ok(Self::LogEhvi),
             Ok(v) => Err(PyValueError::new_err(format!(
-                "moo strategy integer value must be in [1, 4], got {v}"
+                "moo strategy integer value must be in [1, 5], got {v}"
             ))),
             Err(_) => Err(PyTypeError::new_err(
-                "moo strategy must be a MooStrategy enum or an integer in [1, 4]",
+                "moo strategy must be a MooStrategy enum or an integer in [1, 5]",
             )),
         }
     }
@@ -57,6 +62,7 @@ impl From<MooStrategy> for egobox_ego::MooStrategy {
             MooStrategy::Eim => egobox_ego::MooStrategy::Eim,
             MooStrategy::Ehvi => egobox_ego::MooStrategy::Ehvi,
             MooStrategy::Qehvi => egobox_ego::MooStrategy::QEhvi,
+            MooStrategy::LogEhvi => egobox_ego::MooStrategy::LogEhvi,
         }
     }
 }

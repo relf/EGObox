@@ -22,7 +22,7 @@ use ndarray::{Array1, Array2, ArrayBase, Data, Ix2};
 const MAX_DECOMPOSITION_WORK: usize = 1 << 26;
 
 /// Max work of a criterion evaluation: number of boxes times number of objectives
-const MAX_EVALUATION_WORK: usize = 1 << 16;
+pub(crate) const MAX_EVALUATION_WORK: usize = 1 << 16;
 
 /// Max number of objectives handled by EHVI (a single point front gives `2^(n_obj - 1)` boxes)
 pub(crate) const MAX_EHVI_OBJECTIVES: usize = 8;
