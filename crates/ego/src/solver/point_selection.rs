@@ -7,6 +7,7 @@ use crate::errors::Result;
 use crate::moo::criterion::MooCriterion;
 use crate::moo::ehvi::EhviCriterion;
 use crate::moo::eim::EimCriterion;
+use crate::moo::logehvi::LogEhviCriterion;
 use crate::moo::pareto::pareto_front_indices;
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
 use crate::solver::multistart::MiddlePickerMultiStarter;
@@ -717,8 +718,13 @@ where
             None
         };
         if let Some(criterion) = moo_criterion.as_ref() {
-            let npts = self.scaling_sample_size();
-            let scale = criterion.scaling(&sampling.sample(npts));
+            // log criteria are not scaled (whatever the mono-objective infill criterion)
+            let scale = if criterion.composition().is_log() {
+                1.
+            } else {
+                let npts = self.scaling_sample_size();
+                criterion.scaling(&sampling.sample(npts))
+            };
             info!(
                 "{} criterion ({} front points) scaling is updated to {scale}",
                 criterion.name(),
@@ -802,7 +808,7 @@ where
         }
     }
 
-    /// Multi-objective criterion (EIM, EHVI, qEHVI) wrt the Pareto front of the data `yt`,
+    /// Multi-objective criterion (EIM, EHVI, qEHVI, LogEHVI) wrt the Pareto front of the data `yt`,
     /// including virtual points of the batch so far (actual data only with qEHVI).
     /// Returns `None` when the qEHVI criterion is not available.
     fn moo_criterion<'a>(
@@ -845,6 +851,9 @@ where
             }
             crate::MooStrategy::Ehvi | crate::MooStrategy::QEhvi => {
                 MooCriterion::Ehvi(EhviCriterion::new(obj_models, &objs, &front))
+            }
+            crate::MooStrategy::LogEhvi => {
+                MooCriterion::LogEhvi(LogEhviCriterion::new(obj_models, &objs, &front))
             }
             _ => MooCriterion::Eim(EimCriterion::new(
                 obj_models,

@@ -2635,6 +2635,12 @@ class MooStrategy(enum.Enum):
     improvement of each following point given the points already selected, under the joint
     posterior of the surrogates (single-cluster surrogates, batches of at most 4 points)
     """
+    LOG_EHVI = ...
+    r"""
+    Logarithm of the Expected Hypervolume Improvement (Ament et al. 2023): EHVI computed in
+    log space, whose value and gradient do not vanish where the predictions are dominated
+    by the Pareto front, unlike EHVI (at most 8 objectives)
+    """
 
 @typing.final
 class QEiStrategy(enum.Enum):

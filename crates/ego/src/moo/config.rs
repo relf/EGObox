@@ -42,6 +42,18 @@ pub enum MooStrategy {
     /// (see [`crate::GpConfig::n_clusters`]), batches of at most 4 points and at most
     /// 8 objectives. With one point per iteration, it is the same as [`MooStrategy::Ehvi`].
     QEhvi,
+    /// Logarithm of the Expected Hypervolume Improvement (LogEHVI, Ament et al. 2023): the
+    /// closed form of [`MooStrategy::Ehvi`] computed in log space.
+    ///
+    /// EHVI and its gradient underflow to zero where the objective predictions are dominated by
+    /// the Pareto front by more than a few standard deviations, leaving the infill optimizer
+    /// on flat plateaus. LogEHVI keeps an informative value and gradient there, as LogEI does
+    /// for the expected improvement. Same box decomposition and limits as
+    /// [`MooStrategy::Ehvi`]; batches of points use the qEI strategy
+    /// (see [`crate::EgorConfig::configure_qei`]). With constraints and the constrained infill
+    /// criterion (see [`crate::EgorConfig::cstr_infill`]), the log of the probability of
+    /// feasibility is added to the criterion.
+    LogEhvi,
 }
 
 impl MooStrategy {
@@ -53,6 +65,7 @@ impl MooStrategy {
             MooStrategy::Eim => Some("EIM"),
             MooStrategy::Ehvi => Some("EHVI"),
             MooStrategy::QEhvi => Some("qEHVI"),
+            MooStrategy::LogEhvi => Some("LogEHVI"),
         }
     }
 }

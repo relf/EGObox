@@ -451,7 +451,12 @@ fn test_solver_suggest_with_several_objectives() {
     use egobox_moe::GpMixtureParams;
 
     let xlimits = array![[0., 5.], [0., 3.]];
-    for strategy in [MooStrategy::ParEgo, MooStrategy::Eim, MooStrategy::Ehvi] {
+    for strategy in [
+        MooStrategy::ParEgo,
+        MooStrategy::Eim,
+        MooStrategy::Ehvi,
+        MooStrategy::LogEhvi,
+    ] {
         let config = EgorConfig::default()
             .xtypes(&to_xtypes(&xlimits))
             .n_obj(2)
@@ -721,13 +726,67 @@ fn test_zdt1_hv_stop() {
 #[test]
 fn test_ehvi_too_many_objectives() {
     let xlimits = array![[0., 1.], [0., 1.]];
-    let config = |n_obj: usize| {
-        EgorBuilder::optimize(zdt1)
-            .configure(|cfg| ehvi(cfg.n_obj(n_obj)))
-            .min_within(&xlimits)
-    };
-    assert!(config(8).is_ok());
-    assert!(config(9).is_err());
+    for strategy in [MooStrategy::Ehvi, MooStrategy::LogEhvi] {
+        let config = |n_obj: usize| {
+            EgorBuilder::optimize(zdt1)
+                .configure(|cfg| {
+                    cfg.n_obj(n_obj)
+                        .configure_moo(|moo| moo.strategy(strategy.clone()))
+                })
+                .min_within(&xlimits)
+        };
+        assert!(config(8).is_ok());
+        assert!(config(9).is_err());
+    }
+}
+
+fn logehvi(cfg: EgorConfig) -> EgorConfig {
+    cfg.configure_moo(|moo| moo.strategy(MooStrategy::LogEhvi))
+}
+
+#[test]
+#[serial]
+fn test_zdt1_logehvi() {
+    let res = EgorBuilder::optimize(zdt1)
+        .configure(|cfg| logehvi(cfg.n_obj(2).n_doe(10).max_iters(20).seed(42)))
+        .min_within(&array![[0., 1.], [0., 1.]])
+        .expect("Egor configured")
+        .run_pareto()
+        .expect("ZDT1 optimization");
+    assert_max_iters_reached(&res);
+    assert_non_dominated(&res.y_pareto, 2);
+    let hv = hypervolume_2d(&res.y_pareto, [1.1, 1.1]);
+    println!(
+        "ZDT1 LogEHVI front ({} points) HV = {hv} ({:.1}% of true front HV)",
+        res.y_pareto.nrows(),
+        100. * hv / ZDT1_HV_REF
+    );
+    assert!(hv > 0.8 * ZDT1_HV_REF);
+}
+
+#[test]
+#[serial]
+fn test_bnh_logehvi() {
+    // constraint surrogates handled by the infill optimizer, or through the log of their
+    // probability of feasibility added to the criterion (constrained infill criterion)
+    for cstr_infill in [false, true] {
+        let res = EgorBuilder::optimize(bnh)
+            .configure(|cfg| {
+                logehvi(
+                    cfg.n_obj(2)
+                        .n_cstr(2)
+                        .n_doe(10)
+                        .max_iters(30)
+                        .cstr_infill(cstr_infill)
+                        .seed(42),
+                )
+            })
+            .min_within(&array![[0., 5.], [0., 3.]])
+            .expect("Egor configured")
+            .run_pareto()
+            .expect("BNH optimization");
+        assert_bnh_front(&res, |y| y[2] <= 1e-4 && y[3] <= 1e-4);
+    }
 }
 
 #[test]
@@ -746,7 +805,12 @@ fn test_hv_stop_invalid_configurations() {
 #[serial]
 fn test_zdt1_ask_and_tell() {
     use egobox_doe::SamplingMethod;
-    for strategy in [MooStrategy::ParEgo, MooStrategy::Eim, MooStrategy::Ehvi] {
+    for strategy in [
+        MooStrategy::ParEgo,
+        MooStrategy::Eim,
+        MooStrategy::Ehvi,
+        MooStrategy::LogEhvi,
+    ] {
         let egor = EgorServiceBuilder::optimize()
             .configure(|cfg| {
                 cfg.n_obj(2)
@@ -808,7 +872,7 @@ fn branin_distance_with_nans(x: &ArrayView2<f64>) -> Array2<f64> {
 #[serial]
 fn test_imputation_with_per_objective_strategies() {
     let xlimits = array![[0., 1.], [0., 1.]];
-    for strategy in [MooStrategy::Eim, MooStrategy::Ehvi] {
+    for strategy in [MooStrategy::Eim, MooStrategy::Ehvi, MooStrategy::LogEhvi] {
         let res = EgorBuilder::optimize(branin_distance_with_nans)
             .configure(|cfg| {
                 cfg.n_obj(2)

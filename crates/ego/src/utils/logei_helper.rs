@@ -35,12 +35,66 @@ fn erfcx(u: f64) -> f64 {
     exp(u * u) * erfc(u)
 }
 
-fn log1mexp(x: f64) -> f64 {
+/// `log(1 - exp(x))` for `x <= 0`, accurate on the whole range (-inf when `x` is 0)
+pub(crate) fn log1mexp(x: f64) -> f64 {
     let log2 = log(2.0);
     if x > -log2 {
         log(-expm1(x))
     } else {
         log1p(-exp(x))
+    }
+}
+
+/// Logarithm of the standard normal cumulative distribution function, finite in the
+/// negative tail where `norm_cdf` underflows
+pub(crate) fn log_norm_cdf(z: f64) -> f64 {
+    if z > 0. {
+        log1p(-0.5 * erfc(z * INV_SQRT_2))
+    } else if z > -20. {
+        log(0.5 * erfc(-z * INV_SQRT_2))
+    } else {
+        // Phi(z) = phi(z) / |z| (1 - 1/z^2 + 3/z^4 - 15/z^6 + ...)
+        let inverse_square = (1. / z).powi(2);
+        let mut term: f64 = 1.;
+        let mut sum = term;
+        for k in 1..64 {
+            let next = -term * (2 * k - 1) as f64 * inverse_square;
+            // asymptotic series: stop before terms start growing
+            if next.abs() >= term.abs() {
+                break;
+            }
+            sum += next;
+            term = next;
+            if term.abs() < f64::EPSILON * sum.abs() {
+                break;
+            }
+        }
+        -0.5 * z * z - LOG_2PI_OVER_2 - (-z).ln() + sum.ln()
+    }
+}
+
+/// `log(h(zu) - h(zl))` where `h(z) = phi(z) + z Phi(z)` is the expected improvement of a
+/// standard normal variable below `z`: the log of the expected part of the interval
+/// `[zl, zu]` above a standard normal variable, `E[(zu - max(Y, zl))^+]`.
+///
+/// `zl` may be -inf (`log h(zu)`), -inf is returned unless `zl < zu`.
+pub(crate) fn log_h_diff(zl: f64, zu: f64) -> f64 {
+    // `!(zl < zu)` also catches NaN
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    if !(zl < zu) {
+        return f64::NEG_INFINITY;
+    }
+    if zl == f64::NEG_INFINITY {
+        log_ei_helper(zu)
+    } else if zl <= 0. {
+        let log_hu = log_ei_helper(zu);
+        log_hu + log1mexp((log_ei_helper(zl) - log_hu).min(0.))
+    } else {
+        // h(z) = z + h(-z): h(zu) - h(zl) = d - s with d = zu - zl and
+        // s = h(-zl) - h(-zu) < d / 2, computed without cancellation
+        let log_d = (zu - zl).ln();
+        let log_s = log_h_diff(-zu, -zl);
+        log_d + log1mexp((log_s - log_d).min(0.))
     }
 }
 
@@ -104,7 +158,9 @@ mod tests {
     use approx::assert_abs_diff_eq;
     use ndarray::Array1;
 
-    use crate::utils::{d_log_ei_helper, log_ei_helper};
+    use crate::utils::{
+        d_log_ei_helper, log_ei_helper, log_h_diff, log_norm_cdf, norm_cdf, norm_pdf,
+    };
 
     #[test]
     fn test_log_ei_helper() {
@@ -145,6 +201,60 @@ mod tests {
                 epsilon = 1e-5
             );
         }
+    }
+
+    #[test]
+    fn test_log_norm_cdf() {
+        // Reference values use mpmath at 60 decimal digits.
+        for (z, value) in [
+            (-50., -1254.8313611394199f64),
+            (-30., -454.3212439563432),
+            (-20.5, -214.0667289632638),
+            (-19.5, -194.0169657774975),
+            (-5., -15.064998393988725),
+            (0., -std::f64::consts::LN_2),
+            (3., -0.0013508099647481938),
+            (10., -7.619853024160525e-24),
+        ] {
+            assert_abs_diff_eq!(log_norm_cdf(z), value, epsilon = 1e-14 * value.abs());
+        }
+        // continuity at the switch to the asymptotic series
+        let eps = 1e-9;
+        assert_abs_diff_eq!(
+            log_norm_cdf(-20. - eps),
+            log_norm_cdf(-20. + eps),
+            epsilon = 1e-6
+        );
+    }
+
+    #[test]
+    fn test_log_h_diff() {
+        // Reference values use mpmath at 60 decimal digits.
+        for (zl, zu, value) in [
+            (-40., -39.5, -788.3984583529308f64),
+            (-38., -30., -457.724653760598),
+            (-12., -8., -37.12236426169263),
+            (-3., 1., 0.07967339296584379),
+            (-1., -0.999, -8.748014392964825),
+            (0.5, 2., 0.27055687871915984),
+            (30., 31., 0.),
+            (10000., 10000.5, -std::f64::consts::LN_2),
+        ] {
+            assert_abs_diff_eq!(
+                log_h_diff(zl, zu),
+                value,
+                epsilon = 1e-10 * (1. + value.abs())
+            );
+        }
+        let h = |z: f64| norm_pdf(z) + z * norm_cdf(z);
+        assert_abs_diff_eq!(
+            log_h_diff(f64::NEG_INFINITY, 0.3),
+            h(0.3).ln(),
+            epsilon = 1e-14
+        );
+        assert_eq!(log_h_diff(0.3, 0.3), f64::NEG_INFINITY);
+        assert_eq!(log_h_diff(0.5, 0.3), f64::NEG_INFINITY);
+        assert_eq!(log_h_diff(f64::NAN, 0.3), f64::NEG_INFINITY);
     }
 
     fn finite_diff_log_ei(u: f64, eps: f64) -> f64 {
