@@ -130,7 +130,11 @@
 //!   4 points),
 //! * [`MooStrategy::LogEhvi`]: the logarithm of EHVI computed in log space, as LogEI
 //!   \[[Ament2025](#Ament2025)\]: unlike EHVI, its value and gradient do not vanish where the
-//!   predictions are far dominated by the Pareto front.
+//!   predictions are far dominated by the Pareto front,
+//! * [`MooStrategy::Pots`]: for batches of any size, Pareto optimal Thompson sampling
+//!   \[[Renganathan2023](#Renganathan2023)\] on a candidate set: the batch points are picked by
+//!   sequential maximin among the Pareto set of joint posterior samples of the surrogates
+//!   (single-cluster surrogates, no infill criterion optimization).
 //!
 //! ```no_run
 //! # use egobox_ego::{EgorConfig, EimAggregation, MooStrategy};
@@ -368,6 +372,7 @@
 //! * Multi-objective optimization is implemented with ParEGO \[[Knowles2006](#Knowles2006)\], EIM \[[Zhan2017](#Zhan2017)\]
 //!   and EHVI \[[Emmerich2006](#Emmerich2006)\] (computed in closed form on a box decomposition of the non-dominated region),
 //!   batches of points with qEHVI \[[Daulton2020](#Daulton2020)\] (sequential greedy selection, Monte Carlo estimate)
+//!   or qPOTS \[[Renganathan2023](#Renganathan2023)\] (on a finite candidate set)
 //!
 //! # References
 //!
@@ -444,6 +449,10 @@
 //! \[<a id="Daulton2020">Daulton2020</a>\]: Daulton, S., Balandat, M., & Bakshy, E. (2020).
 //! [Differentiable Expected Hypervolume Improvement for Parallel Multi-Objective Bayesian Optimization](https://arxiv.org/abs/2006.05078).
 //! Advances in Neural Information Processing Systems 33 (NeurIPS 2020), 9851–9864.
+//!
+//! \[<a id="Renganathan2023">Renganathan2023</a>\]: Renganathan, S. A., & Carlson, K. E. (2023).
+//! [qPOTS: Efficient batch multiobjective Bayesian optimization via Pareto optimal Thompson sampling](https://arxiv.org/abs/2310.15788).
+//! arXiv:2310.15788.
 //!
 //! \[<a id="Emmerich2006">Emmerich2006</a>\]: Emmerich, M. T. M., Giannakoglou, K. C., & Naujoks, B. (2006).
 //! [Single- and multiobjective evolutionary optimization assisted by Gaussian random field metamodels](https://doi.org/10.1109/TEVC.2005.859463).

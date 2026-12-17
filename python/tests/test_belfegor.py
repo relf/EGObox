@@ -81,6 +81,7 @@ class TestBelfegor(unittest.TestCase):
             (egx.MooStrategy.QEHVI, 3),
             (egx.MooStrategy.LOG_EHVI, 1),
             (egx.MooStrategy.LOG_EHVI, 2),
+            (egx.MooStrategy.POTS, 4),
         ]:
             with self.subTest(strategy=strategy):
                 res = egx.Belfegor(

@@ -147,7 +147,7 @@ impl ParetoResult<f64> {
         if ctx.scalarized {
             return Err(EgoError::InvalidConfigError(
                 "the predicted front needs one surrogate per objective, not available with \
-                 MooStrategy::ParEgo: use MooStrategy::Ehvi, LogEhvi, Eim or QEhvi"
+                 MooStrategy::ParEgo: use MooStrategy::Ehvi, LogEhvi, Eim, QEhvi or Pots"
                     .to_string(),
             ));
         }

@@ -30,6 +30,12 @@ pub(crate) enum MooStrategy {
     /// log space, whose value and gradient do not vanish where the predictions are dominated
     /// by the Pareto front, unlike EHVI (at most 8 objectives)
     LogEhvi = 5,
+    /// Pareto optimal Thompson sampling (qPOTS, Renganathan and Carlson 2023) for batches of any
+    /// size (see MooConfig batch): one joint posterior sample of each surrogate on candidate
+    /// points (Latin hypercube points and perturbations of the Pareto set points), the batch points being picked from the sampled Pareto set by sequential maximin
+    /// (farthest from the evaluated and already picked points). Surrogates are trained once per
+    /// iteration and no infill criterion is optimized (single-cluster surrogates)
+    Pots = 6,
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for MooStrategy {
@@ -45,11 +51,12 @@ impl<'a, 'py> FromPyObject<'a, 'py> for MooStrategy {
             Ok(3) => Ok(Self::Ehvi),
             Ok(4) => Ok(Self::Qehvi),
             Ok(5) => Ok(Self::LogEhvi),
+            Ok(6) => Ok(Self::Pots),
             Ok(v) => Err(PyValueError::new_err(format!(
-                "moo strategy integer value must be in [1, 5], got {v}"
+                "moo strategy integer value must be in [1, 6], got {v}"
             ))),
             Err(_) => Err(PyTypeError::new_err(
-                "moo strategy must be a MooStrategy enum or an integer in [1, 5]",
+                "moo strategy must be a MooStrategy enum or an integer in [1, 6]",
             )),
         }
     }
@@ -63,6 +70,7 @@ impl From<MooStrategy> for egobox_ego::MooStrategy {
             MooStrategy::Ehvi => egobox_ego::MooStrategy::Ehvi,
             MooStrategy::Qehvi => egobox_ego::MooStrategy::QEhvi,
             MooStrategy::LogEhvi => egobox_ego::MooStrategy::LogEhvi,
+            MooStrategy::Pots => egobox_ego::MooStrategy::Pots,
         }
     }
 }
@@ -127,9 +135,10 @@ const DEFAULT_RHO: f64 = 0.05;
 ///
 /// batch : int >= 1
 ///     Number of points evaluated at each iteration (default: 1). With MooStrategy.QEHVI
-///     (at most 4 points), the points of a batch are selected by qEHVI, otherwise by the Kriging
-///     believer heuristic (each point maximizes the infill criterion, the previous points of the
-///     batch being added with their predicted values).
+///     (at most 4 points), the points of a batch are selected by qEHVI, with MooStrategy.POTS
+///     (any size) by qPOTS, otherwise by the Kriging believer heuristic (each point maximizes
+///     the infill criterion, the previous points of the batch being added with their predicted
+///     values).
 ///
 /// eim_aggregation : EimAggregation
 ///     Aggregation of the expected improvement matrix used by MooStrategy.EIM
@@ -256,7 +265,8 @@ impl MooConfig {
     ///
     /// batch : int, optional
     ///     Number of points evaluated at each iteration (default: 1), selected by qEHVI with
-    ///     MooStrategy.QEHVI (at most 4 points), by the Kriging believer heuristic otherwise
+    ///     MooStrategy.QEHVI (at most 4 points), by qPOTS with MooStrategy.POTS (any size), by
+    ///     the Kriging believer heuristic otherwise
     ///
     /// eim_aggregation : EimAggregation, optional
     ///     Aggregation used by MooStrategy.EIM (default: EimAggregation.EUCLIDEAN)
