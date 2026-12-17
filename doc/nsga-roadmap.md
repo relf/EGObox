@@ -183,6 +183,10 @@ change until PR 3, and afterwards only through new opt-in options.
   3. For each cluster, keep the Pareto-set point nearest its centroid (the
      centroid itself need not be in the set).
   4. Fewer Pareto points than the batch size: take them all.
+  5. No feasible evaluated point yet: (predicted violation, −IVR) without
+     constraints instead, since constrained domination reduces the Pareto set
+     to the point of smallest predicted violation while no point is predicted
+     feasible (an extension, the paper being unconstrained).
 - The paper's batch size G = 3 tends to give one low-mean point, one high-IVR
   point and one compromise. Its Appendix C finds G = 1 better at d = 4 and
   G > 1 better from d = 20.
@@ -211,6 +215,17 @@ change until PR 3, and afterwards only through new opt-in options.
     19.6 with the variance);
   - IVR against the plain predictive variance as the second objective, the
     paper's Section 5.4 experiment.
+- MOPTA08 results (3 seeds, one day each, against LogEI with qEI batch 10 and
+  CoEGO, feasible after 81–131 evaluations, 227.1 after 500):
+  - as merged (#632): no feasible point after about 220 evaluations, every
+    seed stalled at a violation of about 0.054 on constraint 1, and the trust
+    region radius fell to 1e-10..1e-26, the TREGO decrease test counting only
+    the objective (fixed by #633);
+  - with the #633 fix: one seed feasible at evaluation 305 (265.6 at 600);
+  - with the #633 fix and step 5: one seed feasible at evaluation 461 (249.4
+    at 914), the two others leaving the plateau slowly (violation 0.037 and
+    0.028 after about 900 evaluations).
+  STREGO is not competitive on this constrained problem.
 
 ### 6. Discrete qPOTS (depends only on PR 1)
 - A new `MooStrategy::Pots`, the qPOTS paper with a finite candidate set
