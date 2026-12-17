@@ -339,6 +339,16 @@ optim = egx.Egor(
 ).minimize(f_obj, max_iters=50, seed=42)
 ```
 
+**STREGO variant** (TREGO with a batch global phase on the posterior mean and the integrated
+variance reduction, local GP and mean minimization; noisy or noise-free objectives, single-cluster GP):
+
+```python
+optim = egx.Egor(
+    [[0.0, 1.0]] * 10,
+    trego=egx.TregoConfig.strego(),
+).minimize(f_obj, max_iters=50, seed=42)
+```
+
 **Warm restart** (continue from saved DOE):
 
 ```python

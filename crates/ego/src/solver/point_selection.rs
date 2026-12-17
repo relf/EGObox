@@ -2,12 +2,14 @@
 //! infill criterion optimization for each point of a batch, portfolio of GP variance weights,
 //! and Thompson Sampling (joint posterior samples on a candidate set).
 
-use crate::criteria::ThompsonSampling;
+use crate::criteria::ivr::{IVR_REFERENCE_POINTS, IntegratedVarianceReduction};
+use crate::criteria::{MeanIvrGlobal, ThompsonSampling, kmeans_batch};
 use crate::errors::Result;
 use crate::moo::criterion::MooCriterion;
 use crate::moo::ehvi::EhviCriterion;
 use crate::moo::eim::EimCriterion;
 use crate::moo::logehvi::LogEhviCriterion;
+use crate::moo::nsga2::{BatchFn, Nsga2, Nsga2Problem};
 use crate::moo::pareto::pareto_front_indices;
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
 use crate::solver::multistart::{MiddlePickerMultiStarter, SeededMultiStarter};
@@ -132,6 +134,10 @@ struct TsCandidates {
     available: Vec<bool>,
 }
 
+/// Seed offset of the reference points of the integrated variance reduction (STREGO global
+/// phase), mixed with the configuration seed so that they are the same at each global step
+const IVR_REFERENCE_SEED: u64 = 0x5354_5245_474f; // "STREGO"
+
 /// Points selected so far in a batch, the GP standard deviation being weighted by `sigma_weight`
 struct Batch {
     /// Imputed failed points of the initial DOE, if any, then selected points
@@ -184,6 +190,9 @@ where
         surrogates: &mut SurrogateSet,
         rng: &mut Xoshiro256Plus,
     ) -> Result<Candidates> {
+        if let Some(settings) = self.config.iteration_strategy.global_batch() {
+            return self.select_mean_ivr_candidates(settings, inputs, surrogates, rng);
+        }
         if self.config.is_per_objective() && self.config.moo_strategy() == crate::MooStrategy::Pots
         {
             return self.select_pots_candidates(inputs, surrogates, rng);
@@ -289,6 +298,132 @@ where
         };
         self.save_models(&surrogates.models, inputs.iter);
         Ok(imputed)
+    }
+
+    /// STREGO global phase (see [`MeanIvrGlobal`]): surrogates are trained once, the batch
+    /// points are picked from the Pareto set of the posterior mean and the integrated variance
+    /// reduction of the objective surrogate, after the imputed failed points if any
+    fn select_mean_ivr_candidates(
+        &self,
+        settings: &MeanIvrGlobal,
+        inputs: &SelectionInputs<impl CstrFn>,
+        surrogates: &mut SurrogateSet,
+        rng: &mut Xoshiro256Plus,
+    ) -> Result<Candidates> {
+        let (mut points, _) = self.train_once(inputs, surrogates)?;
+        for member in self.mean_ivr_batch(settings, inputs, &surrogates.models, rng)? {
+            points.append(member);
+        }
+        Ok(points)
+    }
+
+    /// Points of the STREGO global batch: NSGA-II minimizes the posterior mean of the objective
+    /// model and maximizes its integrated variance reduction over reference points (the same at
+    /// each global step, drawn from the configuration seed), subject to the posterior means of
+    /// the constraint models and to the function constraints, from the evaluated points; the
+    /// Pareto points duplicating evaluated points are dropped, the batch being the points
+    /// nearest the k-means centroids of the others in the unit hypercube of the domain, each one
+    /// with the opposite of its posterior mean as infill value
+    fn mean_ivr_batch(
+        &self,
+        settings: &MeanIvrGlobal,
+        inputs: &SelectionInputs<impl CstrFn>,
+        models: &[Box<dyn MixtureGpSurrogate>],
+        rng: &mut Xoshiro256Plus,
+    ) -> Result<Vec<Candidates>> {
+        let (obj_models, cstr_models) = models.split_at(self.config.n_obj_models());
+        let obj_model = obj_models[0].as_ref();
+        let mut reference_rng =
+            Xoshiro256Plus::seed_from_u64(self.config.seed.unwrap_or(0) ^ IVR_REFERENCE_SEED);
+        let ivr = IntegratedVarianceReduction::new(IntegratedVarianceReduction::reference_points(
+            &self.config.xtypes,
+            self.config.design_space.as_ref(),
+            IVR_REFERENCE_POINTS,
+            &mut reference_rng,
+        ));
+        let fcstrs = crate::types::affine_fcstrs(inputs.fcstrs, inputs.fcstr_specs);
+        let n_cstr = cstr_models.len() + fcstrs.len();
+        let cstr_tol: Array1<f64> = (0..n_cstr)
+            .map(|i| {
+                inputs
+                    .cstr_tol
+                    .get(i)
+                    .copied()
+                    .unwrap_or(crate::DEFAULT_CSTR_TOL)
+            })
+            .collect();
+        let nan = |n: usize| Array1::from_elem(n, f64::NAN);
+        let objectives = |x: &ArrayView2<f64>| {
+            let (mean, ivr_values) =
+                rayon::join(|| obj_model.predict(x), || ivr.values(obj_model, x));
+            let mean = mean.unwrap_or_else(|_| nan(x.nrows()));
+            let ivr_values = ivr_values.unwrap_or_else(|_| nan(x.nrows()));
+            ndarray::stack![Axis(1), mean, ivr_values.mapv(|v| -v)]
+        };
+        let constraints = |x: &ArrayView2<f64>| {
+            let means: Vec<Array1<f64>> = cstr_models
+                .par_iter()
+                .map(|model| model.predict(x).unwrap_or_else(|_| nan(x.nrows())))
+                .collect();
+            let mut c = Array2::zeros((x.nrows(), n_cstr));
+            for (j, mean) in means.iter().enumerate() {
+                c.column_mut(j).assign(mean);
+            }
+            if !fcstrs.is_empty() {
+                c.slice_mut(s![.., cstr_models.len()..])
+                    .assign(&self.evaluate_fcstrs(&fcstrs, x));
+            }
+            c
+        };
+        let problem = Nsga2Problem {
+            objectives: &objectives,
+            constraints: (n_cstr > 0).then_some(&constraints as BatchFn),
+            cstr_tol,
+            xtypes: &self.config.xtypes,
+            design_space: self.config.design_space.as_ref(),
+        };
+        // the evaluated points seed the population, the best ones first
+        let x_evaluated = self.projected(&inputs.x_data);
+        let mut order: Vec<usize> = (0..x_evaluated.nrows()).collect();
+        order.sort_by(|&a, &b| {
+            inputs.y_data[[a, 0]]
+                .total_cmp(&inputs.y_data[[b, 0]])
+                .then(a.cmp(&b))
+        });
+        order.truncate(settings.pop_size);
+        let seeds = x_evaluated.select(Axis(0), &order);
+        let nsga2 = Nsga2 {
+            pop_size: settings.pop_size,
+            n_gen: settings.n_gen,
+            ..Nsga2::default()
+        };
+        let front = nsga2.minimize(&problem, Some(&seeds.view()), rng);
+
+        let new: Vec<usize> = duplicates(&front.x, &self.xlimits, &x_evaluated)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, dup)| (!dup).then_some(i))
+            .collect();
+        if new.is_empty() {
+            info!("STREGO global batch: no Pareto point which is not evaluated yet");
+            return Ok(vec![]);
+        }
+        let x_front = front.x.select(Axis(0), &new);
+        let units = thompson::unit_coordinates(&self.xlimits, &x_front.view());
+        let batch = kmeans_batch(&units, settings.batch, rng);
+        info!(
+            "STREGO global batch: {} points from a Pareto set of {} points",
+            batch.len(),
+            x_front.nrows()
+        );
+        Ok(batch
+            .into_iter()
+            .filter_map(|k| {
+                let mean = front.y[[new[k], 0]];
+                debug!("+++++++  STREGO xk = {}, mean = {mean}", x_front.row(k));
+                self.candidate(&x_front.row(k), &inputs.y_data, models, &fcstrs, -mean)
+            })
+            .collect())
     }
 
     /// qPOTS (see [`crate::MooStrategy::Pots`]): surrogates are trained once, the batch points

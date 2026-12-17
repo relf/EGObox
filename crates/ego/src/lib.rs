@@ -311,6 +311,18 @@
 //!    egor_config.configure_trego(|trego| trego.local_gp(true).local_mean(true));
 //! ```
 //!
+//!   STREGO \[[Diouane2026](#Diouane2026)\] adds its global phase: global steps select a batch
+//!   of points from the Pareto set minimizing the posterior mean and maximizing the integrated
+//!   variance reduction of the objective surrogate (see [`criteria::MeanIvrGlobal`]), with the
+//!   trust region settings of the paper, for noisy as well as noise-free objectives
+//!   (single-cluster surrogates)
+//!
+//! ```no_run
+//! # use egobox_ego::{EgorConfig, TregoStrategy};
+//! # let egor_config = EgorConfig::default();
+//!    egor_config.configure_trego(|_| TregoStrategy::strego());
+//! ```
+//!
 //! * Intermediate results can be logged at each iteration when `outdir` directory is specified.
 //!   The following files :
 //!   * egor_config.json: Egor configuration,
@@ -364,7 +376,8 @@
 //! * Hierarchical design spaces (decreed variables, value constraints, see `EgorBuilder::min_within_design_space`)
 //!   are handled by correcting points to valid ones, searching the infill within each configuration of the meta
 //!   variables, and using the algebraic kernel of hierarchical spaces. See \[[Saves2026](#Saves2026)\]
-//! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\]
+//! * TREGO algorithm is implemented. See \[[Diouane2023](#Diouane2023)\], and its STREGO variant
+//!   (local and global phases). See \[[Diouane2026](#Diouane2026)\]
 //! * CoEGO approach is implemented with CCBO setting where expensive evaluations are run after context vector update.
 //!   See \[[Zhan2024](#Zhan2024)\] and \[[Pretsch2024](#Pretsch2024)\]
 //! * Logarithm of Expected Improvement (and of Expected Hypervolume Improvement) is implemented as in \[[Ament2025](#Ament2025)\]

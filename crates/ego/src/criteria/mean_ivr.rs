@@ -1,0 +1,179 @@
+//! Global phase of STREGO (Diouane et al. 2026, "STREGO: A Scalable Implementation of a
+//! Trust-Region Framework for Noisy Bayesian Optimization", arXiv 2610.14338): a batch of points
+//! picked from the Pareto set of the bi-objective problem minimizing the posterior mean of the
+//! objective and maximizing the integrated variance reduction (IVR, see
+//! [`crate::criteria::ivr`]), the batch being the Pareto points nearest the centroids of a
+//! k-means clustering of the Pareto set in the input space.
+
+use linfa::DatasetBase;
+use linfa::traits::Fit;
+use linfa_clustering::KMeans;
+use ndarray::{Array2, ArrayBase, Data, Ix2};
+use ndarray_rand::rand::{Rng, SeedableRng};
+use rand_xoshiro::Xoshiro256Plus;
+use serde::{Deserialize, Serialize};
+
+/// Number of k-means runs with different initial centroids, the best one being kept
+const KMEANS_RUNS: usize = 10;
+
+/// Settings of the STREGO global phase: global steps of TREGO select a batch of points
+/// minimizing the posterior mean of the objective and maximizing the integrated variance
+/// reduction (IVR) instead of maximizing the infill criterion
+/// (see [`crate::TregoStrategy::mean_ivr`] and [`crate::TregoStrategy::strego`]).
+///
+/// At each global step, NSGA-II (population `pop_size`, `n_gen` generations, SBX crossover and
+/// polynomial mutation) approximates the Pareto set of the posterior mean of the objective
+/// surrogate and of its IVR over 64 Sobol' reference points (the same at each step), subject to
+/// the posterior means of the constraint surrogates and to the function constraints. Its
+/// population starts from the evaluated points. The Pareto set is clustered into `batch`
+/// clusters by k-means in the input space (normalized to the unit hypercube), and the Pareto
+/// point nearest each centroid is evaluated.
+///
+/// The STREGO paper uses NSMA, NSGA-II with a gradient-based refinement of the front, with
+/// the same population, number of generations and operators: the refinement is not done here.
+/// The IVR needs the posterior covariance, hence single-cluster surrogates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MeanIvrGlobal {
+    /// Number of points evaluated at each global step (default 3)
+    pub batch: usize,
+    /// NSGA-II population size (default 100)
+    pub pop_size: usize,
+    /// Number of NSGA-II generations (default 20)
+    pub n_gen: usize,
+}
+
+impl Default for MeanIvrGlobal {
+    fn default() -> Self {
+        MeanIvrGlobal {
+            batch: 3,
+            pop_size: 100,
+            n_gen: 20,
+        }
+    }
+}
+
+impl MeanIvrGlobal {
+    /// Sets the number of points evaluated at each global step (at least 1)
+    pub fn batch(mut self, batch: usize) -> Self {
+        self.batch = batch;
+        self
+    }
+
+    /// Sets the NSGA-II population size (at least 1)
+    pub fn pop_size(mut self, pop_size: usize) -> Self {
+        self.pop_size = pop_size;
+        self
+    }
+
+    /// Sets the number of NSGA-II generations
+    pub fn n_gen(mut self, n_gen: usize) -> Self {
+        self.n_gen = n_gen;
+        self
+    }
+
+    /// Check the settings consistency, returning an error message otherwise
+    pub(crate) fn check(&self) -> std::result::Result<(), String> {
+        if self.batch == 0 {
+            Err("STREGO global batch should be at least 1".to_string())
+        } else if self.pop_size == 0 {
+            Err("STREGO global NSGA-II population size should be at least 1".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Indices of at most `k` rows of `points` (e.g. coordinates in the unit hypercube) spread
+/// over them: the k-means clustering of the points in `k` clusters (best of 10 runs, the
+/// initial centroids drawn from `rng`), and the point nearest each centroid, in the order of the
+/// centroids. All the points when there are no more than `k`. Ties are broken by index.
+pub(crate) fn kmeans_batch(
+    points: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+    k: usize,
+    rng: &mut Xoshiro256Plus,
+) -> Vec<usize> {
+    let n = points.nrows();
+    if n <= k {
+        return (0..n).collect();
+    }
+    let kmeans_rng = Xoshiro256Plus::seed_from_u64(rng.r#gen());
+    let dataset = DatasetBase::from(points.to_owned());
+    let centroids: Array2<f64> = match KMeans::params_with_rng(k, kmeans_rng)
+        .n_runs(KMEANS_RUNS)
+        .fit(&dataset)
+    {
+        Ok(model) => model.centroids().to_owned(),
+        Err(err) => {
+            log::warn!("k-means clustering failed ({err}): first {k} points taken");
+            return (0..k).collect();
+        }
+    };
+    let mut batch = Vec::with_capacity(k);
+    for centroid in centroids.rows() {
+        let nearest = (0..n)
+            .map(|i| {
+                let d: f64 = (&points.row(i) - &centroid).mapv(|v| v * v).sum();
+                (i, d)
+            })
+            .fold(None, |best: Option<(usize, f64)>, (i, d)| match best {
+                Some((_, bd)) if bd <= d => best,
+                _ => Some((i, d)),
+            });
+        if let Some((i, _)) = nearest
+            && !batch.contains(&i)
+        {
+            batch.push(i);
+        }
+    }
+    batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn test_kmeans_batch_one_point_per_group() {
+        // three separated groups, the middle point of each one being nearest its centroid
+        let points = array![
+            [0.0, 0.0],
+            [0.02, 0.02],
+            [0.04, 0.04],
+            [0.5, 0.5],
+            [0.52, 0.52],
+            [0.54, 0.54],
+            [0.96, 0.96],
+            [0.98, 0.98],
+            [1.0, 1.0],
+        ];
+        let mut rng = Xoshiro256Plus::seed_from_u64(42);
+        let mut batch = kmeans_batch(&points, 3, &mut rng);
+        batch.sort();
+        assert_eq!(batch, vec![1, 4, 7]);
+    }
+
+    #[test]
+    fn test_kmeans_batch_few_points() {
+        let points = array![[0.1, 0.2], [0.8, 0.9]];
+        let mut rng = Xoshiro256Plus::seed_from_u64(0);
+        assert_eq!(kmeans_batch(&points, 3, &mut rng), vec![0, 1]);
+        assert_eq!(kmeans_batch(&points, 2, &mut rng), vec![0, 1]);
+    }
+
+    #[test]
+    fn test_kmeans_batch_reproducible() {
+        let points = Array2::from_shape_fn((40, 3), |(i, j)| ((i * 7 + j * 13) % 17) as f64 / 17.);
+        let batch = |seed| kmeans_batch(&points, 4, &mut Xoshiro256Plus::seed_from_u64(seed));
+        assert_eq!(batch(1), batch(1));
+        assert_eq!(batch(1).len(), 4);
+    }
+
+    #[test]
+    fn test_mean_ivr_global_check() {
+        assert!(MeanIvrGlobal::default().check().is_ok());
+        assert!(MeanIvrGlobal::default().batch(0).check().is_err());
+        assert!(MeanIvrGlobal::default().pop_size(0).check().is_err());
+    }
+}

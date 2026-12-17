@@ -32,6 +32,7 @@
 //!     .xtypes(&xtypes)
 //!     .check()?;
 //! ```
+use crate::criteria::MeanIvrGlobal;
 use dyn_clonable::*;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
@@ -121,6 +122,13 @@ pub trait IterationStrategy: Clone + Sync + Debug {
     /// Default implementation uses the global surrogate models and the configured infill criterion.
     fn local_step_config(&self) -> LocalStepConfig {
         LocalStepConfig::default()
+    }
+
+    /// Settings of the batch selection of global steps (see [`IterationMode::Global`]) by the
+    /// STREGO global phase, `None` when global steps optimize the configured infill criterion.
+    /// Default implementation returns `None`.
+    fn global_batch(&self) -> Option<&MeanIvrGlobal> {
+        None
     }
 }
 
@@ -234,6 +242,10 @@ pub struct TregoStrategy {
     /// Whether local steps minimize the objective posterior mean.
     #[serde(default)]
     pub local_mean: bool,
+    /// Global steps select a batch by the STREGO global phase (posterior mean and integrated
+    /// variance reduction) instead of optimizing the infill criterion.
+    #[serde(default)]
+    pub mean_ivr: Option<MeanIvrGlobal>,
 }
 
 /// Default minimal number of training points of the local GP
@@ -253,6 +265,7 @@ impl Default for TregoStrategy {
             local_gp: false,
             local_gp_min_points: default_local_gp_min_points(),
             local_mean: false,
+            mean_ivr: None,
         }
     }
 }
@@ -317,6 +330,36 @@ impl TregoStrategy {
     pub fn local_mean(mut self, local_mean: bool) -> Self {
         self.local_mean = local_mean;
         self
+    }
+
+    /// Global steps select a batch of points by the STREGO global phase (see
+    /// [`MeanIvrGlobal`]) instead of optimizing the infill criterion.
+    pub fn mean_ivr(mut self, mean_ivr: MeanIvrGlobal) -> Self {
+        self.mean_ivr = Some(mean_ivr);
+        self
+    }
+
+    /// STREGO (Diouane et al. 2026): TREGO with the global phase of [`MeanIvrGlobal`] and the
+    /// settings of the STREGO paper, one global step, then one local step when it does not
+    /// decrease the objective enough:
+    /// * acceptance threshold `0.5 * sigma^2` (`alpha = 0.5`, paper `kappa = 1`),
+    /// * trust region contraction by 0.5 after a certain failure, by 0.7 after an uncertain
+    ///   failure or an empty local phase (noisy case), expansion by 2 after a success,
+    /// * local steps minimizing the posterior mean of a GP trained around the best point.
+    ///
+    /// It applies to noisy as well as noise-free objectives (with a GP modeling noise, see
+    /// [`crate::GpConfig::noise_ratio`], the decrease is tested on the surrogate estimates).
+    /// Use it with `EgorConfig::configure_trego(|_| TregoStrategy::strego())`.
+    pub fn strego() -> Self {
+        TregoStrategy::default()
+            .n_gl_steps((1, 1))
+            .alpha(0.5)
+            .beta(0.5)
+            .beta_uncertain(0.7)
+            .beta_empty(0.7)
+            .local_gp(true)
+            .local_mean(true)
+            .mean_ivr(MeanIvrGlobal::default())
     }
 
     /// Contraction factor after an uncertain failure
@@ -479,6 +522,9 @@ impl IterationStrategy for TregoStrategy {
                 self.local_gp_min_points
             ));
         }
+        if let Some(mean_ivr) = &self.mean_ivr {
+            mean_ivr.check()?;
+        }
         Ok(())
     }
 
@@ -487,6 +533,10 @@ impl IterationStrategy for TregoStrategy {
             local_gp_min_points: self.local_gp.then_some(self.local_gp_min_points),
             local_mean: self.local_mean,
         }
+    }
+
+    fn global_batch(&self) -> Option<&MeanIvrGlobal> {
+        self.mean_ivr.as_ref()
     }
 }
 
@@ -755,6 +805,7 @@ mod tests {
             "local_gp",
             "local_gp_min_points",
             "local_mean",
+            "mean_ivr",
         ] {
             fields.remove(field);
         }
@@ -764,6 +815,37 @@ mod tests {
         assert!(!strategy.local_gp);
         assert_eq!(strategy.local_gp_min_points, 10);
         assert!(!strategy.local_mean);
+        assert_eq!(strategy.mean_ivr, None);
+    }
+
+    #[test]
+    fn test_strego_strategy() {
+        assert!(TregoStrategy::default().global_batch().is_none());
+        assert!(StandardEgoStrategy.global_batch().is_none());
+        let strego = TregoStrategy::strego();
+        assert!(strego.check().is_ok());
+        assert_eq!(strego.global_batch(), Some(&MeanIvrGlobal::default()));
+        assert_eq!(strego.n_gl_steps, (1, 1));
+        assert_eq!((strego.alpha, strego.beta), (0.5, 0.5));
+        assert_eq!(strego.uncertain_factor(), 0.7);
+        assert_eq!(strego.empty_factor(), 0.7);
+        assert_eq!(
+            strego.local_step_config(),
+            LocalStepConfig {
+                local_gp_min_points: Some(10),
+                local_mean: true
+            }
+        );
+        // serialized with its global phase settings
+        let json = serde_json::to_string(&strego).unwrap();
+        let back: TregoStrategy = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.mean_ivr, strego.mean_ivr);
+        assert!(
+            TregoStrategy::strego()
+                .mean_ivr(MeanIvrGlobal::default().pop_size(0))
+                .check()
+                .is_err()
+        );
     }
 
     #[test]

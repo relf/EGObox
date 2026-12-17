@@ -378,6 +378,34 @@ class TestEgor(unittest.TestCase):
                 self.assertEqual(optim.status.total_iters, max_iters)
                 self.assertEqual(optim.result.x_doe.shape, (n_doe + max_iters, 2))
 
+    def test_xsinx_strego(self):
+        # STREGO convergence is checked on Rust side, here the config forms
+        strego = egx.TregoConfig.strego()
+        self.assertEqual(strego.n_global_local_steps, (1, 1))
+        self.assertEqual((strego.alpha, strego.beta), (0.5, 0.5))
+        self.assertEqual((strego.beta_uncertain, strego.beta_empty), (0.7, 0.7))
+        self.assertTrue(strego.local_gp and strego.local_mean)
+        self.assertEqual(strego.mean_ivr_batch, 3)
+        self.assertIn("mean_ivr_batch=3", repr(strego))
+        for trego in (
+            strego,
+            {"n_global_local_steps": (1, 1), "local_mean": True, "mean_ivr_batch": 2},
+        ):
+            with self.subTest(trego=trego):
+                egor = egx.Egor([[0.0, 25.0]], n_doe=5, trego=trego)
+                res = egor.minimize(xsinx, max_iters=6, seed=42)
+                self.assertEqual(res.status.total_iters, 6)
+                # global steps evaluate a batch of points
+                self.assertGreater(res.x_doe.shape[0], 5 + 6)
+        self.assertLess(res.y_opt[0], -14.0)
+        # the global phase needs single-cluster surrogates
+        with self.assertRaises(ValueError):
+            egx.Egor(
+                [[0.0, 25.0]],
+                trego=egx.TregoConfig.strego(),
+                gp_config=egx.GpConfig(n_clusters=2),
+            ).minimize(xsinx, max_iters=1)
+
     def test_egor_service(self):
         xlimits = [[0.0, 25.0]]
         egor = egx.Egor(xlimits, infill_strategy=egx.InfillStrategy.WB2)

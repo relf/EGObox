@@ -64,7 +64,7 @@ Egor(
 | `cstr_strategy` | `ConstraintStrategy` | `ConstraintStrategy.MC` | Constraint handling strategy. Possible values: `ConstraintStrategy.MC` (alias `MEAN_CONSTRAINT`), `ConstraintStrategy.UTB` (alias `UPPER_TRUST_BOUND`). |
 | `qei_config` | `Optional[QEiConfig \| dict]` | `None` (`QEiConfig()`) | Parallel/qEI batch configuration. See [QEiConfig](#qeiconfig) for details. |
 | `infill_optimizer` | `InfillOptimizer` | `InfillOptimizer.COBYLA` | Internal optimizer for infill criterion. Possible values: `InfillOptimizer.COBYLA`, `InfillOptimizer.SLSQP`, `InfillOptimizer.LBFGSB` (gradient based, bound constraints only: requires `cstr_infill=True` with constraints, no `fcstrs`, no `FailsafeStrategy.VIABILITY`, see the [cookbook](../cookbook#recipe-15-gradient-based-l-bfgs-b-optimizers)). |
-| `trego` | `Optional[Any]` | `None` | TREGO toggle/config. Possible values: `None`, `False`, `True` (uses `TregoConfig()` defaults), `TregoConfig(...)`, or a dict with keys `n_global_local_steps`, `radius_bounds`, `alpha`, `beta` (`sigma0` is deprecated and ignored). |
+| `trego` | `Optional[Any]` | `None` | TREGO toggle/config. Possible values: `None`, `False`, `True` (uses `TregoConfig()` defaults), `TregoConfig(...)`, or a dict with keys `n_global_local_steps`, `radius_bounds`, `alpha`, `beta`, `beta_uncertain`, `beta_empty`, `local_gp`, `local_gp_min_points`, `local_mean`, `mean_ivr_batch` (`sigma0` is deprecated and ignored). `TregoConfig.strego()` gives STREGO. |
 | `coego_n_coop` | `int` | `0` | Number of cooperative groups for CoEGO (high-dimensional mode). |
 | `target` | `Optional[float]` | `None` | Known optimum used as stopping criterion: the optimization stops once an objective value lower than or equal to `target` is found. No target when `None`. |
 | `failsafe_strategy` | `FailsafeStrategy` | `FailsafeStrategy.REJECTION` | Failure handling for NaN objective values. Possible values: `FailsafeStrategy.REJECTION`, `FailsafeStrategy.IMPUTATION`, `FailsafeStrategy.VIABILITY`. |
@@ -112,8 +112,16 @@ When `trego=True` in `Egor(...)`, the Python binding activates TREGO with `Trego
 | `alpha` | `float` | `1.0` | Acceptance threshold coefficient in `rho(sigma) = alpha * sigma^2`. |
 | `beta` | `float` | `0.9` | Trust-region contraction factor. |
 | `sigma0` | `Optional[float]` | `None` | Deprecated and ignored (emits a `DeprecationWarning`). |
+| `beta_uncertain` | `Optional[float]` | `None` | Contraction factor after an uncertain failure of a local phase (GP modeling noise), `sqrt(beta)` when `None`. |
+| `beta_empty` | `Optional[float]` | `None` | Contraction factor after a local phase adding no point (GP modeling noise), `sqrt(beta)` when `None`. |
+| `local_gp` | `bool` | `False` | Local steps model the objective with a GP trained only on the points around the best point. |
+| `local_gp_min_points` | `int` | `10` | Minimal number of training points of the local GP. |
+| `local_mean` | `bool` | `False` | Local steps minimize the posterior mean instead of the infill criterion. |
+| `mean_ivr_batch` | `Optional[int]` | `None` | When set, global steps select a batch of this size by the STREGO global phase: NSGA-II (population 100, 20 generations) on the posterior mean and the integrated variance reduction of the objective surrogate, the batch being the Pareto points nearest the centroids of a k-means clustering in the input space (single-cluster GP, qEI batch of 1). |
 
 The initial trust-region radius is `0.5 * 0.2^(1/nx)`, the trust region covering 20% of the volume of the design space, as in the TREGO paper.
+
+`TregoConfig.strego()` gives STREGO (Diouane et al. 2026), for noisy as well as noise-free objectives: `n_global_local_steps=(1, 1)`, `alpha=0.5`, `beta=0.5`, `beta_uncertain=beta_empty=0.7`, `local_gp=True`, `local_mean=True`, `mean_ivr_batch=3`.
 
 ## Egor.minimize
 
