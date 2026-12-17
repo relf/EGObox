@@ -10,7 +10,7 @@
   minimizing the posterior mean of a local GP, trust region factors 0.5 and 0.7), for noisy as well as noise-free
   objectives (single-cluster surrogates). Python: `TregoConfig.strego()` and the `TregoConfig` options
   `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`, `beta_uncertain` and `beta_empty`
-  by @relf in <https://github.com/relf/EGObox/pull/XXX>
+  by @relf in <https://github.com/relf/EGObox/pull/632>
 * Multi-objective: new `MooStrategy::Pots` (Python `MooStrategy.POTS`), Pareto optimal Thompson sampling (qPOTS,
   Renganathan and Carlson 2023) on a finite candidate set, for batches of any size: at each iteration, one joint
   posterior sample of each objective and constraint surrogate is drawn on candidate points (Latin hypercube points
