@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+* STREGO global phase: `TregoStrategy::mean_ivr(MeanIvrGlobal)` makes the global steps of TREGO select a batch of
+  points (3 by default) from the Pareto set minimizing the posterior mean and maximizing the integrated variance
+  reduction (IVR) of the objective surrogate, approximated by NSGA-II (population 100, 20 generations), the batch
+  being the Pareto points nearest the centroids of a k-means clustering in the input space (Diouane et al. 2026).
+  `TregoStrategy::strego()` gives STREGO with the settings of the paper (one global step, then one local step
+  minimizing the posterior mean of a local GP, trust region factors 0.5 and 0.7), for noisy as well as noise-free
+  objectives (single-cluster surrogates). Python: `TregoConfig.strego()` and the `TregoConfig` options
+  `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`, `beta_uncertain` and `beta_empty`
+  by @relf in <https://github.com/relf/EGObox/pull/632>
 * Multi-objective: new `MooStrategy::Pots` (Python `MooStrategy.POTS`), Pareto optimal Thompson sampling (qPOTS,
   Renganathan and Carlson 2023) on a finite candidate set, for batches of any size: at each iteration, one joint
   posterior sample of each objective and constraint surrogate is drawn on candidate points (Latin hypercube points

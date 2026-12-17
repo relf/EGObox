@@ -578,3 +578,20 @@ fn snapshot_xsinx_two_clusters() {
         .unwrap();
     check_snapshot("xsinx_two_clusters", &res);
 }
+
+#[test]
+#[serial]
+fn snapshot_xsinx_strego() {
+    let res = EgorBuilder::optimize(xsinx)
+        .configure(|cfg| {
+            cfg.configure_trego(|_| egobox_ego::TregoStrategy::strego())
+                .doe(&xsinx_doe5())
+                .max_iters(4)
+                .seed(42)
+        })
+        .min_within(&array![[0., 25.]])
+        .unwrap()
+        .run()
+        .unwrap();
+    check_snapshot("xsinx_strego", &res);
+}

@@ -17,7 +17,7 @@
 * Infill criteria: EI, WB2, WB2S, LogEI, CEI, LogCEI
 * Handling of negative constraints: actual constraint functions or surrogates  
 * Mixed integer optimization available through continuous relaxation
-* Trust region EGO algorithm
+* Trust region EGO algorithm (TREGO) and its STREGO variant for noisy objectives
 * CoEGO method with CCBO setting
 * Multi-objective optimization (experimental): Pareto front approximation with ParEGO,
   Expected Improvement Matrix (EIM), Expected Hypervolume Improvement (EHVI) or its logarithm

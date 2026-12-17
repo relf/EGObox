@@ -589,6 +589,33 @@ impl ValidEgorConfig {
         }
     }
 
+    /// Check the configuration options compatible with the STREGO global phase
+    /// (see [`crate::criteria::MeanIvrGlobal`])
+    fn check_global_batch(&self) -> Result<()> {
+        let unsupported = if self.gp.n_clusters != NbClusters::fixed(1) {
+            // the integrated variance reduction needs the posterior covariance
+            Some(format!(
+                "{:?} clusters (single-cluster surrogates required)",
+                self.gp.n_clusters
+            ))
+        } else if self.qei_config.batch > 1 {
+            Some(format!(
+                "qEI batch of {} points (set the batch with MeanIvrGlobal::batch)",
+                self.qei_config.batch
+            ))
+        } else if self.activity_strategy.is_cooperative() {
+            Some("CoEGO".to_string())
+        } else {
+            None
+        };
+        match unsupported {
+            Some(feature) => Err(crate::EgoError::InvalidConfigError(format!(
+                "EgorConfig invalid: {feature} is not supported with the STREGO global phase"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Whether several objectives are scalarized into one surrogate (ParEGO)
     pub(crate) fn is_scalarized(&self) -> bool {
         self.n_obj > 1 && self.moo_strategy() == crate::MooStrategy::ParEgo
@@ -1287,6 +1314,10 @@ impl ValidEgorConfig {
 
         if self.infill_criterion.thompson_sampling().is_some() {
             self.check_thompson_sampling()?;
+        }
+
+        if self.iteration_strategy.global_batch().is_some() {
+            self.check_global_batch()?;
         }
 
         // L-BFGS-B handles bound constraints only

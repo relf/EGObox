@@ -2323,12 +2323,36 @@ class TregoConfig:
         rho(sigma) = alpha * sigma * sigma
     beta : float
         Trust region contraction factor in ]0., 1.[
+    beta_uncertain : float, optional
+        Contraction factor after an uncertain failure of a local phase (GP modeling noise),
+        in [beta, beta_empty], default sqrt(beta)
+    beta_empty : float, optional
+        Contraction factor after a local phase adding no point (GP modeling noise),
+        in [beta_uncertain, 1[, default sqrt(beta)
+    local_gp : bool
+        Local steps model the objective with a GP trained only on the data points around the
+        best point (at least local_gp_min_points of them) instead of the global surrogate
+    local_gp_min_points : int >= 2
+        Minimal number of training points of the local GP (default 10)
+    local_mean : bool
+        Local steps minimize the posterior mean of the objective surrogate instead of
+        optimizing the infill criterion
+    mean_ivr_batch : int >= 1, optional
+        When set, global steps select a batch of mean_ivr_batch points by the STREGO global
+        phase instead of optimizing the infill criterion: NSGA-II (population 100, 20
+        generations) approximates the Pareto set minimizing the posterior mean and maximizing
+        the integrated variance reduction of the objective surrogate, the batch being the Pareto
+        points nearest the centroids of a k-means clustering in the input space (single-cluster
+        surrogates, qEI batch of 1)
     
     sigma0 : float
         Deprecated and ignored.
     
     The initial trust region radius is 0.5 * 0.2^(1/nx), the trust region covering
     20% of the volume of the design space, as in the TREGO paper.
+    
+    TregoConfig.strego() gives the settings of STREGO (Diouane et al. 2026), for noisy as well
+    as noise-free objectives.
     """
     @property
     def n_global_local_steps(self) -> tuple[builtins.int, builtins.int]:
@@ -2373,13 +2397,73 @@ class TregoConfig:
         Trust region contraction factor
         """
     @property
+    def beta_uncertain(self) -> typing.Optional[builtins.float]:
+        r"""
+        Contraction factor after an uncertain failure of a local phase (default sqrt(beta))
+        """
+    @beta_uncertain.setter
+    def beta_uncertain(self, value: typing.Optional[builtins.float]) -> None:
+        r"""
+        Contraction factor after an uncertain failure of a local phase (default sqrt(beta))
+        """
+    @property
+    def beta_empty(self) -> typing.Optional[builtins.float]:
+        r"""
+        Contraction factor after a local phase adding no point (default sqrt(beta))
+        """
+    @beta_empty.setter
+    def beta_empty(self, value: typing.Optional[builtins.float]) -> None:
+        r"""
+        Contraction factor after a local phase adding no point (default sqrt(beta))
+        """
+    @property
+    def local_gp(self) -> builtins.bool:
+        r"""
+        Whether local steps model the objective with a GP trained around the best point
+        """
+    @local_gp.setter
+    def local_gp(self, value: builtins.bool) -> None:
+        r"""
+        Whether local steps model the objective with a GP trained around the best point
+        """
+    @property
+    def local_gp_min_points(self) -> builtins.int:
+        r"""
+        Minimal number of training points of the local GP
+        """
+    @local_gp_min_points.setter
+    def local_gp_min_points(self, value: builtins.int) -> None:
+        r"""
+        Minimal number of training points of the local GP
+        """
+    @property
+    def local_mean(self) -> builtins.bool:
+        r"""
+        Whether local steps minimize the posterior mean of the objective surrogate
+        """
+    @local_mean.setter
+    def local_mean(self, value: builtins.bool) -> None:
+        r"""
+        Whether local steps minimize the posterior mean of the objective surrogate
+        """
+    @property
+    def mean_ivr_batch(self) -> typing.Optional[builtins.int]:
+        r"""
+        Batch size of the STREGO global phase, None for EGO global steps
+        """
+    @mean_ivr_batch.setter
+    def mean_ivr_batch(self, value: typing.Optional[builtins.int]) -> None:
+        r"""
+        Batch size of the STREGO global phase, None for EGO global steps
+        """
+    @property
     def sigma0(self) -> typing.Optional[builtins.float]:
         r"""
         Deprecated and ignored: the initial trust region radius is 0.5 * 0.2^(1/nx).
         """
     @sigma0.setter
     def sigma0(self, value: typing.Optional[builtins.float]) -> None: ...
-    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: typing.Optional[builtins.float] = None) -> TregoConfig:
+    def __new__(cls, n_global_local_steps: tuple[builtins.int, builtins.int] = (1, 4), radius_bounds: tuple[builtins.float, builtins.float] = (1e-06, 1.0), alpha: builtins.float = 1.0, beta: builtins.float = 0.9, sigma0: typing.Optional[builtins.float] = None, beta_uncertain: typing.Optional[builtins.float] = None, beta_empty: typing.Optional[builtins.float] = None, local_gp: builtins.bool = False, local_gp_min_points: builtins.int = 10, local_mean: builtins.bool = False, mean_ivr_batch: typing.Optional[builtins.int] = None) -> TregoConfig:
         r"""
         Create a new TReGO configuration.
         
@@ -2393,6 +2477,20 @@ class TregoConfig:
             Threshold ratio for iteration acceptance (default: 1.0)
         beta : float, optional
             Trust region contraction factor (default: 0.9)
+        beta_uncertain : float, optional
+            Contraction factor after an uncertain failure of a local phase (default: sqrt(beta))
+        beta_empty : float, optional
+            Contraction factor after a local phase adding no point (default: sqrt(beta))
+        local_gp : bool, optional
+            Local steps use a GP trained around the best point (default: False)
+        local_gp_min_points : int, optional
+            Minimal number of training points of the local GP (default: 10)
+        local_mean : bool, optional
+            Local steps minimize the posterior mean (default: False)
+        mean_ivr_batch : int, optional
+            Batch size of the STREGO global phase, None for EGO global steps (default: None)
+        
+        The options after sigma0 follow it, sigma0 staying the fifth positional argument.
         
         Deprecated
         ----------
@@ -2404,6 +2502,21 @@ class TregoConfig:
         -------
         TregoConfig
             A new TREGO configuration object
+        """
+    @staticmethod
+    def strego() -> TregoConfig:
+        r"""
+        Settings of STREGO (Diouane et al. 2026), TREGO for noisy and noise-free objectives:
+        global steps select a batch of 3 points by the STREGO global phase (posterior mean and
+        integrated variance reduction), then a local step minimizing the posterior mean of a
+        local GP follows when the decrease is not sufficient, with the trust region parameters
+        of the STREGO paper (n_global_local_steps=(1, 1), alpha=0.5, beta=0.5,
+        beta_uncertain=beta_empty=0.7).
+        
+        Returns
+        -------
+        TregoConfig
+            STREGO configuration, to be given as `Egor(..., trego=TregoConfig.strego())`
         """
     def __repr__(self) -> builtins.str: ...
 

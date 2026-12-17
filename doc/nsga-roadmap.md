@@ -162,11 +162,19 @@ change until PR 3, and afterwards only through new opt-in options.
     near the same data (the paper's argument against the predictive variance).
 
 ### 5. STREGO global phase
-- A new batch-selecting infill criterion, `MeanIvr` (name to settle).
-  - It is special-cased in `select_candidates`
-    (`crates/ego/src/solver/point_selection.rs`) as Thompson sampling is
-    (`InfillCriterion::thompson_sampling()`, `crates/ego/src/criteria/mod.rs`).
+- Exposed through the TREGO configuration, not as an infill criterion (the
+  Rust `InfillStrategy` enum is not `non_exhaustive`, `TregoStrategy` is):
+  `TregoStrategy::mean_ivr(MeanIvrGlobal)`, a new `IterationStrategy::global_batch()`
+  hook, and `TregoStrategy::strego()` with the paper's settings.
+  - Global steps are special-cased in `select_candidates`
+    (`crates/ego/src/solver/point_selection.rs`) as Thompson sampling is; local
+    steps go through `trego::local_iteration` and evaluate one point (qEI
+    batch of 1), as in the paper.
   - Surrogates are trained once per iteration, with no virtual points.
+  - The IVR reference points are drawn from the configuration seed, the same
+    at each global step, without a new state field (no checkpoint change).
+  - `batch_size()` stays the qEI batch: it only spaces the hyperparameter
+    re-optimizations, the global and local steps adding 3 and 1 points.
 - Steps:
   1. NSGA-II (population 100, 20 generations) on (μ(x), −IVR(x)), with the
      constraint surrogate means through constrained domination.
@@ -185,15 +193,15 @@ change until PR 3, and afterwards only through new opt-in options.
     which is egobox's `alpha = κ/2 = 0.5`; expansion γ = 2; contractions 0.5
     (certain failure), 0.7 (uncertain), 0.7 (empty); at least 10 local
     points;
-  - check whether egobox's batch size also applies to TREGO's local steps,
-    where the paper evaluates one point.
 - Config checks: single objective, single-cluster surrogates, no CoEGO.
 - Differences from the STREGO paper, to document:
   - NSGA-II instead of NSMA, without its gradient refinement every 5
     generations;
   - check the remaining details of the local and global phases against the
     reference implementation.
-- Python: the criterion, the preset, stubs.
+- Python: `TregoConfig.strego()` and the `TregoConfig` options
+  `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`,
+  `beta_uncertain`, `beta_empty` (the local phase options were Rust only).
 - Validation:
   - the analytic 10D/20D benches and MOPTA08 (124 variables) in the
     `bench-theta-bounds` SLURM harness, against TREGO, TREGO + STREGO local

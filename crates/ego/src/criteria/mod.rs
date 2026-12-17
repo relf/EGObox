@@ -2,11 +2,14 @@
 mod ei;
 pub(crate) mod ivr;
 mod mean;
+mod mean_ivr;
 mod ts;
 mod wb2;
 
 pub use ei::{EI, ExpectedImprovement, LOG_EI, LogExpectedImprovement};
 pub(crate) use mean::PosteriorMean;
+pub use mean_ivr::MeanIvrGlobal;
+pub(crate) use mean_ivr::kmeans_batch;
 pub use ts::{TS, ThompsonSampling};
 pub use wb2::{WB2, WB2Criterion, WB2S};
 
