@@ -152,7 +152,11 @@ change until PR 3, and afterwards only through new opt-in options.
 - No gradient: it's only used in NSGA-II.
 - Tests:
   - the closed form equals σ²_D(z) − σ²_{D∪{x}}(z) computed by refitting the
-    GP with x added and fixed thetas;
+    GP with x added and fixed thetas. The refit must keep the same kernel and
+    variance scale: theta applies to inputs normalized by the standard
+    deviation of the training points, so it is scaled with the change of that
+    deviation, and the process variance re-estimated by the refit is factored
+    out (variances compared relative to it);
   - with and without noise;
   - an isolated boundary point doesn't get a higher IVR than an interior point
     near the same data (the paper's argument against the predictive variance).
