@@ -1,5 +1,6 @@
 //! Available infill criteria to be used by Egor solver
 mod ei;
+pub(crate) mod ivr;
 mod mean;
 mod ts;
 mod wb2;
