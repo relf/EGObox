@@ -117,7 +117,7 @@ When `trego=True` in `Egor(...)`, the Python binding activates TREGO with `Trego
 | `local_gp` | `bool` | `False` | Local steps model the objective with a GP trained only on the points around the best point. |
 | `local_gp_min_points` | `int` | `10` | Minimal number of training points of the local GP. |
 | `local_mean` | `bool` | `False` | Local steps minimize the posterior mean instead of the infill criterion. |
-| `mean_ivr_batch` | `Optional[int]` | `None` | When set, global steps select a batch of this size by the STREGO global phase: NSGA-II (population 100, 20 generations) on the posterior mean and the integrated variance reduction of the objective surrogate, the batch being the Pareto points nearest the centroids of a k-means clustering in the input space (single-cluster GP, qEI batch of 1). |
+| `mean_ivr_batch` | `Optional[int]` | `None` | When set, global steps select a batch of this size by the STREGO global phase: NSGA-II (population 100, 20 generations) on the posterior mean and the integrated variance reduction of the objective surrogate, the batch being the Pareto points nearest the centroids of a k-means clustering in the input space, or the Pareto point of smallest posterior mean for a batch of 1 (single-cluster GP, qEI batch of 1). |
 
 The initial trust-region radius is `0.5 * 0.2^(1/nx)`, the trust region covering 20% of the volume of the design space, as in the TREGO paper.
 

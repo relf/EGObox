@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* STREGO: a global batch of one point is the Pareto point of smallest posterior mean, as in the STREGO reference
+  implementation, instead of the point nearest the centroid of the Pareto set
+  by @relf in <https://github.com/relf/EGObox/pull/635>
 * STREGO with constraints: while no evaluated point is feasible, the global phase selects its batch from the Pareto
   set minimizing the predicted constraint violation and maximizing the IVR, without constraints. Before, constrained
   domination reduced the Pareto set to the point of smallest predicted violation, hence a batch of one point
