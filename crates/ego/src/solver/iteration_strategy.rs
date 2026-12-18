@@ -33,8 +33,9 @@
 //!     .check()?;
 //! ```
 use crate::criteria::MeanIvrGlobal;
+use crate::utils::cstr_sum_at;
 use dyn_clonable::*;
-use ndarray::Array2;
+use ndarray::{Array2, Axis};
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
@@ -179,6 +180,10 @@ impl IterationStrategy for StandardEgoStrategy {
 /// The trust region size adapts based on sufficient decrease criteria:
 /// - Expands when progress is sufficient (sigma / beta)
 /// - Contracts when local progress is insufficient (sigma * beta)
+///
+/// With constraints, while the best point is infeasible, the progress is the decrease of the
+/// sum of the constraint violations (the measure the best point is then selected with), and
+/// reaching a feasible point is a sufficient decrease.
 ///
 /// See: Diouane et al. (2023) - "TREGO: a Trust-Region framework for
 /// Efficient Global Optimization"
@@ -543,15 +548,37 @@ impl IterationStrategy for TregoStrategy {
 impl TregoStrategy {
     /// Sufficient decrease test and trust region update from observed values,
     /// the decrease being accumulated over the phase iterations.
+    /// While the previous best point is infeasible, the decrease is the one of the sum of
+    /// constraint violations, the measure the best point is selected with, and reaching a
+    /// feasible point is a sufficient decrease.
     /// Returns whether the decrease is sufficient.
     fn update_with_observations(&self, state: &mut EgorState<f64>) -> bool {
         let rho = |sigma: f64| self.alpha * sigma * sigma;
-        let (_, y_data, _) = state.surrogate.data.as_ref().unwrap();
+        let (_, y_data, c_data) = state.surrogate.data.as_ref().unwrap();
         let best = state.surrogate.best_index.unwrap();
         let prev_best = state.surrogate.prev_best_index.unwrap();
 
         // Update cumulative decrease over the trego phase
-        let decrease = y_data[[prev_best, 0]] - y_data[[best, 0]];
+        let violation = |i: usize| {
+            let values = ndarray::concatenate![Axis(0), y_data.row(i), c_data.row(i)];
+            cstr_sum_at(&values, 1, &state.doe.cstr_tol)
+        };
+        let has_cstr = y_data.ncols() + c_data.ncols() > 1;
+        let prev_violation = if has_cstr { violation(prev_best) } else { 0. };
+        let decrease = if prev_violation > 0. {
+            let best_violation = violation(best);
+            if best_violation > 0. {
+                prev_violation - best_violation
+            } else {
+                // a feasible point is found
+                f64::INFINITY
+            }
+        } else {
+            y_data[[prev_best, 0]] - y_data[[best, 0]]
+        };
+        if prev_violation > 0. {
+            log::info!("Constraint violation decrease: {decrease}");
+        }
         state.trego.best_decrease += decrease.max(0.0);
         let sufficient_decrease = state.trego.best_decrease >= rho(state.trego.sigma);
 
@@ -649,6 +676,7 @@ impl std::fmt::Display for dyn IterationStrategy {
 mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
+    use ndarray::array;
 
     const N_G: usize = 2;
     const N_L: usize = 2;
@@ -771,6 +799,53 @@ mod tests {
             let mut state = phase_end_state(&y, 0, true, false);
             strategy.prepare(&mut state, &Array2::zeros((1, 2)));
             assert_abs_diff_eq!(state.trego.sigma, strategy.beta * SIGMA);
+        }
+    }
+
+    #[test]
+    fn test_observed_infeasible_progress() {
+        // [objective, constraint] values, constraint tolerance 0, rho = 0.25,
+        // local phase ending with point 3 as best, point 0 being the previous best
+        let strategy = TregoStrategy::default();
+        let cases = [
+            // violation 1 -> 0.5 with a worse objective: sufficient decrease
+            (
+                array![[1., 1.], [2., 2.], [3., 3.], [2., 0.5]],
+                1. / strategy.beta,
+            ),
+            // violation 1 -> 0.9 with a better objective: insufficient decrease
+            (
+                array![[1., 1.], [2., 2.], [3., 3.], [0., 0.9]],
+                strategy.beta,
+            ),
+            // feasible point reached, however small the violation decrease
+            (
+                array![[1., 0.1], [2., 2.], [3., 3.], [5., -1.]],
+                1. / strategy.beta,
+            ),
+            // previous best feasible: objective decrease 0.5
+            (
+                array![[1., -1.], [2., 2.], [3., 3.], [0.5, -1.]],
+                1. / strategy.beta,
+            ),
+            // previous best feasible: objective decrease 0.1
+            (
+                array![[1., -1.], [2., 2.], [3., 3.], [0.9, -1.]],
+                strategy.beta,
+            ),
+        ];
+        for (y, factor) in cases {
+            let n = y.nrows();
+            let x = Array2::from_shape_fn((n, 1), |(i, _)| i as f64);
+            let mut state = EgorState::new().data((x, y.clone(), Array2::zeros((n, 0))));
+            state.doe.cstr_tol = array![0.];
+            state.iter = 5;
+            state.surrogate.prev_best_index = Some(0);
+            state.surrogate.best_index = Some(3);
+            state.trego.sigma = SIGMA;
+            state.trego.local_trego_iter = strategy.n_gl_steps.1;
+            strategy.prepare(&mut state, &Array2::zeros((1, 2)));
+            assert_abs_diff_eq!(state.trego.sigma, factor * SIGMA);
         }
     }
 
