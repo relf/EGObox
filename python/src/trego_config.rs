@@ -49,8 +49,9 @@ pub enum TregoConfigSpec {
 ///     phase instead of optimizing the infill criterion: NSGA-II (population 100, 20
 ///     generations) approximates the Pareto set minimizing the posterior mean and maximizing
 ///     the integrated variance reduction of the objective surrogate, the batch being the Pareto
-///     points nearest the centroids of a k-means clustering in the input space (single-cluster
-///     surrogates, qEI batch of 1)
+///     points nearest the centroids of a k-means clustering in the input space, or the Pareto
+///     point of smallest posterior mean for a batch of 1 (single-cluster surrogates, qEI batch
+///     of 1)
 ///
 /// sigma0 : float
 ///     Deprecated and ignored.

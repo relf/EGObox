@@ -3,7 +3,7 @@
 //! and Thompson Sampling (joint posterior samples on a candidate set).
 
 use crate::criteria::ivr::{IVR_REFERENCE_POINTS, IntegratedVarianceReduction};
-use crate::criteria::{MeanIvrGlobal, ThompsonSampling, kmeans_batch};
+use crate::criteria::{MeanIvrGlobal, ThompsonSampling, front_batch};
 use crate::errors::Result;
 use crate::moo::criterion::MooCriterion;
 use crate::moo::ehvi::EhviCriterion;
@@ -322,8 +322,9 @@ where
     /// each global step, drawn from the configuration seed), subject to the posterior means of
     /// the constraint models and to the function constraints, from the evaluated points; the
     /// Pareto points duplicating evaluated points are dropped, the batch being the points
-    /// nearest the k-means centroids of the others in the unit hypercube of the domain, each one
-    /// with the opposite of its posterior mean as infill value.
+    /// nearest the k-means centroids of the others in the unit hypercube of the domain (the
+    /// point of smallest posterior mean for a batch of one), each one with the opposite of its
+    /// posterior mean as infill value.
     ///
     /// While no evaluated point is feasible, the posterior mean is replaced by the constraint
     /// violation of the constraint posterior means and function constraints, without
@@ -441,7 +442,8 @@ where
         }
         let x_front = front.x.select(Axis(0), &new);
         let units = thompson::unit_coordinates(&self.xlimits, &x_front.view());
-        let batch = kmeans_batch(&units, settings.batch, rng);
+        let first: Vec<f64> = new.iter().map(|&i| front.y[[i, 0]]).collect();
+        let batch = front_batch(&units, &first, settings.batch, rng);
         info!(
             "STREGO global batch: {} points from a Pareto set of {} points{}",
             batch.len(),

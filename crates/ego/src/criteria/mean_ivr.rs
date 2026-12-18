@@ -27,7 +27,8 @@ const KMEANS_RUNS: usize = 10;
 /// the posterior means of the constraint surrogates and to the function constraints. Its
 /// population starts from the evaluated points. The Pareto set is clustered into `batch`
 /// clusters by k-means in the input space (normalized to the unit hypercube), and the Pareto
-/// point nearest each centroid is evaluated.
+/// point nearest each centroid is evaluated. A batch of one is the Pareto point of smallest
+/// posterior mean.
 ///
 /// While no evaluated point is feasible, the first objective is the predicted constraint
 /// violation (sum over the constraints of the excess of their posterior mean, or function
@@ -89,6 +90,26 @@ impl MeanIvrGlobal {
         } else {
             Ok(())
         }
+    }
+}
+
+/// Indices of the batch of at most `k` points picked from a Pareto set (`points` in the unit
+/// hypercube, `first_objective` their values of the exploitation objective): the point of
+/// smallest `first_objective` for a batch of one, as in the STREGO reference implementation,
+/// otherwise the points spread over the set given by [`kmeans_batch`].
+pub(crate) fn front_batch(
+    points: &ArrayBase<impl Data<Elem = f64>, Ix2>,
+    first_objective: &[f64],
+    k: usize,
+    rng: &mut Xoshiro256Plus,
+) -> Vec<usize> {
+    if k == 1 {
+        (0..first_objective.len())
+            .min_by(|&a, &b| first_objective[a].total_cmp(&first_objective[b]))
+            .into_iter()
+            .collect()
+    } else {
+        kmeans_batch(points, k, rng)
     }
 }
 
@@ -160,6 +181,20 @@ mod tests {
         let mut batch = kmeans_batch(&points, 3, &mut rng);
         batch.sort();
         assert_eq!(batch, vec![1, 4, 7]);
+    }
+
+    #[test]
+    fn test_front_batch_of_one_is_the_lowest_first_objective() {
+        let points = array![[0., 0.], [0.5, 0.5], [1., 1.]];
+        let mut rng = Xoshiro256Plus::seed_from_u64(0);
+        // the middle point would be the k-means choice
+        assert_eq!(front_batch(&points, &[2., 1., 0.5], 1, &mut rng), vec![2]);
+        assert_eq!(front_batch(&points, &[0.5, 1., 0.5], 1, &mut rng), vec![0]);
+        assert_eq!(kmeans_batch(&points, 1, &mut rng), vec![1]);
+        assert_eq!(
+            front_batch(&points, &[2., 1., 0.5], 3, &mut rng),
+            vec![0, 1, 2]
+        );
     }
 
     #[test]
