@@ -10,6 +10,7 @@ pub(crate) mod eim;
 pub(crate) mod hypervolume;
 pub(crate) mod logehvi;
 pub(crate) mod nsga2;
+pub(crate) mod nsma;
 pub(crate) mod parego;
 pub(crate) mod pareto;
 pub(crate) mod pots;

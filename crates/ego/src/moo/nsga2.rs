@@ -8,6 +8,9 @@
 //! batch on the whole population. All objectives are minimized and constraints are satisfied
 //! when below their tolerance (Deb's constrained domination).
 
+use crate::moo::nsma::{
+    JacobianFn, Refinement, descent_direction, objective_subsets, quantile, weakly_dominated,
+};
 use crate::moo::pareto::{constraint_violations, crowding_distances, non_dominated_fronts};
 use crate::utils::projected;
 
@@ -15,10 +18,10 @@ use egobox_doe::{Lhs, LhsKind, SamplingMethod};
 use egobox_moe::{
     DesignSpace, HierarchicalSampling, MixintSampling, XType, as_continuous_limits, discrete,
 };
-use ndarray::{Array1, Array2, ArrayBase, ArrayView2, Axis, Data, Ix2, concatenate};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, ArrayView2, Axis, Data, Ix2, concatenate};
 use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Batch evaluation of the rows of a population: one output row per input row
 pub(crate) type BatchFn<'a> = &'a dyn Fn(&ArrayView2<f64>) -> Array2<f64>;
@@ -45,6 +48,10 @@ pub(crate) struct Nsga2 {
     /// the sorted points. Differences smaller than a box, such as surrogate noise, then do not
     /// keep a point in a front. Exact comparisons when `None`.
     pub eps: Option<f64>,
+    /// Gradient-based refinement of the first front (NSMA, see [`crate::moo::nsma`]), done
+    /// when the problem gives the jacobian of its objectives, with one or two objectives and
+    /// continuous variables only
+    pub refinement: Option<Refinement>,
 }
 
 impl Default for Nsga2 {
@@ -57,6 +64,7 @@ impl Default for Nsga2 {
             eta_m: 20.,
             mutation_prob: None,
             eps: None,
+            refinement: None,
         }
     }
 }
@@ -75,6 +83,9 @@ pub(crate) struct Nsga2Problem<'a> {
     pub xtypes: &'a [XType],
     /// Hierarchical design space, whose types are `xtypes`
     pub design_space: Option<&'a DesignSpace>,
+    /// Jacobian of the objectives, for the gradient-based refinement (see
+    /// [`Nsga2::refinement`])
+    pub jacobian: Option<JacobianFn<'a>>,
 }
 
 impl Nsga2Problem<'_> {
@@ -202,7 +213,17 @@ impl Nsga2 {
         let population = problem.evaluate(x);
         let mut selection = select(&population, self.pop_size, self.eps);
         let mut population = population.select(&selection.rows);
-        for _ in 0..self.n_gen {
+        let refinement = self.refinement.as_ref().filter(|_| {
+            problem.jacobian.is_some()
+                && problem.design_space.is_none()
+                && !discrete(problem.xtypes)
+                && !objective_subsets(population.y.ncols()).is_empty()
+        });
+        let mut refine_state = RefineState {
+            theta_tol: refinement.map_or(0., |r| r.theta_tol),
+            stationary: HashMap::new(),
+        };
+        for generation in 0..self.n_gen {
             let children = self.offspring(&population, &selection, &xlimits, rng);
             let children = problem.projected(&children);
             // points already evaluated are not evaluated again
@@ -210,6 +231,22 @@ impl Nsga2 {
             let merged = population.append(problem.evaluate(children.select(Axis(0), &rows)));
             selection = select(&merged, self.pop_size, self.eps);
             population = merged.select(&selection.rows);
+            if let Some(refinement) = refinement
+                && generation % refinement.every.max(1) == 0
+                && let Some(refined) = refine(
+                    refinement,
+                    &mut refine_state,
+                    problem,
+                    &xlimits,
+                    &population,
+                    &selection,
+                    &mut seen,
+                )
+            {
+                let merged = population.append(refined);
+                selection = select(&merged, self.pop_size, self.eps);
+                population = merged.select(&selection.rows);
+            }
         }
         let first: Vec<usize> = (0..selection.ranks.len())
             .filter(|&k| selection.ranks[k] == 0)
@@ -259,6 +296,168 @@ impl Nsga2 {
         }
         children
     }
+}
+
+/// State of the refinement over the generations
+struct RefineState {
+    /// Current tolerance on θ (see [`Refinement::theta_tol`])
+    theta_tol: f64,
+    /// Points (bits of their coordinates) found stationary, for each subset of the objectives
+    stationary: HashMap<Vec<u64>, Vec<bool>>,
+}
+
+fn key(x: &ArrayView1<f64>) -> Vec<u64> {
+    // adding 0 makes -0 and 0 equal
+    x.iter().map(|v| (v + 0.).to_bits()).collect()
+}
+
+/// Gradient-based refinement of the first front of the selected `population` (see
+/// [`crate::moo::nsma`]): returns the points found, if any, already recorded in `seen`
+fn refine(
+    refinement: &Refinement,
+    state: &mut RefineState,
+    problem: &Nsga2Problem,
+    xlimits: &Array2<f64>,
+    population: &Population,
+    selection: &Selection,
+    seen: &mut HashSet<Vec<u64>>,
+) -> Option<Population> {
+    let jacobian = problem.jacobian?;
+    let m = population.y.ncols();
+    let subsets = objective_subsets(m);
+    let feasible_first: Vec<usize> = (0..population.x.nrows())
+        .filter(|&k| selection.ranks[k] == 0 && population.violations[k] == 0.)
+        .collect();
+    let finite: Vec<f64> = feasible_first
+        .iter()
+        .map(|&k| selection.crowding[k])
+        .filter(|d| d.is_finite())
+        .collect();
+    let threshold = quantile(&finite, refinement.crowding_quantile);
+    let refined: Vec<usize> = feasible_first
+        .into_iter()
+        .filter(|&k| selection.crowding[k] >= threshold)
+        .collect();
+
+    // objectives divided by their range over the population, variables in the unit hypercube
+    let scales: Vec<f64> = (0..m)
+        .map(|j| {
+            let (lo, hi) = population
+                .y
+                .column(j)
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                    (lo.min(v), hi.max(v))
+                });
+            if hi > lo { hi - lo } else { 1. }
+        })
+        .collect();
+    let scaled = |y: &ArrayView1<f64>| Array1::from_shape_fn(m, |j| y[j] / scales[j]);
+    let mut f_all = Array2::from_shape_fn(population.y.dim(), |(i, j)| {
+        population.y[[i, j]] / scales[j]
+    });
+    let lower = xlimits.column(0).to_owned();
+    let range = &xlimits.column(1) - &xlimits.column(0);
+
+    let mut found: Option<Population> = None;
+    let (mut success, mut tried, mut theta_fault) = (false, false, true);
+    for &p in &refined {
+        for (s, subset) in subsets.iter().enumerate() {
+            let start = population.x.row(p);
+            if state
+                .stationary
+                .get(&key(&start))
+                .is_some_and(|flags| flags[s])
+            {
+                continue;
+            }
+            // a point dominated for the subset by another one is not refined for it
+            let target: Vec<f64> = subset.iter().map(|&j| f_all[[p, j]]).collect();
+            let others = f_all.select(
+                Axis(0),
+                &(0..f_all.nrows()).filter(|&i| i != p).collect::<Vec<_>>(),
+            );
+            if weakly_dominated(&target, &others, subset) {
+                continue;
+            }
+            tried = true;
+            let mut x = start.to_owned();
+            for _ in 0..refinement.max_iter {
+                let Some(jac) = jacobian(&x.view()) else {
+                    break;
+                };
+                let grads = Array2::from_shape_fn((subset.len(), x.len()), |(r, i)| {
+                    jac[[subset[r], i]] * range[i] / scales[subset[r]]
+                });
+                if grads.iter().any(|g| !g.is_finite()) {
+                    break;
+                }
+                let u = Array1::from_shape_fn(x.len(), |i| {
+                    if range[i] > 0. {
+                        ((x[i] - lower[i]) / range[i]).clamp(0., 1.)
+                    } else {
+                        0.
+                    }
+                });
+                let (d, theta) = descent_direction(&grads, &u.mapv(|v| -v), &u.mapv(|v| 1. - v));
+                if theta >= refinement.theta_stationarity {
+                    state
+                        .stationary
+                        .entry(key(&x.view()))
+                        .or_insert_with(|| vec![false; subsets.len()])[s] = true;
+                }
+                if theta >= state.theta_tol {
+                    break;
+                }
+                theta_fault = false;
+                // Armijo-type line search on the front
+                let mut alpha = refinement.alpha0;
+                let accepted = loop {
+                    let x_new = Array1::from_shape_fn(x.len(), |i| {
+                        lower[i] + range[i] * (u[i] + alpha * d[i]).clamp(0., 1.)
+                    });
+                    let x_new = problem.projected(&x_new.insert_axis(Axis(0)));
+                    let new = (!seen.contains(&key(&x_new.row(0))))
+                        .then(|| problem.evaluate(x_new.clone()));
+                    if let Some(new) = new {
+                        let f_new = scaled(&new.y.row(0));
+                        let relaxed: Vec<f64> = subset
+                            .iter()
+                            .map(|&j| f_new[j] - refinement.beta * alpha * theta)
+                            .collect();
+                        if new.violations[0] == 0.
+                            && f_new.iter().all(|v| v.is_finite())
+                            && !weakly_dominated(&relaxed, &f_all, subset)
+                        {
+                            break Some((new, f_new));
+                        }
+                    }
+                    alpha *= refinement.delta;
+                    if alpha <= refinement.min_alpha {
+                        break None;
+                    }
+                };
+                let Some((new, f_new)) = accepted else {
+                    break;
+                };
+                seen.insert(key(&new.x.row(0)));
+                x = new.x.row(0).to_owned();
+                f_all
+                    .push_row(f_new.view())
+                    .expect("one value per objective");
+                found = Some(match found {
+                    Some(points) => points.append(new),
+                    None => new,
+                });
+                success = true;
+            }
+        }
+    }
+    if success || (tried && theta_fault) {
+        state.theta_tol *= refinement.theta_dec_factor;
+    }
+    found
 }
 
 /// `n` points of the internal space: Latin hypercube sampling, each discrete level having the
@@ -523,6 +722,7 @@ mod tests {
             cstr_tol: Array1::zeros(0),
             xtypes,
             design_space: None,
+            jacobian: None,
         };
         nsga2.minimize(&problem, None, &mut Xoshiro256Plus::seed_from_u64(seed))
     }
@@ -561,6 +761,89 @@ mod tests {
             assert_non_dominated(&front);
             assert_hv_close(&front, zdt_front_hv(f2, &ref_point), &ref_point, 0.02);
         }
+    }
+
+    /// Jacobian of ZDT1 (rows f1, f2), not finite at x0 = 0
+    fn zdt1_jacobian(x: &ArrayView1<f64>) -> Option<Array2<f64>> {
+        let d = x.len();
+        let g = 1. + 9. * x.slice(s![1..]).sum() / (d - 1) as f64;
+        let mut jac = Array2::zeros((2, d));
+        jac[[0, 0]] = 1.;
+        jac[[1, 0]] = -0.5 * (g / x[0]).sqrt();
+        let dg = 1. - 0.5 * (x[0] / g).sqrt();
+        for i in 1..d {
+            jac[[1, i]] = dg * 9. / (d - 1) as f64;
+        }
+        Some(jac)
+    }
+
+    #[test]
+    fn test_nsma_refinement_zdt1() {
+        // 30 variables and 20 generations: NSGA-II alone stays far from the front, the
+        // gradient refinement brings it much closer
+        let ref_point = array![1.1, 1.1];
+        let true_hv = zdt_front_hv(|f| 1. - f.sqrt(), &ref_point);
+        let xtypes = floats(30);
+        let nsga2 = Nsga2 {
+            n_gen: 20,
+            refinement: Some(Refinement::default()),
+            ..Nsga2::default()
+        };
+        for seed in [0, 1, 2] {
+            let run = |jacobian: Option<JacobianFn>| {
+                let problem = Nsga2Problem {
+                    objectives: &zdt1,
+                    constraints: None,
+                    cstr_tol: Array1::zeros(0),
+                    xtypes: &xtypes,
+                    design_space: None,
+                    jacobian,
+                };
+                nsga2.minimize(&problem, None, &mut Xoshiro256Plus::seed_from_u64(seed))
+            };
+            let plain = run(None);
+            let refined = run(Some(&zdt1_jacobian));
+            assert_non_dominated(&refined);
+            let (hv_plain, hv_refined) = (
+                hypervolume(&plain.y, &ref_point),
+                hypervolume(&refined.y, &ref_point),
+            );
+            println!("seed {seed}: hypervolume {hv_plain} -> {hv_refined} (front {true_hv})");
+            assert!(
+                hv_refined > hv_plain + 0.1 * (true_hv - hv_plain),
+                "seed {seed}: hypervolume {hv_plain} -> {hv_refined} (front {true_hv})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_nsma_refinement_not_done_without_jacobian_or_with_discrete_variables() {
+        let nsga2 = Nsga2 {
+            n_gen: 10,
+            refinement: Some(Refinement::default()),
+            ..Nsga2::default()
+        };
+        let plain = Nsga2 {
+            n_gen: 10,
+            ..Nsga2::default()
+        };
+        let mut xtypes = floats(5);
+        let same = |xtypes: &[XType], jacobian: Option<JacobianFn>| {
+            let problem = Nsga2Problem {
+                objectives: &zdt1,
+                constraints: None,
+                cstr_tol: Array1::zeros(0),
+                xtypes,
+                design_space: None,
+                jacobian,
+            };
+            let a = nsga2.minimize(&problem, None, &mut Xoshiro256Plus::seed_from_u64(3));
+            let b = plain.minimize(&problem, None, &mut Xoshiro256Plus::seed_from_u64(3));
+            a.x == b.x
+        };
+        assert!(same(&xtypes, None));
+        xtypes[4] = XType::Int(0, 3);
+        assert!(same(&xtypes, Some(&zdt1_jacobian)));
     }
 
     #[test]
@@ -626,6 +909,7 @@ mod tests {
             cstr_tol: Array1::zeros(6),
             xtypes: &xtypes,
             design_space: None,
+            jacobian: None,
         };
         let nsga2 = Nsga2 {
             n_gen: 200,
@@ -656,6 +940,7 @@ mod tests {
             cstr_tol: Array1::zeros(1),
             xtypes: &xtypes,
             design_space: None,
+            jacobian: None,
         };
         let nsga2 = Nsga2 {
             pop_size: 20,
@@ -730,6 +1015,7 @@ mod tests {
             cstr_tol: Array1::zeros(0),
             xtypes: &xtypes,
             design_space: Some(&ds),
+            jacobian: None,
         };
         let nsga2 = Nsga2 {
             pop_size: 40,
@@ -762,6 +1048,7 @@ mod tests {
             cstr_tol: Array1::zeros(0),
             xtypes: &floats(4),
             design_space: None,
+            jacobian: None,
         };
         let nsga2 = Nsga2 {
             pop_size: 10,

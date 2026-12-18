@@ -20,7 +20,8 @@ use std::cmp::Ordering;
 use std::ops::Sub;
 
 use ndarray::{
-    Array1, Array2, Array3, ArrayBase, ArrayView2, Axis, Data, Ix1, Ix2, Zip, concatenate, s,
+    Array1, Array2, Array3, ArrayBase, ArrayView1, ArrayView2, Axis, Data, Ix1, Ix2, Zip,
+    concatenate, s,
 };
 
 use ndarray_rand::rand::Rng;
@@ -499,6 +500,20 @@ impl GpSurrogateExt for GpMixture {
             )));
         }
         self.experts[0].predict_covariance(x)
+    }
+
+    fn predict_covariance_with_gradients(
+        &self,
+        x: &ArrayView1<f64>,
+        z: &ArrayView2<f64>,
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        if self.n_clusters() != 1 {
+            return Err(MoeError::SampleError(format!(
+                "Can not compute posterior covariance when several clusters {}",
+                self.n_clusters()
+            )));
+        }
+        self.experts[0].predict_covariance_with_gradients(x, z)
     }
 }
 
@@ -1318,6 +1333,20 @@ mod tests {
         );
         let cov_affined = affined.predict_covariance(&x.view()).expect("covariance");
         assert_abs_diff_eq!(cov_affined, &cov * 4., epsilon = 1e-9);
+        // covariances with the last point and their derivatives (finite differences)
+        let (z, x3) = (x.slice(s![..3, ..]), x.row(3));
+        let with_gradients = |m: &dyn MixtureGpSurrogate, x: f64| {
+            m.predict_covariance_with_gradients(&array![x].view(), &z)
+                .expect("covariance gradients")
+        };
+        let (c, dc) = with_gradients(&moe, x3[0]);
+        assert_abs_diff_eq!(c, cov.slice(s![..3, 3]), epsilon = 1e-9);
+        let e = 1e-6;
+        let fd = (with_gradients(&moe, x3[0] + e).0 - with_gradients(&moe, x3[0] - e).0) / (2. * e);
+        assert_abs_diff_eq!(dc.column(0), fd.view(), epsilon = 1e-5);
+        let (c_affined, dc_affined) = with_gradients(&affined, x3[0]);
+        assert_abs_diff_eq!(c_affined, &c * 4., epsilon = 1e-9);
+        assert_abs_diff_eq!(dc_affined, &dc * 4., epsilon = 1e-9);
         // several clusters: not supported
         let moe = GpMixture::params()
             .n_clusters(NbClusters::fixed(2))
@@ -1325,6 +1354,7 @@ mod tests {
             .fit(&Dataset::new(xt, yt))
             .expect("MOE fitted");
         assert!(<GpMixture as GpSurrogateExt>::predict_covariance(&moe, &x.view()).is_err());
+        assert!(moe.predict_covariance_with_gradients(&x3, &z).is_err());
     }
 
     #[test]

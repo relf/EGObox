@@ -6,7 +6,7 @@ use egobox_gp::{
     SparseMethod, ThetaOptimizer, ThetaTuning, correlation_models::*, mean_models::*,
 };
 use linfa::prelude::{Dataset, Fit};
-use ndarray::{Array1, Array2, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use paste::paste;
 
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,19 @@ pub trait GpSurrogateExt {
     fn predict_covariance(&self, _x: &ArrayView2<f64>) -> Result<Array2<f64>> {
         Err(MoeError::SampleError(format!(
             "Posterior covariance not supported by {}",
+            std::any::type_name::<Self>()
+        )))
+    }
+    /// Predict the posterior covariances between m points `z` given as (m, xdim) matrix and a
+    /// point `x` given as (xdim,) vector, and their derivatives wrt `x`: returns the (m,)
+    /// covariances and the (m, xdim) derivatives. Not supported by default.
+    fn predict_covariance_with_gradients(
+        &self,
+        _x: &ArrayView1<f64>,
+        _z: &ArrayView2<f64>,
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        Err(MoeError::SampleError(format!(
+            "Posterior covariance gradients not supported by {}",
             std::any::type_name::<Self>()
         )))
     }
@@ -258,6 +271,13 @@ macro_rules! declare_surrogate {
                 }
                 fn predict_covariance(&self, x: &ArrayView2<f64>) -> Result<Array2<f64>> {
                     Ok(self.0.predict_covariance(x)?)
+                }
+                fn predict_covariance_with_gradients(
+                    &self,
+                    x: &ArrayView1<f64>,
+                    z: &ArrayView2<f64>,
+                ) -> Result<(Array1<f64>, Array2<f64>)> {
+                    Ok(self.0.predict_covariance_with_gradients(x, z))
                 }
             }
 

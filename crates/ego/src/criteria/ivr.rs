@@ -19,7 +19,7 @@ use egobox_moe::{
     DesignSpace, HierarchicalSampling, MixintSampling, MixtureGpSurrogate, MoeError, XType,
     as_continuous_limits, discrete,
 };
-use ndarray::{Array1, Array2, ArrayBase, Axis, Data, Ix2, concatenate};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, Axis, Data, Ix2, concatenate};
 use ndarray_rand::rand::{Rng, SeedableRng};
 use rand_xoshiro::Xoshiro256Plus;
 
@@ -109,6 +109,37 @@ impl IntegratedVarianceReduction {
             }
         }))
     }
+
+    /// IVR of the `model` at the point `x` and its gradient wrt `x`: with `c_k = cov_D(z_k, x)`
+    /// and `v = σ²_D(x) + τ²`, `IVR = mean_k c_k² / v` and
+    /// `∇IVR = mean_k (2 c_k ∇c_k / v − c_k² ∇v / v²)`. Zero, with a zero gradient, where the
+    /// predictive variance plus noise is negligible (see [`Self::reductions`]). Fails when the
+    /// model gives no covariance gradients (see
+    /// [`egobox_moe::GpSurrogateExt::predict_covariance_with_gradients`]).
+    pub(crate) fn value_with_gradient(
+        &self,
+        model: &dyn MixtureGpSurrogate,
+        x: &ArrayView1<f64>,
+    ) -> Result<(f64, Array1<f64>), MoeError> {
+        let (cov, dcov) = model.predict_covariance_with_gradients(x, &self.reference.view())?;
+        let x2 = x.view().insert_axis(Axis(0));
+        let var = model.predict_var(&x2)?[0];
+        let dvar = model.predict_var_gradients(&x2)?.row(0).to_owned();
+        let (tau2, sigma2) = model
+            .experts()
+            .first()
+            .map_or((0., 1.), |gp| (gp.noise_variance(), gp.variance()));
+        let v = var + tau2;
+        let m = cov.len() as f64;
+        if v <= IVR_VARIANCE_THRESHOLD * sigma2 || m == 0. {
+            return Ok((0., Array1::zeros(x.len())));
+        }
+        let value = cov.mapv(|c| c * c).sum() / v / m;
+        // sum_k 2 c_k ∇c_k / v − (sum_k c_k²) ∇v / v²
+        let gradient =
+            (dcov.t().dot(&cov) * 2. / v - dvar * (cov.mapv(|c| c * c).sum() / (v * v))) / m;
+        Ok((value, gradient))
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +204,64 @@ mod tests {
     #[test]
     fn test_ivr_closed_form_matches_refit_with_noise() {
         check_refit(Some(0.1));
+    }
+
+    /// The gradient of IVR equals central finite differences, and its value [`values`]
+    fn check_gradient(model: &GpMixture, ivr: &IntegratedVarianceReduction, x: &Array2<f64>) {
+        let e = 1e-6;
+        for xi in x.rows() {
+            let (value, gradient) = ivr.value_with_gradient(model, &xi).unwrap();
+            let expected = ivr.values(model, &xi.insert_axis(Axis(0))).unwrap()[0];
+            assert_abs_diff_eq!(value, expected, epsilon = 1e-12 * (1. + expected.abs()));
+            for j in 0..xi.len() {
+                let mut xp = xi.to_owned();
+                xp[j] += e;
+                let mut xm = xi.to_owned();
+                xm[j] -= e;
+                let fd = (ivr.value_with_gradient(model, &xp.view()).unwrap().0
+                    - ivr.value_with_gradient(model, &xm.view()).unwrap().0)
+                    / (2. * e);
+                assert_abs_diff_eq!(gradient[j], fd, epsilon = 1e-6 * (1. + fd.abs()));
+            }
+        }
+    }
+
+    #[test]
+    fn test_ivr_gradient() {
+        let xt = array![[0.1], [0.3], [0.55], [0.9]];
+        let ivr = IntegratedVarianceReduction::new(grid(21));
+        let x = array![[0.0], [0.2], [0.42], [0.7], [1.0]];
+        check_gradient(&gp(&xt, 5., None), &ivr, &x);
+        check_gradient(&gp(&xt, 5., Some(0.1)), &ivr, &x);
+    }
+
+    #[test]
+    fn test_ivr_gradient_3d() {
+        let mut rng = Xoshiro256Plus::seed_from_u64(3);
+        let xlimits = array![[0., 1.], [0., 1.], [0., 1.]];
+        let xt = egobox_doe::Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(1))
+            .sample(12);
+        let yt = xt.map_axis(Axis(1), |x: ArrayView1<f64>| x[0].sin() + x[1] * x[2]);
+        let model = GpMixture::params()
+            .theta_tunings(&[ThetaTuning::Fixed(array![2., 3., 1.5])])
+            .fit(&Dataset::new(xt, yt))
+            .expect("GP fitted");
+        let reference = IntegratedVarianceReduction::reference_points(
+            &[
+                XType::Float(0., 1.),
+                XType::Float(0., 1.),
+                XType::Float(0., 1.),
+            ],
+            None,
+            16,
+            &mut rng,
+        );
+        let ivr = IntegratedVarianceReduction::new(reference);
+        let x = egobox_doe::Lhs::new(&xlimits)
+            .with_rng(Xoshiro256Plus::seed_from_u64(2))
+            .sample(4);
+        check_gradient(&model, &ivr, &x);
     }
 
     #[test]
