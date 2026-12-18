@@ -339,6 +339,52 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         Ok(self._compute_covariance(x))
     }
 
+    /// Predict the posterior covariances `cov(z_k, x)` between m points `z` given as a (m, nx)
+    /// matrix and a point `x` given as a (nx,) vector, and their derivatives wrt `x`.
+    /// Returns the (m,) covariances and the (m, nx) derivatives. The covariances are the last
+    /// column of [`GaussianProcess::predict_covariance`] of the points `[z; x]`, without the
+    /// covariances between the `z` points.
+    pub fn predict_covariance_with_gradients(
+        &self,
+        x: &ArrayBase<impl Data<Elem = F>, Ix1>,
+        z: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    ) -> (Array1<F>, Array2<F>) {
+        let inners = &self.inner_params;
+        let x_std = &self.xt_norm.std;
+        let xnorm = (x - &self.xt_norm.mean) / x_std;
+        let znorm = (z - &self.xt_norm.mean) / x_std;
+
+        // prior correlations k(x, z) (m, 1) and their derivatives (m, nx)
+        let (k, dk) = self.correlation_with_jac_to(&xnorm, &znorm);
+        // correlations with the training points r(x, X) (n, 1), derivatives (n, nx)
+        let (r, dr) = self.correlation_with_jac(&xnorm);
+        let f = self.params.mean.coefs(&xnorm.view().insert_axis(Axis(0)));
+        let df = self.params.mean.jac(&xnorm);
+
+        // rt = Rc^-1 . r(x, X), u = Rq^-t . (Ft^t . rt - f(x)^t), and their derivatives
+        let rt = tri_solve(&inners.r_chol, r, UPLO::Lower);
+        let u = tri_solve(
+            &inners.ft_qr_r.t(),
+            inners.ft.t().dot(&rt) - f.t(),
+            UPLO::Lower,
+        );
+        let drt = tri_solve(&inners.r_chol, dr, UPLO::Lower);
+        let du = tri_solve(
+            &inners.ft_qr_r.t(),
+            inners.ft.t().dot(&drt) - &df,
+            UPLO::Lower,
+        );
+        // the same terms at the z points (n, m) and (p, m)
+        let corr_z = self._compute_correlation(&znorm);
+        let (rt_z, u_z) = self._compute_rt_u(&znorm, &corr_z);
+
+        // cov(z, x) / sigma2 = k(z, x) - rt(z)^t . rt(x) + u(z)^t . u(x)
+        let cov = k.column(0).to_owned() - rt_z.t().dot(&rt).column(0) + u_z.t().dot(&u).column(0);
+        let dcov = dk - rt_z.t().dot(&drt) + u_z.t().dot(&du);
+        let sigma2 = inners.sigma2;
+        (cov.mapv(|v| sigma2 * v), dcov.mapv(|v| sigma2 * v) / x_std)
+    }
+
     /// Compute covariance matrix given x points specified as a (n, nx) matrix
     fn _compute_covariance(&self, x: &ArrayBase<impl Data<Elem = F>, Ix2>) -> Array2<F> {
         let xnorm = (x - &self.xt_norm.mean) / &self.xt_norm.std;
@@ -423,9 +469,10 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
     fn group_distances_from(
         &self,
         x: &ArrayBase<impl Data<Elem = F>, Ix1>,
+        points: &ArrayBase<impl Data<Elem = F>, Ix2>,
         groups: &[usize],
     ) -> (Array1<F>, Array2<F>, Array2<F>, Array2<F>) {
-        let d = differences(x, &self.xt_norm.data);
+        let d = differences(x, points);
         let dist = group_distances(&d, groups);
         let origin = Array1::zeros(dist.ncols());
         let xtrain = dist.mapv(|v| -v);
@@ -438,7 +485,8 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         match self.params.theta_groups.as_deref() {
             None => corr.jac(x, &self.xt_norm.data, &self.theta, &self.w_star),
             Some(groups) => {
-                let (origin, xtrain, d, dist) = self.group_distances_from(x, groups);
+                let (origin, xtrain, d, dist) =
+                    self.group_distances_from(x, &self.xt_norm.data, groups);
                 let jac_dist = corr.jac(&origin, &xtrain, &self.theta, &self.w_star);
                 group_jacobian(&jac_dist, &d, &dist, groups)
             }
@@ -451,11 +499,21 @@ impl<F: Float, Mean: RegressionModel<F>, Corr: CorrelationModel<F>> GaussianProc
         &self,
         x: &ArrayBase<impl Data<Elem = F>, Ix1>,
     ) -> (Array2<F>, Array2<F>) {
+        self.correlation_with_jac_to(x, &self.xt_norm.data)
+    }
+
+    /// Correlations r(x, points) (np, 1) between the normalized point `x` and normalized
+    /// `points` (np, nx), and their derivatives (np, nx) wrt `x`
+    fn correlation_with_jac_to(
+        &self,
+        x: &ArrayBase<impl Data<Elem = F>, Ix1>,
+        points: &ArrayBase<impl Data<Elem = F>, Ix2>,
+    ) -> (Array2<F>, Array2<F>) {
         let corr = &self.params.corr;
         match self.params.theta_groups.as_deref() {
-            None => corr.rval_with_jac(x, &self.xt_norm.data, &self.theta, &self.w_star),
+            None => corr.rval_with_jac(x, points, &self.theta, &self.w_star),
             Some(groups) => {
-                let (origin, xtrain, d, dist) = self.group_distances_from(x, groups);
+                let (origin, xtrain, d, dist) = self.group_distances_from(x, points, groups);
                 let (r, jac_dist) = corr.rval_with_jac(&origin, &xtrain, &self.theta, &self.w_star);
                 (r, group_jacobian(&jac_dist, &d, &dist, groups))
             }
@@ -2001,6 +2059,88 @@ mod tests {
         for v in vs.rows() {
             assert!(v.dot(&cov.dot(&v)) > -1e-8 * max);
         }
+    }
+
+    /// Checks `predict_covariance_with_gradients` of `gp` at random points of [-1, 1]^3:
+    /// covariances equal to the last column of the covariance of `[z; x]`, derivatives equal to
+    /// central finite differences
+    fn check_covariance_gradients<Mean: RegressionModel<f64>, Corr: CorrelationModel<f64>>(
+        gp: &GaussianProcess<f64, Mean, Corr>,
+    ) {
+        let mut rng = Xoshiro256Plus::seed_from_u64(7);
+        let z = Array::random_using((6, 3), Uniform::new(-1., 1.), &mut rng);
+        for _ in 0..5 {
+            let x = Array::random_using((3,), Uniform::new(-1., 1.), &mut rng);
+            let (cov, dcov) = gp.predict_covariance_with_gradients(&x, &z);
+            let all = ndarray::concatenate![Axis(0), z, x.view().insert_axis(Axis(0))];
+            let full = gp.predict_covariance(&all).unwrap();
+            let scale = 1. + full.fold(0., |m: f64, v| m.max(v.abs()));
+            assert_abs_diff_eq!(cov, full.slice(s![..6, 6]), epsilon = 1e-9 * scale);
+            let e = 1e-6;
+            for j in 0..3 {
+                let mut xp = x.clone();
+                xp[j] += e;
+                let mut xm = x.clone();
+                xm[j] -= e;
+                let fd = (gp.predict_covariance_with_gradients(&xp, &z).0
+                    - gp.predict_covariance_with_gradients(&xm, &z).0)
+                    / (2. * e);
+                assert_abs_diff_eq!(dcov.column(j), fd.view(), epsilon = 1e-5 * scale);
+            }
+        }
+    }
+
+    fn covariance_gradient_data() -> (Array2<f64>, Array1<f64>) {
+        let xt = egobox_doe::Lhs::new(&array![[-1., 1.], [-1., 1.], [-1., 1.]])
+            .with_rng(Xoshiro256Plus::seed_from_u64(42))
+            .sample(15);
+        let yt = xt.map_axis(Axis(1), |x: ndarray::ArrayView1<f64>| {
+            x[0].sin() + x[1] * x[2] + x[2] * x[2]
+        });
+        (xt, yt)
+    }
+
+    macro_rules! test_gp_covariance_gradients {
+        ($regr:ident, $corr:ident) => {
+            paste! {
+                #[test]
+                fn [<test_gp_covariance_gradients_ $regr:snake _ $corr:snake>]() {
+                    let (xt, yt) = covariance_gradient_data();
+                    let gp = GaussianProcess::<f64, [<$regr Mean>], [<$corr Corr>]>::params(
+                        [<$regr Mean>]::default(),
+                        [<$corr Corr>]::default(),
+                    )
+                    .theta_tuning(ThetaTuning::Fixed(array![0.8, 1.5, 0.5]))
+                    .fit(&Dataset::new(xt, yt))
+                    .expect("GP fitting");
+                    check_covariance_gradients(&gp);
+                }
+            }
+        };
+    }
+
+    test_gp_covariance_gradients!(Constant, SquaredExponential);
+    test_gp_covariance_gradients!(Linear, Matern52);
+    test_gp_covariance_gradients!(Quadratic, Matern32);
+
+    #[test]
+    fn test_gp_covariance_gradients_kpls_noise_and_groups() {
+        let (xt, yt) = covariance_gradient_data();
+        let kpls = GaussianProcess::<f64, ConstantMean, SquaredExponentialCorr>::params(
+            ConstantMean::default(),
+            SquaredExponentialCorr::default(),
+        )
+        .kpls_dim(Some(2))
+        .noise_ratio(ParamTuning::Fixed(0.05))
+        .fit(&Dataset::new(xt.clone(), yt.clone()))
+        .expect("GP fitting");
+        check_covariance_gradients(&kpls);
+        let grouped = GpParams::new(ConstantMean(), Matern52Corr())
+            .theta_groups(Some(vec![0, 0, 1]))
+            .theta_tuning(ThetaTuning::Fixed(array![1.5, 0.7]))
+            .fit(&Dataset::new(xt, yt))
+            .expect("GP fitting");
+        check_covariance_gradients(&grouped);
     }
 
     #[test]

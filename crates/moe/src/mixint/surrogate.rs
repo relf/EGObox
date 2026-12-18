@@ -9,7 +9,9 @@ use crate::{
     Recombination,
 };
 use linfa::traits::PredictInplace;
-use ndarray::{Array1, Array2, ArrayBase, ArrayView2, Axis, CowArray, Data, Ix1, Ix2, concatenate};
+use ndarray::{
+    Array1, Array2, ArrayBase, ArrayView1, ArrayView2, Axis, CowArray, Data, Ix1, Ix2, concatenate,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -248,6 +250,21 @@ impl GpSurrogateExt for MixintGpMixture {
         let cow_x = CowArray::from(x);
         let xcast = self.cast_to_model_space(&cow_x)?;
         self.moe.predict_covariance(&xcast.view())
+    }
+
+    fn predict_covariance_with_gradients(
+        &self,
+        x: &ArrayView1<f64>,
+        z: &ArrayView2<f64>,
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        let cow_x = CowArray::from(x.view().insert_axis(Axis(0)));
+        let xcast = self.cast_to_model_space(&cow_x)?;
+        let cow_z = CowArray::from(z);
+        let zcast = self.cast_to_model_space(&cow_z)?;
+        let (cov, grads) = self
+            .moe
+            .predict_covariance_with_gradients(&xcast.row(0), &zcast.view())?;
+        Ok((cov, self.to_input_gradients(grads)))
     }
 }
 

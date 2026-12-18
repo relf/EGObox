@@ -3,7 +3,7 @@ use crate::errors::Result;
 use crate::persistence::write_model;
 use crate::surrogates::*;
 use crate::types::*;
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,16 @@ impl GpSurrogateExt for AffinedSurrogate {
 
     fn predict_covariance(&self, x: &ArrayView2<f64>) -> Result<Array2<f64>> {
         Ok(self.inner.predict_covariance(x)? * (self.scale * self.scale))
+    }
+
+    fn predict_covariance_with_gradients(
+        &self,
+        x: &ArrayView1<f64>,
+        z: &ArrayView2<f64>,
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        let scale2 = self.scale * self.scale;
+        let (cov, grads) = self.inner.predict_covariance_with_gradients(x, z)?;
+        Ok((cov * scale2, grads * scale2))
     }
 }
 
