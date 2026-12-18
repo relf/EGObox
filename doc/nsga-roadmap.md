@@ -183,6 +183,10 @@ change until PR 3, and afterwards only through new opt-in options.
   3. For each cluster, keep the Pareto-set point nearest its centroid (the
      centroid itself need not be in the set).
   4. Fewer Pareto points than the batch size: take them all.
+  5. No feasible evaluated point yet: (predicted violation, −IVR) without
+     constraints instead, since constrained domination reduces the Pareto set
+     to the point of smallest predicted violation while no point is predicted
+     feasible (an extension, the paper being unconstrained).
 - The paper's batch size G = 3 tends to give one low-mean point, one high-IVR
   point and one compromise. Its Appendix C finds G = 1 better at d = 4 and
   G > 1 better from d = 20.
@@ -203,9 +207,9 @@ change until PR 3, and afterwards only through new opt-in options.
   `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`,
   `beta_uncertain`, `beta_empty` (the local phase options were Rust only).
 - Validation:
-  - the analytic 10D/20D benches and MOPTA08 (124 variables) in the
-    `bench-theta-bounds` SLURM harness, against TREGO, TREGO + STREGO local
-    phase, and Thompson sampling with trust regions;
+  - the analytic 10D/20D benches in the `bench-theta-bounds` SLURM harness,
+    against TREGO, TREGO + STREGO local phase, and Thompson sampling with
+    trust regions;
   - Ackley and Rotated Rastrigin with additive noise, compared with the
     paper's figures (e.g. Ackley d = 50 without noise: about 17.3 with IVR,
     19.6 with the variance);
@@ -308,7 +312,7 @@ gives qPOTS before NSGA-II exists.
     Python crate).
 - Analytic fronts: hypervolume and IGD on ZDT1-3 and DTLZ2/3.
 - Benches:
-  - PR 5: the `bench-theta-bounds` SLURM harness (MOPTA08, analytic 10D/20D);
+  - PR 5: the `bench-theta-bounds` SLURM harness (analytic 10D/20D);
   - PRs 6 and 7: ZDT and DTLZ batches.
 - Python, from `python/` in the conda base env:
   - `maturin develop --release`

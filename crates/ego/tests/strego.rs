@@ -143,6 +143,49 @@ fn test_strego_branin_constrained() {
     assert!(res.y_opt[0] < BRANIN_MIN + 0.05, "best {}", res.y_opt);
 }
 
+/// Branin subject to staying in the unit disk around its minimum (pi, 2.275)
+fn branin_disk(x: &ArrayView2<f64>) -> Array2<f64> {
+    let y = branin(x);
+    let c = x.map_axis(ndarray::Axis(1), |x| {
+        (x[0] - PI).powi(2) + (x[1] - 2.275).powi(2) - 1.
+    });
+    ndarray::concatenate![ndarray::Axis(1), y, c.insert_axis(ndarray::Axis(1))]
+}
+
+#[test]
+#[serial]
+fn test_strego_infeasible_doe() {
+    // no initial point in the disk: the global batch trades the predicted violation off
+    // against the integrated variance reduction, hence has more than one point
+    let doe = array![
+        [-5., 0.],
+        [-5., 15.],
+        [10., 15.],
+        [10., 0.],
+        [0., 7.5],
+        [6., 10.]
+    ];
+    let run = |max_iters: usize| {
+        EgorBuilder::optimize(branin_disk)
+            .configure(|cfg| strego(cfg.n_cstr(1).doe(&doe).max_iters(max_iters).seed(42)))
+            .min_within(&array![[-5., 10.], [0., 15.]])
+            .expect("Egor configured")
+            .run()
+            .expect("Branin in a disk optimized")
+    };
+    assert_eq!(run(1).x_doe.nrows(), doe.nrows() + 3);
+
+    let res = run(20);
+    println!(
+        "STREGO Branin in a disk: {} points, best {} at {}",
+        res.x_doe.nrows(),
+        res.y_opt,
+        res.x_opt
+    );
+    assert!(res.y_opt[1] <= 1e-4, "infeasible best {}", res.y_opt);
+    assert!(res.y_opt[0] < BRANIN_MIN + 0.05, "best {}", res.y_opt);
+}
+
 #[test]
 #[serial]
 fn test_strego_mixed_integer() {

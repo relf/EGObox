@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* STREGO with constraints: while no evaluated point is feasible, the global phase selects its batch from the Pareto
+  set minimizing the predicted constraint violation and maximizing the IVR, without constraints. Before, constrained
+  domination reduced the Pareto set to the point of smallest predicted violation, hence a batch of one point
+  by @relf in <https://github.com/relf/EGObox/pull/634>
 * TREGO with constraints: while the best point is infeasible, the sufficient decrease is tested on the sum of the
   constraint violations instead of the objective, and reaching a feasible point is a success. Before, steps reducing
   the violation counted as failures, and the trust region shrank without limit until a feasible point was found

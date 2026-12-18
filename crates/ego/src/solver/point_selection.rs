@@ -10,7 +10,7 @@ use crate::moo::ehvi::EhviCriterion;
 use crate::moo::eim::EimCriterion;
 use crate::moo::logehvi::LogEhviCriterion;
 use crate::moo::nsga2::{BatchFn, Nsga2, Nsga2Problem};
-use crate::moo::pareto::pareto_front_indices;
+use crate::moo::pareto::{constraint_violations, pareto_front_indices};
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
 use crate::solver::multistart::{MiddlePickerMultiStarter, SeededMultiStarter};
 use crate::solver::solver_infill_optim::InfillOptProblem;
@@ -323,7 +323,12 @@ where
     /// the constraint models and to the function constraints, from the evaluated points; the
     /// Pareto points duplicating evaluated points are dropped, the batch being the points
     /// nearest the k-means centroids of the others in the unit hypercube of the domain, each one
-    /// with the opposite of its posterior mean as infill value
+    /// with the opposite of its posterior mean as infill value.
+    ///
+    /// While no evaluated point is feasible, the posterior mean is replaced by the constraint
+    /// violation of the constraint posterior means and function constraints, without
+    /// constraints: under the constrained domination, the Pareto set would otherwise reduce to
+    /// the point of smallest predicted violation as long as no point is predicted feasible.
     fn mean_ivr_batch(
         &self,
         settings: &MeanIvrGlobal,
@@ -353,13 +358,6 @@ where
             })
             .collect();
         let nan = |n: usize| Array1::from_elem(n, f64::NAN);
-        let objectives = |x: &ArrayView2<f64>| {
-            let (mean, ivr_values) =
-                rayon::join(|| obj_model.predict(x), || ivr.values(obj_model, x));
-            let mean = mean.unwrap_or_else(|_| nan(x.nrows()));
-            let ivr_values = ivr_values.unwrap_or_else(|_| nan(x.nrows()));
-            ndarray::stack![Axis(1), mean, ivr_values.mapv(|v| -v)]
-        };
         let constraints = |x: &ArrayView2<f64>| {
             let means: Vec<Array1<f64>> = cstr_models
                 .par_iter()
@@ -375,21 +373,54 @@ where
             }
             c
         };
+        // no feasible point yet: the predicted violation replaces the posterior mean
+        let infeasible = n_cstr > 0 && !inputs.feasibility;
+        let violation = |x: &ArrayView2<f64>| {
+            let c = constraints(x);
+            Array1::from_iter(c.rows().into_iter().map(|row| {
+                row.iter()
+                    .zip(cstr_tol.iter())
+                    .map(|(&c, &tol)| {
+                        if c.is_nan() {
+                            f64::NAN
+                        } else {
+                            (c - tol).max(0.)
+                        }
+                    })
+                    .sum::<f64>()
+            }))
+        };
+        let objectives = |x: &ArrayView2<f64>| {
+            let (first, ivr_values) = rayon::join(
+                || {
+                    if infeasible {
+                        violation(x)
+                    } else {
+                        obj_model.predict(x).unwrap_or_else(|_| nan(x.nrows()))
+                    }
+                },
+                || ivr.values(obj_model, x),
+            );
+            let ivr_values = ivr_values.unwrap_or_else(|_| nan(x.nrows()));
+            ndarray::stack![Axis(1), first, ivr_values.mapv(|v| -v)]
+        };
         let problem = Nsga2Problem {
             objectives: &objectives,
-            constraints: (n_cstr > 0).then_some(&constraints as BatchFn),
-            cstr_tol,
+            constraints: (n_cstr > 0 && !infeasible).then_some(&constraints as BatchFn),
+            cstr_tol: cstr_tol.clone(),
             xtypes: &self.config.xtypes,
             design_space: self.config.design_space.as_ref(),
         };
-        // the evaluated points seed the population, the best ones first
+        // the evaluated points seed the population, the best ones first: smallest
+        // objective, or smallest violation when no point is feasible
         let x_evaluated = self.projected(&inputs.x_data);
+        let rank_values: Vec<f64> = if infeasible {
+            constraint_violations(&inputs.y_data, &inputs.c_data, 1, inputs.cstr_tol)
+        } else {
+            inputs.y_data.column(0).to_vec()
+        };
         let mut order: Vec<usize> = (0..x_evaluated.nrows()).collect();
-        order.sort_by(|&a, &b| {
-            inputs.y_data[[a, 0]]
-                .total_cmp(&inputs.y_data[[b, 0]])
-                .then(a.cmp(&b))
-        });
+        order.sort_by(|&a, &b| rank_values[a].total_cmp(&rank_values[b]).then(a.cmp(&b)));
         order.truncate(settings.pop_size);
         let seeds = x_evaluated.select(Axis(0), &order);
         let nsga2 = Nsga2 {
@@ -412,14 +443,28 @@ where
         let units = thompson::unit_coordinates(&self.xlimits, &x_front.view());
         let batch = kmeans_batch(&units, settings.batch, rng);
         info!(
-            "STREGO global batch: {} points from a Pareto set of {} points",
+            "STREGO global batch: {} points from a Pareto set of {} points{}",
             batch.len(),
-            x_front.nrows()
+            x_front.nrows(),
+            if infeasible {
+                " (no feasible point: predicted violation and IVR)"
+            } else {
+                ""
+            }
         );
+        let x_batch = x_front.select(Axis(0), &batch);
+        let means = if infeasible {
+            obj_model
+                .predict(&x_batch.view())
+                .unwrap_or_else(|_| nan(batch.len()))
+        } else {
+            batch.iter().map(|&k| front.y[[new[k], 0]]).collect()
+        };
         Ok(batch
             .into_iter()
-            .filter_map(|k| {
-                let mean = front.y[[new[k], 0]];
+            .enumerate()
+            .filter_map(|(b, k)| {
+                let mean = means[b];
                 debug!("+++++++  STREGO xk = {}, mean = {mean}", x_front.row(k));
                 self.candidate(&x_front.row(k), &inputs.y_data, models, &fcstrs, -mean)
             })

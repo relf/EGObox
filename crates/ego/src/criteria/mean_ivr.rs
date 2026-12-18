@@ -29,6 +29,14 @@ const KMEANS_RUNS: usize = 10;
 /// clusters by k-means in the input space (normalized to the unit hypercube), and the Pareto
 /// point nearest each centroid is evaluated.
 ///
+/// While no evaluated point is feasible, the first objective is the predicted constraint
+/// violation (sum over the constraints of the excess of their posterior mean, or function
+/// value, over their tolerance) instead of the posterior mean of the objective, without
+/// constraints, and the population starts from the evaluated points of smallest violation.
+/// Under constrained domination, the Pareto set would otherwise reduce to the point of
+/// smallest predicted violation as long as no point is predicted feasible, hence a batch of
+/// one point. The STREGO paper treats unconstrained problems only.
+///
 /// The STREGO paper uses NSMA, NSGA-II with a gradient-based refinement of the front, with
 /// the same population, number of generations and operators: the refinement is not done here.
 /// The IVR needs the posterior covariance, hence single-cluster surrogates.
