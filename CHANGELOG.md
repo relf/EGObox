@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* TREGO with constraints: while the best point is infeasible, the sufficient decrease is tested on the sum of the
+  constraint violations instead of the objective, and reaching a feasible point is a success. Before, steps reducing
+  the violation counted as failures, and the trust region shrank without limit until a feasible point was found
+  by @relf in <https://github.com/relf/EGObox/pull/633>
 * STREGO global phase: `TregoStrategy::mean_ivr(MeanIvrGlobal)` makes the global steps of TREGO select a batch of
   points (3 by default) from the Pareto set minimizing the posterior mean and maximizing the integrated variance
   reduction (IVR) of the objective surrogate, approximated by NSGA-II (population 100, 20 generations), the batch
