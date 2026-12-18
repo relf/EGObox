@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* STREGO global phase solved by NSMA, as in the STREGO paper: every 5 generations, the points of the first NSGA-II
+  front of largest crowding distance are improved by projected gradient steps on the posterior mean and the IVR
+  (`MeanIvrGlobal::refinement`, default true; continuous variables). New posterior covariance gradients:
+  `GaussianProcess::predict_covariance_with_gradients` (egobox-gp) and
+  `GpSurrogateExt::predict_covariance_with_gradients` (egobox-moe)
+  by @relf in <https://github.com/relf/EGObox/pull/636>
 * STREGO: a global batch of one point is the Pareto point of smallest posterior mean, as in the STREGO reference
   implementation, instead of the point nearest the centroid of the Pareto set
   by @relf in <https://github.com/relf/EGObox/pull/635>
