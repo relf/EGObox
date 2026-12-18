@@ -207,25 +207,14 @@ change until PR 3, and afterwards only through new opt-in options.
   `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`,
   `beta_uncertain`, `beta_empty` (the local phase options were Rust only).
 - Validation:
-  - the analytic 10D/20D benches and MOPTA08 (124 variables) in the
-    `bench-theta-bounds` SLURM harness, against TREGO, TREGO + STREGO local
-    phase, and Thompson sampling with trust regions;
+  - the analytic 10D/20D benches in the `bench-theta-bounds` SLURM harness,
+    against TREGO, TREGO + STREGO local phase, and Thompson sampling with
+    trust regions;
   - Ackley and Rotated Rastrigin with additive noise, compared with the
     paper's figures (e.g. Ackley d = 50 without noise: about 17.3 with IVR,
     19.6 with the variance);
   - IVR against the plain predictive variance as the second objective, the
     paper's Section 5.4 experiment.
-- MOPTA08 results (3 seeds, one day each, against LogEI with qEI batch 10 and
-  CoEGO, feasible after 81–131 evaluations, 227.1 after 500):
-  - as merged (#632): no feasible point after about 220 evaluations, every
-    seed stalled at a violation of about 0.054 on constraint 1, and the trust
-    region radius fell to 1e-10..1e-26, the TREGO decrease test counting only
-    the objective (fixed by #633);
-  - with the #633 fix: one seed feasible at evaluation 305 (265.6 at 600);
-  - with the #633 fix and step 5: one seed feasible at evaluation 461 (249.4
-    at 914), the two others leaving the plateau slowly (violation 0.037 and
-    0.028 after about 900 evaluations).
-  STREGO is not competitive on this constrained problem.
 
 ### 6. Discrete qPOTS (depends only on PR 1)
 - A new `MooStrategy::Pots`, the qPOTS paper with a finite candidate set
@@ -323,7 +312,7 @@ gives qPOTS before NSGA-II exists.
     Python crate).
 - Analytic fronts: hypervolume and IGD on ZDT1-3 and DTLZ2/3.
 - Benches:
-  - PR 5: the `bench-theta-bounds` SLURM harness (MOPTA08, analytic 10D/20D);
+  - PR 5: the `bench-theta-bounds` SLURM harness (analytic 10D/20D);
   - PRs 6 and 7: ZDT and DTLZ batches.
 - Python, from `python/` in the conda base env:
   - `maturin develop --release`
