@@ -10,6 +10,7 @@ use crate::moo::ehvi::EhviCriterion;
 use crate::moo::eim::EimCriterion;
 use crate::moo::logehvi::LogEhviCriterion;
 use crate::moo::nsga2::{BatchFn, Nsga2, Nsga2Problem};
+use crate::moo::nsma::{JacobianFn, Refinement};
 use crate::moo::pareto::{constraint_violations, pareto_front_indices};
 use crate::moo::qehvi::{QEhviCriterion, fd_steps};
 use crate::solver::multistart::{MiddlePickerMultiStarter, SeededMultiStarter};
@@ -405,12 +406,20 @@ where
             let ivr_values = ivr_values.unwrap_or_else(|_| nan(x.nrows()));
             ndarray::stack![Axis(1), first, ivr_values.mapv(|v| -v)]
         };
+        // gradients of the posterior mean and of -IVR (NSMA refinement)
+        let jacobian = |x: &ArrayView1<f64>| -> Option<Array2<f64>> {
+            let x2 = x.view().insert_axis(Axis(0));
+            let dmean = obj_model.predict_gradients(&x2).ok()?;
+            let (_, divr) = ivr.value_with_gradient(obj_model, x).ok()?;
+            Some(ndarray::stack![Axis(0), dmean.row(0), divr.mapv(|v| -v)])
+        };
         let problem = Nsga2Problem {
             objectives: &objectives,
             constraints: (n_cstr > 0 && !infeasible).then_some(&constraints as BatchFn),
             cstr_tol: cstr_tol.clone(),
             xtypes: &self.config.xtypes,
             design_space: self.config.design_space.as_ref(),
+            jacobian: (settings.refinement && !infeasible).then_some(&jacobian as JacobianFn),
         };
         // the evaluated points seed the population, the best ones first: smallest
         // objective, or smallest violation when no point is feasible
@@ -427,6 +436,7 @@ where
         let nsga2 = Nsga2 {
             pop_size: settings.pop_size,
             n_gen: settings.n_gen,
+            refinement: settings.refinement.then(Refinement::default),
             ..Nsga2::default()
         };
         let front = nsga2.minimize(&problem, Some(&seeds.view()), rng);

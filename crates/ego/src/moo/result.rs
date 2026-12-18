@@ -174,6 +174,7 @@ impl ParetoResult<f64> {
             cstr_tol: self.state.doe.cstr_tol.slice(s![..ctx.n_cstr]).to_owned(),
             xtypes: &ctx.xtypes,
             design_space: ctx.design_space.as_ref(),
+            jacobian: None,
         };
         let mut rng = match config.seed {
             Some(seed) => Xoshiro256Plus::seed_from_u64(seed),

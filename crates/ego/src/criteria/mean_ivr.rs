@@ -38,9 +38,11 @@ const KMEANS_RUNS: usize = 10;
 /// smallest predicted violation as long as no point is predicted feasible, hence a batch of
 /// one point. The STREGO paper treats unconstrained problems only.
 ///
-/// The STREGO paper uses NSMA, NSGA-II with a gradient-based refinement of the front, with
-/// the same population, number of generations and operators: the refinement is not done here.
-/// The IVR needs the posterior covariance, hence single-cluster surrogates.
+/// With `refinement` (the default), NSGA-II is NSMA, as in the STREGO paper: every 5
+/// generations, the points of the first front of largest crowding distance are improved by a
+/// few projected gradient steps on the posterior mean and the IVR (see
+/// `crate::moo::nsma`). The refinement needs continuous variables, and is not done while no
+/// point is feasible. The IVR needs the posterior covariance, hence single-cluster surrogates.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MeanIvrGlobal {
@@ -50,6 +52,13 @@ pub struct MeanIvrGlobal {
     pub pop_size: usize,
     /// Number of NSGA-II generations (default 20)
     pub n_gen: usize,
+    /// Gradient-based refinement of the front, NSGA-II being then NSMA (default true)
+    #[serde(default = "refinement_default")]
+    pub refinement: bool,
+}
+
+fn refinement_default() -> bool {
+    true
 }
 
 impl Default for MeanIvrGlobal {
@@ -58,6 +67,7 @@ impl Default for MeanIvrGlobal {
             batch: 3,
             pop_size: 100,
             n_gen: 20,
+            refinement: true,
         }
     }
 }
@@ -78,6 +88,12 @@ impl MeanIvrGlobal {
     /// Sets the number of NSGA-II generations
     pub fn n_gen(mut self, n_gen: usize) -> Self {
         self.n_gen = n_gen;
+        self
+    }
+
+    /// Sets whether the front is refined by gradient steps (NSMA)
+    pub fn refinement(mut self, refinement: bool) -> Self {
+        self.refinement = refinement;
         self
     }
 
