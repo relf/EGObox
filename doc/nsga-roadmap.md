@@ -176,8 +176,9 @@ change until PR 3, and afterwards only through new opt-in options.
   - `batch_size()` stays the qEI batch: it only spaces the hyperparameter
     re-optimizations, the global and local steps adding 3 and 1 points.
 - Steps:
-  1. NSGA-II (population 100, 20 generations) on (μ(x), −IVR(x)), with the
-     constraint surrogate means through constrained domination.
+  1. NSGA-II (population 100, 20 generations, NSMA refinement) on
+     (μ(x), −IVR(x)), with the constraint surrogate means through
+     constrained domination.
   2. k-means in the input space with k = batch size and 10 initializations
      (`linfa-clustering`, already a dependency of egobox-ego).
   3. For each cluster, keep the Pareto-set point nearest its centroid (the
@@ -200,9 +201,30 @@ change until PR 3, and afterwards only through new opt-in options.
 - Config checks: single objective, single-cluster surrogates, no CoEGO.
 - Differences from the STREGO paper, to document:
   - NSGA-II instead of NSMA, without its gradient refinement every 5
-    generations;
+    generations (added afterwards, see "NSMA refinement" below);
   - check the remaining details of the local and global phases against the
     reference implementation.
+- NSMA refinement (after PR 5): on Ackley in 100 variables (paper protocol,
+  10 + 200 evaluations, 20 seeds), the global phase without it lost to EGO and
+  to TREGO on every seed, NSGA-II's 20 generations leaving the front far from
+  converged (mutation changes about one variable per child in 100
+  dimensions). NSMA as in the `nsma` package of the reference implementation:
+  - every 5 generations, FMOPG steps (at most 5) from the first-front points
+    of crowding distance above the 0.9 quantile, for each subset of the
+    objectives for which they are neither stationary nor dominated;
+  - search direction `min_d max_j ∇f_j·d`, `‖d‖∞ ≤ 1`, in the box, solved
+    exactly through its one-variable dual (an LP in `nsma`);
+  - Armijo-type line search on the front (α from 1, halved down to 1e-7,
+    β = 1e-4), tolerance on θ from −0.1, contracted by 10^−0.5;
+  - variables in the unit hypercube and objectives divided by their range
+    over the population, so that the tolerances do not depend on the units;
+  - gradients of the posterior mean and of the IVR (closed form, from the
+    new posterior covariance gradients of the GP);
+  - not done with discrete variables, or while no point is feasible.
+- Differences that remain: the reference implementation starts NSMA from a
+  fresh Sobol' pool of max(250, 8d) points, egobox from the evaluated points
+  (with egobox's GP, far points have a flat posterior and the pool does not
+  help); its GP has a dimension-scaled lengthscale prior.
 - Python: `TregoConfig.strego()` and the `TregoConfig` options
   `mean_ivr_batch`, `local_gp`, `local_gp_min_points`, `local_mean`,
   `beta_uncertain`, `beta_empty` (the local phase options were Rust only).
@@ -300,7 +322,6 @@ gives qPOTS before NSGA-II exists.
   MESMO, JES): separate plans.
 - NSGA-II as a public general-purpose optimizer: pymoo covers Python users,
   and the Rust crates `moors` and `heuropt` cover Rust users.
-- NSMA's gradient refinement in the STREGO global phase.
 - Continuous qPOTS with the hierarchical algebraic kernel or several clusters:
   discrete qPOTS (PR 6) covers these.
 
